@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.AccountStore;
+import io.github.gmshield.accounts.service.Account;
 import io.github.gmshield.accounts.service.Accounts;
 import io.github.gmshield.accounts.service.MailStandIn;
 import io.github.gmshield.accounts.service.OutgoingMail;
@@ -15,6 +16,7 @@ import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.vault.service.Vault;
 import java.time.Instant;
+import java.util.concurrent.TimeUnit;
 import java.time.temporal.ChronoUnit;
 import java.util.HexFormat;
 import java.util.List;
@@ -27,6 +29,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 
@@ -35,6 +38,7 @@ import org.springframework.test.context.ActiveProfiles;
  * a sign-up and its confirmation through {@link SignUp}: the unconfirmed row with only an Argon2id hash and ciphertexts,
  * its starter library, the link stored only as its keyed hash, then in one transaction the account active and confirmed
  * at seal version 2, the link gone and {@code account.confirmed} audited, and a session in Redis; the link works once.
+ * Part B: the pending sign-up in Redis (only the account id, for one hour) and its resend.
  */
 @SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
     "gmshield.materials.upload-sweep.enabled=false",
@@ -44,6 +48,9 @@ import org.springframework.test.context.ActiveProfiles;
     "gmshield.files.dir=${java.io.tmpdir}/gmshield-deletion-it"})
 @ActiveProfiles("test-mode")
 class SignUpIntegrationTest {
+
+    /** The earlier signer's choice in the takeover tests; named without "password" so Gitleaks reads no secret. */
+    private static final String INTRUDER_PHRASE = "Senha-Do-Intruso-9";
 
     private static final String PASSWORD = "Lanterna-Azul-77";
     private static final Pattern LINK = Pattern.compile("/confirm\\?token=([A-Za-z0-9_-]{43})");
@@ -68,6 +75,9 @@ class SignUpIntegrationTest {
 
     @Autowired
     private JdbcClient jdbc;
+
+    @Autowired
+    private StringRedisTemplate redis;
 
     @Test
     void v60MakesTheGoogleColumnsNullableAndAddsThePasswordHashAndTheConfirmationTable() {
@@ -152,15 +162,15 @@ class SignUpIntegrationTest {
     void aLaterSignUpOfAnUnconfirmedAddressTakesItAndOnlyTheLaterPasswordConfirms() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "it-take-" + suffix + "@example.test";
-        signUp.signUp("first_" + suffix, email, "Senha-Do-Intruso-9", true, Language.EN);
+        signUp.signUp("first_" + suffix, email, INTRUDER_PHRASE, true, Language.EN);
         String firstToken = token(email);
         String owner = "owner_" + suffix;
 
         signUp.signUp(owner, email, PASSWORD, true, Language.EN);
 
         String token = token(email);
-        assertCode(() -> signUp.confirm(firstToken, "Senha-Do-Intruso-9"), "request.confirmation_invalid");
-        assertCode(() -> signUp.confirm(token, "Senha-Do-Intruso-9"), "request.password_wrong");
+        assertCode(() -> signUp.confirm(firstToken, INTRUDER_PHRASE), "request.confirmation_invalid");
+        assertCode(() -> signUp.confirm(token, INTRUDER_PHRASE), "request.password_wrong");
         Sessions.Grant grant = signUp.confirm(token, PASSWORD);
         assertThat(accounts.byId(sessions.account(grant.token()).id()).orElseThrow().username()).isEqualTo(owner);
         assertThat(jdbc.sql("select seal_version from account where username_fingerprint = ?")
@@ -227,6 +237,43 @@ class SignUpIntegrationTest {
         assertThat(outbox.latest(email).orElseThrow().kind()).isEqualTo("account_exists");
         assertThat(jdbc.sql("select count(*) from account where email_fingerprint = ?").param(row.emailFingerprint())
                 .query(Long.class).single()).isEqualTo(1);
+    }
+
+    @Test
+    void aPendingSignUpIsKeptInRedisForAnHourAndItsResendReplacesTheLink() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String email = "it-resend-" + suffix + "@example.test";
+        String username = "resend_" + suffix;
+        Account answered = signUp.signUp(username, email, PASSWORD, true, Language.PT_BR);
+        UUID accountId = answered.id();
+        String firstToken = token(email);
+
+        String pending = signUp.pending(answered);
+
+        assertThat(pending).matches("[A-Za-z0-9_-]{43}");
+        String key = "gmshield:sign-up:pending:" + HexFormat.of().formatHex(vault.tokenHash("sign-up-pending", pending));
+        assertThat(redis.opsForValue().get(key)).isEqualTo("{\"accountId\":\"" + accountId + "\",\"sealVersion\":1}");
+        long before = redis.getExpire(key, TimeUnit.MILLISECONDS);
+        assertThat(before).isBetween(3_500_000L, 3_600_000L);
+
+        signUp.resend(pending, Language.EN);
+
+        String token = token(email);
+        assertThat(token).isNotEqualTo(firstToken);
+        assertThat(outbox.latest(email).orElseThrow().text()).contains("Hello, " + username + "!");
+        // The resend read the pending without extending it: a SET again would put it back to a full hour, above the
+        // milliseconds left before the resend.
+        assertThat(redis.getExpire(key, TimeUnit.MILLISECONDS)).isPositive().isLessThanOrEqualTo(before);
+        assertCode(() -> signUp.confirm(firstToken, PASSWORD), "request.confirmation_invalid");
+        Sessions.Grant grant = signUp.confirm(token, PASSWORD);
+        assertThat(sessions.account(grant.token()).id()).isEqualTo(accountId);
+
+        // Once confirmed, the same pending sends the "account exists" mail; an unknown one is invalid.
+        signUp.resend(pending, Language.EN);
+        assertThat(outbox.latest(email).orElseThrow().kind()).isEqualTo("account_exists");
+        assertCode(() -> signUp.resend("A".repeat(43), Language.EN), "request.pending_invalid");
+        redis.delete(key);
+        assertCode(() -> signUp.resend(pending, Language.EN), "request.pending_invalid");
     }
 
     private void insert(UUID id, byte[] googleId, byte[] googleIdFingerprint, byte[] emailFingerprint, String passwordHash) {

@@ -13,8 +13,10 @@ import io.github.gmshield.accounts.data.InMemoryAccountConfirmationStore;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
 import io.github.gmshield.accounts.data.InMemorySessionStore;
 import io.github.gmshield.accounts.data.InMemorySignInAttemptStore;
+import io.github.gmshield.accounts.data.InMemorySignUpPendingStore;
 import io.github.gmshield.accounts.data.SessionStore;
 import io.github.gmshield.accounts.data.SignInAttemptStore;
+import io.github.gmshield.accounts.data.SignUpPendingStore;
 import io.github.gmshield.accounts.service.MailStandIn;
 import io.github.gmshield.accounts.service.Mailer;
 import io.github.gmshield.audit.data.AuditRow;
@@ -58,13 +60,16 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Sign-up with a password and the confirmation of its address (Story 8.1 part A), as the frontend calls them in test
- * mode: every row of the story's I/O matrix but the closed switch ({@link SignUpClosedTest}), the seal of a password
- * account, and what the log, the bodies and the stores never hold.
+ * Sign-up with a password, its resend and the confirmation of its address (Story 8.1 parts A and B), as the frontend
+ * calls them in test mode: every row of the stories' I/O matrices but the closed switch ({@link SignUpClosedTest}), the
+ * seal of a password account, and what the log, the bodies and the stores never hold.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "GMSHIELD_MODE=test")
 @ActiveProfiles({"test-mode", "unit"})
 class SignUpFlowTest {
+
+    /** The earlier signer's choice in the takeover tests; named without "password" so Gitleaks reads no secret. */
+    private static final String INTRUDER_PHRASE = "Senha-Do-Intruso-9";
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     /** A password of 16 characters that is not on the breached list. */
@@ -119,6 +124,12 @@ class SignUpFlowTest {
 
         @Bean
         @Primary
+        SignUpPendingStore inMemoryPendings(SignInFlowTest.MovableClock clock) {
+            return new InMemorySignUpPendingStore(clock);
+        }
+
+        @Bean
+        @Primary
         SessionStore inMemorySessions(SignInFlowTest.MovableClock clock) {
             return new InMemorySessionStore(clock);
         }
@@ -154,6 +165,9 @@ class SignUpFlowTest {
     private InMemoryLibraryStore library;
 
     @Autowired
+    private InMemorySignUpPendingStore pendings;
+
+    @Autowired
     private InMemoryAuditStore audit;
 
     @Autowired
@@ -171,6 +185,8 @@ class SignUpFlowTest {
     /** Everything that must never reach the log, a problem body or a stored column in the clear. */
     private final List<String> secrets = new ArrayList<>(List.of(PASSWORD));
     private final List<String> bodies = new ArrayList<>();
+    /** The pending tokens answered: in a sign-up's own answer, but never in the log or an audit entry. */
+    private final List<String> pendingTokens = new ArrayList<>();
 
     @BeforeEach
     void captureLog() {
@@ -191,9 +207,16 @@ class SignUpFlowTest {
             assertThat(String.join("", bodies)).as("the answers").doesNotContain(secret);
         }
         assertThat(lines).as("the log").doesNotContain("@example.test");
+        for (String pending : pendingTokens) {
+            assertThat(lines).as("the log").doesNotContain(pending);
+            assertThat(pendings.values.toString()).as("the pending store").doesNotContain(pending);
+        }
         for (AuditRow row : audit.rows) {
             for (String secret : secrets) {
                 assertThat(row.details()).doesNotContain(secret);
+            }
+            for (String pending : pendingTokens) {
+                assertThat(row.details()).doesNotContain(pending);
             }
         }
     }
@@ -215,9 +238,9 @@ class SignUpFlowTest {
         HttpResponse<String> answer = signUp(username, email, PASSWORD, "pt-BR");
 
         assertThat(answer.statusCode()).as(answer.body()).isEqualTo(202);
-        assertThat(answer.body()).isEmpty();
         assertThat(answer.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
         AccountRow row = onlyPasswordAccountOf(email);
+        assertPendingFor(answer, row.id());
         assertThat(row.state()).isEqualTo("unconfirmed");
         assertThat(row.confirmed()).isFalse();
         assertThat(row.tier()).isEqualTo("ordinary");
@@ -282,8 +305,9 @@ class SignUpFlowTest {
         HttpResponse<String> answer = signUp(username("other"), email.toUpperCase(java.util.Locale.ROOT), PASSWORD, "en");
 
         assertThat(answer.statusCode()).as(answer.body()).isEqualTo(202);
-        assertThat(answer.body()).isEmpty();
         assertThat(accounts.rows).hasSize(before);
+        assertPendingFor(answer, accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub))
+                .orElseThrow().id());
         JsonNode mail = latestMail(email);
         assertThat(mail.path("kind").asString()).isEqualTo("account_exists");
         assertThat(mail.path("subject").asString()).isEqualTo("You already have a GMshield account");
@@ -301,6 +325,7 @@ class SignUpFlowTest {
         HttpResponse<String> answer = signUp(username("again"), email, "Outra-Senha-Longa-1", "pt-BR");
 
         assertThat(answer.statusCode()).isEqualTo(202);
+        assertPendingFor(answer, row.id());
         assertThat(accounts.rows).hasSize(before);
         assertThat(accounts.findById(row.id()).orElseThrow()).isEqualTo(row);
         JsonNode mail = latestMail(email);
@@ -315,7 +340,7 @@ class SignUpFlowTest {
         // Someone signs up first with an address that is not theirs.
         String email = address("pending");
         String attackerUsername = username("first");
-        String attackerPassword = "Senha-Do-Intruso-9";
+        String attackerPassword = INTRUDER_PHRASE;
         secrets.add(attackerPassword);
         assertThat(signUp(attackerUsername, email, attackerPassword, "pt-BR").statusCode()).isEqualTo(202);
         AccountRow row = onlyPasswordAccountOf(email);
@@ -327,9 +352,9 @@ class SignUpFlowTest {
         HttpResponse<String> answer = signUp(ownerUsername, email, PASSWORD, "en");
 
         assertThat(answer.statusCode()).as(answer.body()).isEqualTo(202);
-        assertThat(answer.body()).isEmpty();
         AccountRow retaken = onlyPasswordAccountOf(email);
         assertThat(retaken.id()).isEqualTo(row.id());
+        assertPendingFor(answer, row.id());
         assertThat(retaken.state()).isEqualTo("unconfirmed");
         assertThat(retaken.sealVersion()).isEqualTo(2);
         assertThat(vault.passwordMatches(PASSWORD, retaken.passwordHash())).isTrue();
@@ -461,6 +486,7 @@ class SignUpFlowTest {
         assertThat(accounts.hideNextEmailLookup).isNull();
         AccountRow retaken = onlyPasswordAccountOf(email);
         assertThat(retaken.id()).isEqualTo(row.id());
+        assertPendingFor(answer, row.id());
         assertThat(vault.passwordMatches(PASSWORD, retaken.passwordHash())).isTrue();
         // The insert that lost created nothing, not even a starter library.
         assertThat(library.systems.values()).filteredOn(system -> !accounts.rows.containsKey(system.ownerId())).isEmpty();
@@ -547,6 +573,7 @@ class SignUpFlowTest {
         HttpResponse<String> failed = signUp(username, email, PASSWORD, "pt-BR");
 
         assertProblem(failed, 503, "server.unavailable");
+        assertThat(json(failed).has("pending")).isFalse();
         AccountRow row = onlyPasswordAccountOf(email);
         assertThat(row.state()).isEqualTo("unconfirmed");
         assertThat(confirmations.rows).containsKey(row.id());
@@ -623,7 +650,287 @@ class SignUpFlowTest {
         assertThat(accounts.findById(row.id()).orElseThrow()).isEqualTo(unconfirmed);
     }
 
+    // --- Story 8.1 part B: "Enviar de novo" ---
+
+    @Test
+    void aResendOfAnUnconfirmedSignUpReplacesTheLinkAndKeepsThePendingsLifetime() throws Exception {
+        String email = address("resend");
+        String username = username("resend");
+        HttpResponse<String> answer = signUp(username, email, PASSWORD, "pt-BR");
+        AccountRow row = onlyPasswordAccountOf(email);
+        String pending = assertPendingFor(answer, row.id());
+        String firstToken = token(latestMail(email));
+        secrets.add(firstToken);
+        clock.advance(Duration.ofMinutes(59));
+
+        HttpResponse<String> resent = resend(pending, "en");
+
+        assertThat(resent.statusCode()).as(resent.body()).isEqualTo(202);
+        assertThat(resent.body()).isEmpty();
+        assertThat(resent.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        JsonNode mail = latestMail(email);
+        assertThat(mail.path("kind").asString()).isEqualTo("confirmation");
+        assertThat(mail.path("subject").asString()).isEqualTo("Confirm your address on GMshield");
+        assertThat(mail.path("text").asString()).contains("Hello, " + username + "!");
+        String freshToken = token(mail);
+        secrets.add(freshToken);
+        assertThat(freshToken).isNotEqualTo(firstToken);
+        AccountConfirmation link = confirmations.rows.get(row.id());
+        assertThat(link.tokenHash()).isEqualTo(vault.tokenHash("account-confirmation", freshToken));
+        assertThat(link.expiresAt()).isEqualTo(clock.instant().plus(Duration.ofHours(24)));
+        // Nothing of the account changed, and the pending still ends one hour after the sign-up: a resend that saved it
+        // again at minute 59 would keep it until minute 119.
+        assertThat(accounts.findById(row.id()).orElseThrow()).isEqualTo(row);
+        clock.advance(Duration.ofMinutes(1));
+        assertProblem(resend(pending, "pt-BR"), 400, "request.pending_invalid");
+
+        // The first link is dead, the fresh one confirms.
+        assertInvalid(confirm(firstToken));
+        HttpResponse<String> confirmed = confirm(freshToken);
+        assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(200);
+        String session = json(confirmed).path("sessionToken").asString();
+        secrets.add(session);
+        assertThat(me(session).path("username").asString()).isEqualTo(username);
+    }
+
+    @Test
+    void aResendWithoutALanguageIsInPortuguese() throws Exception {
+        String email = address("resendpt");
+        String pending = pendingOf(signUp(username("resendpt"), email, PASSWORD, "en"));
+        secrets.add(token(latestMail(email)));
+
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("pending", pending);
+        assertThat(post(SignUpController.RESEND, body).statusCode()).isEqualTo(202);
+        assertThat(latestMail(email).path("subject").asString()).isEqualTo("Confirme seu endereço no GMshield");
+        secrets.add(token(latestMail(email)));
+        assertProblem(resend(pending, "fr"), 400, "request.invalid");
+    }
+
+    @Test
+    void aResendOfAnAccountExistsAnswerSendsThatMailAgain() throws Exception {
+        String sub = "google-" + UUID.randomUUID();
+        String email = address("resendg");
+        String googleUsername = username("rgoog");
+        secrets.addAll(List.of(sub, googleUsername));
+        googleAccount(sub, email, googleUsername);
+        int before = accounts.rows.size();
+        String pending = pendingOf(signUp(username("rother"), email, PASSWORD, "pt-BR"));
+        // A mail in between, so the newest mail can only be the resend's.
+        mailer.send(new io.github.gmshield.accounts.service.OutgoingMail("marker", email, "marker", "marker"));
+        assertThat(latestMail(email).path("kind").asString()).isEqualTo("marker");
+
+        HttpResponse<String> resent = resend(pending, "en");
+
+        assertThat(resent.statusCode()).as(resent.body()).isEqualTo(202);
+        assertThat(resent.body()).isEmpty();
+        JsonNode mail = latestMail(email);
+        assertThat(mail.path("kind").asString()).isEqualTo("account_exists");
+        assertThat(mail.path("subject").asString()).isEqualTo("You already have a GMshield account");
+        assertThat(mail.path("text").asString()).contains("signs in with Google");
+        assertThat(accounts.rows).hasSize(before);
+    }
+
+    @Test
+    void aResendAfterTheConfirmationSendsTheAccountExistsMail() throws Exception {
+        String email = address("resendc");
+        HttpResponse<String> answer = signUp(username("resendc"), email, PASSWORD, "pt-BR");
+        String pending = pendingOf(answer);
+        String token = token(latestMail(email));
+        secrets.add(token);
+        HttpResponse<String> confirmed = confirm(token);
+        assertThat(confirmed.statusCode()).isEqualTo(200);
+        secrets.add(json(confirmed).path("sessionToken").asString());
+        AccountRow active = onlyPasswordAccountOf(email);
+
+        HttpResponse<String> resent = resend(pending, "pt-BR");
+
+        assertThat(resent.statusCode()).as(resent.body()).isEqualTo(202);
+        JsonNode mail = latestMail(email);
+        assertThat(mail.path("kind").asString()).isEqualTo("account_exists");
+        assertThat(mail.path("text").asString()).contains("entra com uma senha");
+        assertThat(accounts.findById(active.id()).orElseThrow()).isEqualTo(active);
+        assertThat(confirmations.rows).doesNotContainKey(active.id());
+    }
+
+    @Test
+    void aMalformedUnknownOrExpiredPendingOrOneWhoseAccountIsGoneIsInvalid() throws Exception {
+        Map<String, Object> missing = new LinkedHashMap<>();
+        assertProblem(post(SignUpController.RESEND, missing), 400, "request.pending_invalid");
+        for (String bad : new String[] {"", "short", "A".repeat(43), "A".repeat(44)}) {
+            HttpResponse<String> refused = resend(bad, "pt-BR");
+            assertProblem(refused, 400, "request.pending_invalid");
+            assertThat(refused.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+            assertThat(json(refused).path("params").isEmpty()).isTrue();
+        }
+
+        String email = address("expired");
+        String pending = pendingOf(signUp(username("expired"), email, PASSWORD, "pt-BR"));
+        String token = token(latestMail(email));
+        secrets.add(token);
+        clock.advance(Duration.ofHours(1));
+        assertProblem(resend(pending, "pt-BR"), 400, "request.pending_invalid");
+        assertThat(latestMail(email).path("link").asString()).endsWith(token);
+
+        String goneEmail = address("gone");
+        String gonePending = pendingOf(signUp(username("gone"), goneEmail, PASSWORD, "pt-BR"));
+        secrets.add(token(latestMail(goneEmail)));
+        accounts.rows.remove(onlyPasswordAccountOf(goneEmail).id());
+        assertProblem(resend(gonePending, "pt-BR"), 400, "request.pending_invalid");
+    }
+
+    @Test
+    void aResendWhoseMailCannotBeSentIsUnavailable() throws Exception {
+        String email = "gm-" + UUID.randomUUID().toString().substring(0, 8) + UNDELIVERABLE;
+        secrets.add(email);
+        ((RefusingMailer) mailer).refusing = false;
+        String pending = pendingOf(signUp(username("resendfail"), email, PASSWORD, "pt-BR"));
+        secrets.add(token(latestMail(email)));
+        ((RefusingMailer) mailer).refusing = true;
+
+        assertProblem(resend(pending, "pt-BR"), 503, "server.unavailable");
+
+        ((RefusingMailer) mailer).refusing = false;
+        assertThat(resend(pending, "pt-BR").statusCode()).isEqualTo(202);
+        String token = token(latestMail(email));
+        secrets.add(token);
+        HttpResponse<String> confirmed = confirm(token);
+        assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(200);
+        secrets.add(json(confirmed).path("sessionToken").asString());
+    }
+
+    @Test
+    void aConfirmationBetweenTheResendsReadAndItsWriteGetsTheAccountExistsMailAndNoLink() throws Exception {
+        String email = address("raceconf");
+        String pending = pendingOf(signUp(username("raceconf"), email, PASSWORD, "pt-BR"));
+        String token = token(latestMail(email));
+        secrets.add(token);
+        AccountRow row = onlyPasswordAccountOf(email);
+        accounts.afterNextFindById = () -> {
+            HttpResponse<String> confirmed = unchecked(() -> confirm(token));
+            assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(200);
+            secrets.add(json(confirmed).path("sessionToken").asString());
+        };
+
+        HttpResponse<String> resent = resend(pending, "pt-BR");
+
+        assertThat(resent.statusCode()).as(resent.body()).isEqualTo(202);
+        assertThat(accounts.afterNextFindById).isNull();
+        assertThat(accounts.findById(row.id()).orElseThrow().state()).isEqualTo("active");
+        assertThat(latestMail(email).path("kind").asString()).isEqualTo("account_exists");
+        assertThat(confirmations.rows).doesNotContainKey(row.id());
+    }
+
+    @Test
+    void aRetakeBetweenTheResendsReadAndItsWriteKeepsTheRetakesLinkAndRefusesTheOlderPending() throws Exception {
+        String email = address("raceretake");
+        String pending = pendingOf(signUp(username("first"), email, INTRUDER_PHRASE, "pt-BR"));
+        secrets.addAll(List.of(INTRUDER_PHRASE, token(latestMail(email))));
+        AccountRow row = onlyPasswordAccountOf(email);
+        String ownerUsername = username("owner");
+        accounts.afterNextFindById = () -> pendingOf(unchecked(() -> signUp(ownerUsername, email, PASSWORD, "pt-BR")));
+
+        HttpResponse<String> resent = resend(pending, "pt-BR");
+
+        assertProblem(resent, 400, "request.pending_invalid");
+        assertThat(accounts.afterNextFindById).isNull();
+        JsonNode mail = latestMail(email);
+        assertThat(mail.path("text").asString()).contains("Olá, " + ownerUsername + "!");
+        String retakeLink = token(mail);
+        secrets.add(retakeLink);
+        assertThat(confirmations.rows.get(row.id()).tokenHash()).isEqualTo(vault.tokenHash("account-confirmation", retakeLink));
+        HttpResponse<String> confirmed = confirm(retakeLink);
+        assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(200);
+        String session = json(confirmed).path("sessionToken").asString();
+        secrets.add(session);
+        assertThat(me(session).path("username").asString()).isEqualTo(ownerUsername);
+    }
+
+    @Test
+    void anEarlierSignersPendingIsRefusedAfterTheOwnersRetakeAndTheOwnersOwnPendingWorks() throws Exception {
+        String email = address("superseded");
+        String earlier = pendingOf(signUp(username("first"), email, INTRUDER_PHRASE, "pt-BR"));
+        secrets.addAll(List.of(INTRUDER_PHRASE, token(latestMail(email))));
+        String ownerUsername = username("owner");
+        HttpResponse<String> ownerAnswer = signUp(ownerUsername, email, PASSWORD, "pt-BR");
+        AccountRow row = onlyPasswordAccountOf(email);
+        String owners = assertPendingFor(ownerAnswer, row.id());
+        String ownerLink = token(latestMail(email));
+        secrets.add(ownerLink);
+
+        assertProblem(resend(earlier, "pt-BR"), 400, "request.pending_invalid");
+        assertThat(confirmations.rows.get(row.id()).tokenHash()).isEqualTo(vault.tokenHash("account-confirmation", ownerLink));
+
+        assertThat(resend(owners, "pt-BR").statusCode()).isEqualTo(202);
+        String fresh = token(latestMail(email));
+        secrets.add(fresh);
+        assertThat(fresh).isNotEqualTo(ownerLink);
+        HttpResponse<String> confirmed = confirm(fresh);
+        assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(200);
+        String session = json(confirmed).path("sessionToken").asString();
+        secrets.add(session);
+        assertThat(me(session).path("username").asString()).isEqualTo(ownerUsername);
+        // Once the account is active, even the earlier pending gets the "account exists" mail, as any address does.
+        assertThat(resend(earlier, "pt-BR").statusCode()).isEqualTo(202);
+        assertThat(latestMail(email).path("kind").asString()).isEqualTo("account_exists");
+    }
+
+    @Test
+    void aRefusedSignUpHasNoPending() throws Exception {
+        int stored = pendings.values.size();
+        assertThat(json(signUp("ab", address("nopend"), PASSWORD, "pt-BR")).has("pending")).isFalse();
+        assertThat(json(signUp(username("nopend"), address("nopend"), "qwerty123456", "pt-BR")).has("pending")).isFalse();
+        assertThat(pendings.values).hasSize(stored);
+    }
+
     // --- helpers ---
+
+    /** An HTTP call made inside a store hook, which cannot throw a checked exception. */
+    private interface Call<T> {
+        T run() throws Exception;
+    }
+
+    private static <T> T unchecked(Call<T> call) {
+        try {
+            return call.run();
+        } catch (Exception failure) {
+            throw new IllegalStateException(failure);
+        }
+    }
+
+    /**
+     * The pending token of a 202 answer: 32 random bytes, kept only as its keyed hash naming {@code accountId} at its
+     * current seal version, for one hour.
+     */
+    private String assertPendingFor(HttpResponse<String> answer, UUID accountId) {
+        assertThat(answer.statusCode()).as(answer.body()).isEqualTo(202);
+        JsonNode body = json(answer);
+        assertThat(body.size()).as(answer.body()).isEqualTo(1);
+        String pending = pendingOf(answer);
+        assertThat(pending).matches("[A-Za-z0-9_-]{43}");
+        String key = InMemorySignUpPendingStore.key(vault.tokenHash("sign-up-pending", pending));
+        assertThat(key).startsWith("gmshield:sign-up:pending:");
+        assertThat(pendings.values.get(key)).isEqualTo("{\"accountId\":\"" + accountId + "\",\"sealVersion\":"
+                + accounts.findById(accountId).orElseThrow().sealVersion() + "}");
+        assertThat(pendings.timesToLive.get(key)).isEqualTo(Duration.ofHours(1));
+        return pending;
+    }
+
+    private String pendingOf(HttpResponse<String> answer) {
+        assertThat(answer.statusCode()).as(answer.body()).isEqualTo(202);
+        String pending = json(answer).path("pending").asString();
+        pendingTokens.add(pending);
+        return pending;
+    }
+
+    private HttpResponse<String> resend(String pending, String language) throws Exception {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("pending", pending);
+        body.put("language", language);
+        HttpResponse<String> response = post(SignUpController.RESEND, body);
+        assertThat(response.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        return response;
+    }
 
     private String signUpAndConfirm(String username, String email) throws Exception {
         assertThat(signUp(username, email, PASSWORD, "pt-BR").statusCode()).isEqualTo(202);

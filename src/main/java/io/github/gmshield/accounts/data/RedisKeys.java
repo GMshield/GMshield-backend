@@ -10,12 +10,17 @@ final class RedisKeys {
     static final String SESSION = "gmshield:session:";
     static final String SESSION_TOKEN = "gmshield:session:token:";
     static final String ACCOUNT_SESSIONS = "gmshield:session:account:";
+    static final String SIGN_UP_PENDING = "gmshield:sign-up:pending:";
 
     private RedisKeys() {
     }
 
     static String signIn(byte[] tokenHash) {
         return SIGN_IN + hex(tokenHash);
+    }
+
+    static String signUpPending(byte[] pendingHash) {
+        return SIGN_UP_PENDING + hex(pendingHash);
     }
 
     static String session(UUID sessionId) {

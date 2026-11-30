@@ -43,9 +43,21 @@ public class InMemoryAccountStore implements AccountStore {
         return Insert.INSERTED;
     }
 
+    /**
+     * Runs once, right after the next {@link #findById} has read its row: a test puts another request's change between
+     * a flow's read and its write.
+     */
+    public volatile Runnable afterNextFindById;
+
     @Override
     public Optional<AccountRow> findById(UUID id) {
-        return Optional.ofNullable(rows.get(id));
+        Optional<AccountRow> found = Optional.ofNullable(rows.get(id));
+        Runnable after = afterNextFindById;
+        if (after != null) {
+            afterNextFindById = null;
+            after.run();
+        }
+        return found;
     }
 
     @Override
