@@ -26,13 +26,14 @@ class SignUpClosedTest extends HttpTestSupport {
     }
 
     @Test
-    void theSignUpAndTheConfirmationAnswerSignUpClosed() throws Exception {
+    void theSignUpTheResendAndTheConfirmationAnswerSignUpClosed() throws Exception {
         String signUp = "{\"username\":\"fechado_1\",\"email\":\"closed@example.test\",\"password\":\"Lanterna-Azul-77\","
                 + "\"termsAccepted\":true}";
         // A language that would be refused while open still answers sign_up_closed: the switch is checked first.
         String badLanguage = "{\"username\":\"fechado_1\",\"email\":\"closed@example.test\","
                 + "\"password\":\"Lanterna-Azul-77\",\"termsAccepted\":true,\"language\":\"fr\"}";
         for (String[] call : new String[][] {{SignUpController.SIGN_UP, signUp}, {SignUpController.SIGN_UP, badLanguage},
+                {SignUpController.RESEND, "{\"pending\":\"" + "A".repeat(43) + "\",\"language\":\"fr\"}"},
                 {SignUpController.CONFIRM, "{\"token\":\"" + "A".repeat(43) + "\",\"password\":\"Lanterna-Azul-77\"}"}}) {
             HttpResponse<String> response = post(call[0], call[1]);
             assertThat(response.statusCode()).as(call[0]).isEqualTo(404);

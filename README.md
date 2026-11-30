@@ -141,9 +141,10 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
   - Test mode: a stand-in replaces Google. Its authorization URL is the frontend's own callback,
     relative (`/auth/google/callback?state=<real state>&code=stand-in.1.gm@example.test`); any code
     `stand-in.<sub>.<email>` gives that identity, any other is refused.
-- **Sign up with a password and confirm the address (`accounts`, Story 8.1 part A, public contract 1.68.0).** Only while
+- **Sign up with a password and confirm the address (`accounts`, Story 8.1 parts A and B, public contracts 1.68.0 and
+  1.69.0).** Only while
   the switch `GMSHIELD_PASSWORD_SIGN_UP` is on (off by default outside test mode, on in test mode); otherwise the
-  sign-up and the confirmation answer `request.sign_up_closed` (404). Routes, all `no-store`, under the service
+  sign-up, the resend and the confirmation answer `request.sign_up_closed` (404), checked first. Routes, all `no-store`, under the service
   credential and outside the session filter:
   - `GET /api/v1/sign-up` answers `{open}`.
   - `POST /api/v1/sign-up` (`username`, `email`, `password`, `termsAccepted`, `language`) refuses inline, in this
@@ -151,7 +152,7 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     `request.password_too_short` (`min` 12) or `request.password_too_long` (`max` 128), both counted in code points
     after NFC, `request.password_breached`, `request.terms_required`, then `request.username_taken` (409) whatever the
     address, unless the username is held by the unconfirmed account at the typed address. Otherwise it answers the
-    same 202 with no body whatever the address: a new address gets an `unconfirmed` account, its starter library and
+    same 202 whatever the address, with the body `{pending}` (part B, below): a new address gets an `unconfirmed` account, its starter library and
     a confirmation mail; the address of an unconfirmed account makes that account take the typed username and
     password (sealed again at the next seal version), its old link stops working and a fresh link is mailed, so the
     owner of the address, not whoever signed up first, chooses what the link confirms, and the same form sent again
@@ -162,6 +163,21 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     (`accountId`, `outcome` `created`, `address_unconfirmed` or `address_exists`) and `sign_up.refused` carry ids and
     codes only. The address must be one plain addr-spec in printable ASCII: atext runs
     split by single dots (none leading or trailing), and a domain of letter, digit and hyphen labels with a dot; the same stripped text is fingerprinted and mailed.
+  - "Enviar de novo" (part B, 1.69.0): every 202 of `POST /api/v1/sign-up` carries `pending`, 32 random bytes in
+    Base64url. Redis keeps `gmshield:sign-up:pending:<hex of vault.tokenHash("sign-up-pending", pending)>` →
+    `{"accountId": "…", "sealVersion": n}` (the account's seal version when the sign-up was answered) for 1 hour
+    (`SignUpPendingStore`): never an address, a username or a link. A refused sign-up
+    (4xx, 503) has none. `POST /api/v1/sign-up/resend` (`{pending, language?}`) answers 202 with no body, the same
+    whatever the account, decided on the account as read inside the transaction that writes the link: an unconfirmed
+    account at the pending's seal version gets a fresh link (24 hours) that replaces the old one, mailed with the
+    account's username; any other account that is not unconfirmed (one confirmed meanwhile included) gets the "account
+    exists" mail again and no link. A malformed, unknown or expired pending, an account that is gone, or an unconfirmed
+    account retaken by a later sign-up since (another seal version, so an earlier signer cannot keep replacing the
+    owner's newest link) is `request.pending_invalid` (400); a mail that cannot be sent is
+    `server.unavailable` (503). The resend only reads the key, so the pending keeps its time to live. Mails are in the
+    request's language (pt-BR by default). Lines `sign_up.resent` (`accountId`, `outcome` `link_replaced` or
+    `address_exists`) and `sign_up.resend_refused` (`reason`: `malformed`, `unknown`, `account_gone`, `superseded`) carry ids and codes only. Only the frontend reads
+    `pending`, from a `__Host-` cookie; Story 8.5 adds the resend's rate limits.
   - Breach check (Q1, a local list): `accounts/breached-passwords.txt.gz`, the first 100,000 distinct passwords of 12
     to 128 code points of SecLists' `xato-net-10-million-passwords.txt` (MIT; source and license in
     `src/main/resources/accounts/NOTICE`), compared without case, read at the first sign-up. No outbound call.
@@ -195,7 +211,7 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     inbox, hold usernames with unconfirmed accounts, spend the server's Argon2 time, and, knowing an address that is
     still pending, sign up to it again and again so each new link and password replaces the last and its owner never
     confirms. `GMSHIELD_PASSWORD_SIGN_UP` set but empty is off.
-  - Not here: "Enviar de novo" (part B), password sign-in and Google linking (8.2), recovery (8.3), rate counters
+  - Not here: password sign-in and Google linking (8.2), recovery (8.3), rate counters
     (8.5), a stored language (8.4), and removing stale unconfirmed accounts.
 - **Sessions that rotate and end (`accounts`, Story 1.10).** The accounts module's own Redis store;
   Spring Session is not used. Redis holds only ids, times, flags and token hashes:

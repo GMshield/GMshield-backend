@@ -1,5 +1,6 @@
 package io.github.gmshield.accounts.web;
 
+import io.github.gmshield.accounts.service.Account;
 import io.github.gmshield.accounts.service.AccountProblems;
 import io.github.gmshield.accounts.service.SignUp;
 import io.github.gmshield.library.service.Language;
@@ -21,8 +22,8 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * Sign-up with a password and the confirmation of its address (Story 8.1), called by the frontend only. The
  * password, the address and the link's token travel in JSON bodies and never in a URL; every answer is
- * {@code no-store}. While the switch is off, the sign-up and the confirmation answer {@code request.sign_up_closed}
- * (404), and {@code GET /api/v1/sign-up} says so.
+ * {@code no-store}. While the switch is off, the sign-up, the resend and the confirmation answer
+ * {@code request.sign_up_closed} (404), and {@code GET /api/v1/sign-up} says so.
  */
 @RestController
 @Tag(name = "sign-up")
@@ -30,6 +31,7 @@ class SignUpController {
 
     static final String SIGN_UP = "/api/v1/sign-up";
     static final String CONFIRM = "/api/v1/sign-up/confirm";
+    static final String RESEND = "/api/v1/sign-up/resend";
 
     private final SignUp signUp;
 
@@ -60,6 +62,30 @@ class SignUpController {
         }
     }
 
+    @Schema(name = "SignUpAccepted", requiredProperties = "pending")
+    record SignUpAccepted(
+            @Schema(description = "An opaque token for POST /api/v1/sign-up/resend, valid for 1 hour; it names only the"
+                    + " account the answer concerned and is the same kind of value whatever the address. Keep it out of"
+                    + " URLs and logs") String pending) {
+
+        @Override
+        public String toString() {
+            return "SignUpAccepted[hidden]";
+        }
+    }
+
+    @Schema(name = "ResendSignUp", requiredProperties = "pending")
+    record ResendSignUp(
+            @Schema(description = "The pending token of a sign-up's 202 answer") String pending,
+            @Schema(description = "The interface's language: the mail is in it. Optional, pt-BR when absent",
+                    allowableValues = {"pt-BR", "en"}, defaultValue = "pt-BR", example = "pt-BR") String language) {
+
+        @Override
+        public String toString() {
+            return "ResendSignUp[hidden]";
+        }
+    }
+
     @Schema(name = "ConfirmSignUp", requiredProperties = {"token", "password"})
     record ConfirmSignUp(
             @Schema(description = "The token of the confirmation link") String token,
@@ -78,18 +104,26 @@ class SignUpController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new SignUpAvailability(signUp.open()));
     }
 
-    @PostMapping(path = SIGN_UP, consumes = MediaType.APPLICATION_JSON_VALUE)
+    @PostMapping(path = SIGN_UP, consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "signUp", summary = "Sign up with a password: the same 202 whatever the address, and a"
             + " mail to it (a confirmation link, or a notice that the address has an account)",
             responses = @ApiResponse(responseCode = "202", description = "The mail is sent; the answer is the same whatever"
-                    + " the address"))
-    ResponseEntity<Void> signUp(@RequestBody SignUpRequest request) {
-        // The switch first: a closed sign-up answers request.sign_up_closed whatever the body holds.
-        if (!signUp.open()) {
-            throw new ApiException(AccountProblems.SIGN_UP_CLOSED);
-        }
-        signUp.signUp(request.username(), request.email(), request.password(),
+                    + " the address, with a pending token for the resend"))
+    ResponseEntity<SignUpAccepted> signUp(@RequestBody SignUpRequest request) {
+        requireOpen();
+        Account answered = signUp.signUp(request.username(), request.email(), request.password(),
                 Boolean.TRUE.equals(request.termsAccepted()), language(request.language()));
+        return ResponseEntity.status(HttpStatus.ACCEPTED).cacheControl(CacheControl.noStore())
+                .body(new SignUpAccepted(signUp.pending(answered)));
+    }
+
+    @PostMapping(path = RESEND, consumes = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "resendSignUp", summary = "Send a pending sign-up's mail again: a fresh link that replaces"
+            + " the old one, or the notice that the address has an account; the answer is the same whatever the account",
+            responses = @ApiResponse(responseCode = "202", description = "The mail is sent again"))
+    ResponseEntity<Void> resend(@RequestBody ResendSignUp request) {
+        requireOpen();
+        signUp.resend(request.pending(), language(request.language()));
         return ResponseEntity.status(HttpStatus.ACCEPTED).cacheControl(CacheControl.noStore()).build();
     }
 
@@ -100,6 +134,13 @@ class SignUpController {
     ResponseEntity<SignInController.SessionGrant> confirm(@RequestBody ConfirmSignUp request) {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(SignInController.SessionGrant.of(signUp.confirm(request.token(), request.password())));
+    }
+
+    /** The switch first: a closed sign-up answers request.sign_up_closed whatever the body holds. */
+    private void requireOpen() {
+        if (!signUp.open()) {
+            throw new ApiException(AccountProblems.SIGN_UP_CLOSED);
+        }
     }
 
     private static Language language(String tag) {

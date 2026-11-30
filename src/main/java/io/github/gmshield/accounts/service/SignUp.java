@@ -2,6 +2,7 @@ package io.github.gmshield.accounts.service;
 
 import io.github.gmshield.accounts.data.AccountConfirmation;
 import io.github.gmshield.accounts.data.AccountConfirmationStore;
+import io.github.gmshield.accounts.data.SignUpPendingStore;
 import io.github.gmshield.audit.service.AuditLog;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
@@ -14,6 +15,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -43,15 +45,24 @@ import org.springframework.transaction.support.TransactionTemplate;
  * {@code account.confirmed}; a session then starts. A malformed, unknown, expired or used link is
  * {@code request.confirmation_invalid}.
  *
+ * <p>Every accepted sign-up gets a pending token (Story 8.1 part B): 32 random bytes whose keyed hash
+ * ({@code vault.tokenHash("sign-up-pending", pending)}) names, for one hour, only the account the answer concerned.
+ * {@link #resend} with it mails that account again: a fresh link to an unconfirmed account (the old one stops
+ * working), the "account exists" mail to any other. It never takes or tells an address, and its answer is the same
+ * whatever the account.
+ *
  * <p>All of it exists only while the switch {@code GMSHIELD_PASSWORD_SIGN_UP} is on; otherwise every route answers
- * {@code request.sign_up_closed} (404). The rate counters of Story 8.5 go in front of {@link #signUp} and
- * {@link #confirm}.
+ * {@code request.sign_up_closed} (404). The rate counters of Story 8.5 go in front of {@link #signUp},
+ * {@link #resend} and {@link #confirm}.
  */
 @Service
 public class SignUp {
 
     public static final Duration LINK_LIFETIME = Duration.ofHours(24);
+    /** How long a pending sign-up can be sent again; a resend does not extend it. */
+    public static final Duration PENDING_LIFETIME = Duration.ofHours(1);
     static final String TOKEN_PURPOSE = "account-confirmation";
+    static final String PENDING_PURPOSE = "sign-up-pending";
     static final String AUDIT_CONFIRMED = "account.confirmed";
     /**
      * One plain addr-spec in printable ASCII: a local part of dot-separated runs of RFC 5322 atext (no leading,
@@ -72,6 +83,7 @@ public class SignUp {
     private final Accounts accounts;
     private final PasswordRules passwords;
     private final AccountConfirmationStore confirmations;
+    private final SignUpPendingStore pendings;
     private final AccountMails mails;
     private final Mailer mailer;
     private final Sessions sessions;
@@ -83,13 +95,14 @@ public class SignUp {
 
     @SuppressWarnings("java:S107") // the collaborators of one flow, each used by it
     SignUp(@Value("${gmshield.sign-up.password:false}") String open, Accounts accounts, PasswordRules passwords,
-           AccountConfirmationStore confirmations, AccountMails mails, Mailer mailer, Sessions sessions, Library library,
+           AccountConfirmationStore confirmations, SignUpPendingStore pendings, AccountMails mails, Mailer mailer, Sessions sessions, Library library,
            AuditLog audit, Vault vault, ObjectProvider<PlatformTransactionManager> transactions,
            ObjectProvider<Clock> clock) {
         this.open = switchOn(open);
         this.accounts = accounts;
         this.passwords = passwords;
         this.confirmations = confirmations;
+        this.pendings = pendings;
         this.mails = mails;
         this.mailer = mailer;
         this.sessions = sessions;
@@ -109,8 +122,11 @@ public class SignUp {
      * A sign-up: refused inline for an invalid username, address or password, unticked terms or a username held by
      * another account; otherwise the one answer, whatever the address (see the class). {@code server.unavailable}
      * (503) when the mail cannot be sent; the same form again then sends a fresh link.
+     *
+     * @return the account the answer concerned (created, retaken, or the one the address has), as it was once
+     *     answered, for {@link #pending}; never sent to anyone
      */
-    public void signUp(String username, String email, String password, boolean termsAccepted, Language language) {
+    public Account signUp(String username, String email, String password, boolean termsAccepted, Language language) {
         requireOpen();
         if (!Usernames.valid(username)) {
             throw new ApiException(AccountProblems.USERNAME_INVALID);
@@ -133,8 +149,9 @@ public class SignUp {
         }
         // Hashed after the username check, so a refusal never pays the Argon2 cost, and before every address path.
         String passwordHash = vault.hashPassword(checked);
-        if (toKnownAddress(known, address, username, passwordHash, language)) {
-            return;
+        Optional<Account> knownAnswer = toKnownAddress(known, address, username, passwordHash, language);
+        if (knownAnswer.isPresent()) {
+            return knownAnswer.get();
         }
         Instant now = clock.instant();
         UUID accountId = Ids.newId();
@@ -151,13 +168,77 @@ public class SignUp {
                 }));
         if (created.isEmpty()) {
             // Another sign-up of this address came first: answer as for a known address.
-            if (!toKnownAddress(accounts.byEmail(address), address, username, passwordHash, language)) {
-                throw new IllegalStateException("a password account's address was taken, then not found");
-            }
-            return;
+            return toKnownAddress(accounts.byEmail(address), address, username, passwordHash, language)
+                    .orElseThrow(() -> new IllegalStateException("a password account's address was taken, then not found"));
         }
         log.atInfo().addKeyValue("accountId", accountId).addKeyValue("outcome", "created").log("sign_up.answered");
         mailer.send(mails.confirmation(address, username, token, language));
+        return created.get();
+    }
+
+    /**
+     * A new pending token for the account a sign-up's answer concerned: only its keyed hash, the account id and its
+     * seal version are kept, for {@link #PENDING_LIFETIME}. A later sign-up that retakes the account raises the seal
+     * version, so this pending can no longer replace the newer link.
+     */
+    public String pending(Account answered) {
+        String pending = Tokens.newToken();
+        pendings.save(pendingHash(pending), new SignUpPendingStore.Pending(answered.id(), answered.sealVersion()),
+                PENDING_LIFETIME);
+        return pending;
+    }
+
+    /**
+     * Sends the mail of a pending sign-up again, in {@code language}: an unconfirmed account gets a fresh link (24
+     * hours) that replaces the old one, any other the "account exists" mail. A malformed, unknown or expired pending,
+     * an account that is gone, or an unconfirmed account retaken by a later sign-up (another seal version):
+     * {@code request.pending_invalid}. A mail that cannot be sent: {@code
+     * server.unavailable} (503). The pending keeps its time to live.
+     */
+    public void resend(String pending, Language language) {
+        requireOpen();
+        if (!Tokens.wellFormed(pending)) {
+            throw pendingInvalid("malformed");
+        }
+        SignUpPendingStore.Pending found = pendings.find(pendingHash(pending))
+                .orElseThrow(() -> pendingInvalid("unknown"));
+        UUID accountId = found.accountId();
+        if (accounts.byId(accountId).isEmpty()) {
+            throw pendingInvalid("account_gone");
+        }
+        String token = Tokens.newToken();
+        Instant now = clock.instant();
+        // Decided on the account as read inside the transaction that writes the link: a confirmation or a retake that
+        // came first is seen here, so no link is written for an active account or over a newer sign-up's link.
+        Resend decided = Objects.requireNonNull(OwnerContext.callAs(accountId, () -> new TransactionTemplate(
+                transactions.getObject()).execute(status -> {
+                    Optional<Account> current = accounts.byId(accountId);
+                    if (current.isEmpty()) {
+                        return new Resend(null, "account_gone");
+                    }
+                    if (!unconfirmed(current.get())) {
+                        return new Resend(current.get(), "address_exists");
+                    }
+                    if (current.get().sealVersion() != found.sealVersion()) {
+                        return new Resend(null, "superseded");
+                    }
+                    confirmations.replace(new AccountConfirmation(accountId, linkHash(token), now.plus(LINK_LIFETIME)));
+                    return new Resend(current.get(), "link_replaced");
+                })), "a resend decides");
+        Account account = decided.account();
+        if (account == null) {
+            throw pendingInvalid(decided.outcome());
+        }
+        log.atInfo().addKeyValue("accountId", accountId).addKeyValue("outcome", decided.outcome()).log("sign_up.resent");
+        if (unconfirmed(account)) {
+            mailer.send(mails.confirmation(account.email(), account.username(), token, language));
+        } else {
+            mailer.send(mails.accountExists(account.email(), account, language));
+        }
+    }
+
+    /** What a resend decided inside its transaction: the account to mail, or none (then the outcome is the reason). */
+    private record Resend(Account account, String outcome) {
     }
 
     /**
@@ -224,22 +305,22 @@ public class SignUp {
     /**
      * The answer for an address that has an account: the "account exists" mail when one is not unconfirmed;
      * otherwise the unconfirmed account takes the typed username and password and a fresh link is mailed. False when
-     * the address has no account. When the account changes between the read and the write (the same form sent twice
+     * the address has no account. Present: the id of the account answered. When the account changes between the read and the write (the same form sent twice
      * at once, or a confirmation), the address is read once more and answered as it is then.
      */
-    private boolean toKnownAddress(List<Account> known, String address, String username, String passwordHash,
-                                   Language language) {
+    private Optional<Account> toKnownAddress(List<Account> known, String address, String username, String passwordHash,
+                                          Language language) {
         List<Account> current = known;
         for (int attempt = 0; attempt < 2; attempt++) {
             if (current.isEmpty()) {
-                return false;
+                return Optional.empty();
             }
             Optional<Account> existing = current.stream().filter(account -> !unconfirmed(account)).findFirst();
             if (existing.isPresent()) {
                 log.atInfo().addKeyValue("accountId", existing.get().id()).addKeyValue("outcome", "address_exists")
                         .log("sign_up.answered");
                 mailer.send(mails.accountExists(address, existing.get(), language));
-                return true;
+                return existing;
             }
             Account unconfirmed = current.getFirst();
             String token = Tokens.newToken();
@@ -255,7 +336,7 @@ public class SignUp {
                 log.atInfo().addKeyValue("accountId", unconfirmed.id()).addKeyValue("outcome", "address_unconfirmed")
                         .log("sign_up.answered");
                 mailer.send(mails.confirmation(address, username, token, language));
-                return true;
+                return retaken;
             }
             current = accounts.byEmail(address);
         }
@@ -285,6 +366,15 @@ public class SignUp {
 
     private byte[] linkHash(String token) {
         return vault.tokenHash(TOKEN_PURPOSE, token);
+    }
+
+    private byte[] pendingHash(String pending) {
+        return vault.tokenHash(PENDING_PURPOSE, pending);
+    }
+
+    private static ApiException pendingInvalid(String reason) {
+        log.atInfo().addKeyValue("reason", reason).log("sign_up.resend_refused");
+        return new ApiException(AccountProblems.PENDING_INVALID);
     }
 
     private static ApiException invalid(String reason) {
