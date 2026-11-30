@@ -16,6 +16,9 @@ public interface AccountStore {
     /** What a compare-and-set of the credentials met: done, the username held by another row, or a stale seal version. */
     enum Update { UPDATED, USERNAME_TAKEN, STALE }
 
+    /** What a compare-and-set of the Google id met (Story 8.2): done, a stale seal version, or the Google id held by a row. */
+    enum GoogleUpdate { UPDATED, STALE, GOOGLE_ID_TAKEN }
+
     /**
      * Stores a new row unless a unique key (id, Google id, username fingerprint, a password account's email
      * fingerprint) is taken; never throws for that.
@@ -28,6 +31,9 @@ public interface AccountStore {
 
     /** The rows with this email fingerprint: at most one password account, and any Google accounts. */
     List<AccountRow> findByEmailFingerprint(byte[] fingerprint);
+
+    /** The row with this username fingerprint (unique), if one exists (Story 8.2). */
+    Optional<AccountRow> findByUsernameFingerprint(byte[] usernameFingerprint);
 
     /** Whether an account has this username fingerprint. */
     boolean usernameTaken(byte[] usernameFingerprint);
@@ -50,4 +56,12 @@ public interface AccountStore {
      * False when another change came first.
      */
     boolean updateEmail(AccountRow row, int expectedSealVersion);
+
+    /**
+     * Replaces the Google id, its fingerprint, the state, the confirmed flag, the password hash and the seal of the row
+     * whose seal version is still {@code expectedSealVersion} (Story 8.2 part B: Google reaches a password account).
+     * {@code GOOGLE_ID_TAKEN} when another row holds the Google id fingerprint: on PostgreSQL a unique violation met at
+     * the same time leaves the transaction failed, so the caller ends it.
+     */
+    GoogleUpdate updateGoogle(AccountRow row, int expectedSealVersion);
 }

@@ -13,8 +13,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * The mails of sign-up (Story 8.1), in the visitor's language: emails are the only place where the backend sends
- * translated text. Each template is {@code accounts/mail/<name>.<language tag>.txt}: its first line is the subject,
+ * The mails of sign-up (Story 8.1) and the Google-link notices (Story 8.2), in the visitor's language: emails are the
+ * only place where the backend sends translated text. Each template is {@code accounts/mail/<name>.<language tag>.txt}: its first line is the subject,
  * the rest after a blank line the text, with {@code {username}} and {@code {link}} filled in. Links start at the
  * public URL ({@code GMSHIELD_PUBLIC_URL}); in test mode without one they are paths.
  */
@@ -39,8 +39,20 @@ class AccountMails {
 
     /** The mail that tells the owner of an address that it has an account already, and how that account signs in. */
     OutgoingMail accountExists(String to, Account account, Language language) {
-        String template = account.googleId() != null ? "account-exists-google" : "account-exists-password";
+        String template = account.googleId() == null ? "account-exists-password"
+                : account.hasPassword() ? "account-exists-both" : "account-exists-google";
         return mail(OutgoingMail.ACCOUNT_EXISTS, template, to, language, account.username(), origin + "/");
+    }
+
+    /**
+     * The notice that Google reached a password account (Story 8.2 part B), sent to the account's address once the link
+     * is committed; it tells its owner to reply when this was not them. An active account now also signs in with Google
+     * ({@code unconfirmedTaken} false); an unconfirmed one was taken by Google and now signs in only with it, a password
+     * coming later through recovery.
+     */
+    OutgoingMail googleLinked(String to, Account account, boolean unconfirmedTaken, Language language) {
+        return mail(OutgoingMail.GOOGLE_LINKED, unconfirmedTaken ? "google-took-unconfirmed" : "google-linked", to, language,
+                account.username(), origin + "/");
     }
 
     private OutgoingMail mail(String kind, String template, String to, Language language, String username, String link) {

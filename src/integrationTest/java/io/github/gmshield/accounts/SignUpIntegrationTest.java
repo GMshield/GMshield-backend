@@ -9,7 +9,9 @@ import io.github.gmshield.accounts.service.Account;
 import io.github.gmshield.accounts.service.Accounts;
 import io.github.gmshield.accounts.service.MailStandIn;
 import io.github.gmshield.accounts.service.OutgoingMail;
+import io.github.gmshield.accounts.service.PasswordSignIn;
 import io.github.gmshield.accounts.service.Sessions;
+import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.accounts.service.SignUp;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
@@ -38,7 +40,10 @@ import org.springframework.test.context.ActiveProfiles;
  * a sign-up and its confirmation through {@link SignUp}: the unconfirmed row with only an Argon2id hash and ciphertexts,
  * its starter library, the link stored only as its keyed hash, then in one transaction the account active and confirmed
  * at seal version 2, the link gone and {@code account.confirmed} audited, and a session in Redis; the link works once.
- * Part B: the pending sign-up in Redis (only the account id, for one hour) and its resend.
+ * Part B: the pending sign-up in Redis (only the account id, for one hour) and its resend. Story 8.2: password sign-in
+ * by username and by address, found through their fingerprints in PostgreSQL, with its session in Redis; part B: a
+ * Google sign-in linked to the password account at its address, the compare-and-set of the Google id (a stale seal
+ * version, a Google id another row holds) and the linked row's seal.
  */
 @SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
     "gmshield.materials.upload-sweep.enabled=false",
@@ -60,6 +65,12 @@ class SignUpIntegrationTest {
 
     @Autowired
     private Accounts accounts;
+
+    @Autowired
+    private PasswordSignIn passwordSignIn;
+
+    @Autowired
+    private SignIn signIn;
 
     @Autowired
     private AccountStore store;
@@ -107,7 +118,8 @@ class SignUpIntegrationTest {
         assertThat(store.insert(row(null, null, email, "$argon2id$a"))).isEqualTo(AccountStore.Insert.INSERTED);
         // A second password account with the address: the store's EMAIL_TAKEN, nothing written.
         assertThat(store.insert(row(null, null, email, "$argon2id$b"))).isEqualTo(AccountStore.Insert.EMAIL_TAKEN);
-        // A Google account may share it until Story 8.2 links them.
+        // A Google account may share it: Story 8.2 links a Google sign-in to the password account instead of making
+        // one, but an account made by a first Google sign-in before then keeps its own row.
         assertThat(store.insert(row(random(), random(), email, null))).isEqualTo(AccountStore.Insert.INSERTED);
         assertThat(store.findByEmailFingerprint(email)).hasSize(2);
     }
@@ -274,6 +286,135 @@ class SignUpIntegrationTest {
         assertCode(() -> signUp.resend("A".repeat(43), Language.EN), "request.pending_invalid");
         redis.delete(key);
         assertCode(() -> signUp.resend(pending, Language.EN), "request.pending_invalid");
+    }
+
+    @Test
+    void aPasswordSignsInByUsernameOrAddressWhateverTheirCase() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String email = "it-signin-" + suffix + "@example.test";
+        String username = "Entra_" + suffix;
+        // A low-entropy phrase, so Gitleaks reads no secret.
+        String phrase = "aaaa bbbb cccc";
+        Account answered = signUp.signUp(username, email, phrase, true, Language.PT_BR);
+        String firstToken = token(email);
+
+        // Unconfirmed: the right password gets a pending, kept in Redis, that sends the link again.
+        PasswordSignIn.Outcome unconfirmed = passwordSignIn.signIn(email.toUpperCase(Locale.ROOT), phrase);
+        assertThat(unconfirmed.session()).isEmpty();
+        String pending = unconfirmed.pending().orElseThrow();
+        String key = "gmshield:sign-up:pending:" + HexFormat.of().formatHex(vault.tokenHash("sign-up-pending", pending));
+        assertThat(redis.opsForValue().get(key)).isEqualTo("{\"accountId\":\"" + answered.id() + "\",\"sealVersion\":1}");
+        signUp.resend(pending, Language.PT_BR);
+        String token = token(email);
+        assertThat(token).isNotEqualTo(firstToken);
+        signUp.confirm(token, phrase);
+
+        for (String login : new String[] {username, username.toLowerCase(Locale.ROOT), " " + email.toUpperCase(Locale.ROOT)}) {
+            Sessions.Grant grant = passwordSignIn.signIn(login, phrase).session().orElseThrow();
+            assertThat(sessions.account(grant.token()).id()).as(login).isEqualTo(answered.id());
+        }
+        assertThat(accounts.byUsername(username.toUpperCase(Locale.ROOT)).orElseThrow().id()).isEqualTo(answered.id());
+        assertCode(() -> passwordSignIn.signIn(username, "aaaa bbbb dddd"), "request.credentials_wrong");
+        assertCode(() -> passwordSignIn.signIn("ninguem_" + suffix, phrase), "request.credentials_wrong");
+        assertCode(() -> passwordSignIn.signIn("ninguem-" + suffix + "@example.test", phrase), "request.credentials_wrong");
+    }
+
+    @Test
+    void theGoogleIdChangesOnlyAtTheExpectedSealVersionAndNeverToAnotherRowsGoogleId() {
+        byte[] heldByOther = random();
+        assertThat(store.insert(row(random(), heldByOther, random(), null))).isEqualTo(AccountStore.Insert.INSERTED);
+        AccountRow mine = row(null, null, random(), "$argon2id$a");
+        assertThat(store.insert(mine)).isEqualTo(AccountStore.Insert.INSERTED);
+
+        assertThat(store.updateGoogle(mine.withGoogle(random(), heldByOther, "active", true, null, 2, random()), 1))
+                .isEqualTo(AccountStore.GoogleUpdate.GOOGLE_ID_TAKEN);
+        assertThat(store.updateGoogle(mine.withGoogle(random(), random(), "active", true, null, 3, random()), 2))
+                .isEqualTo(AccountStore.GoogleUpdate.STALE);
+        byte[] fingerprint = random();
+        assertThat(store.updateGoogle(mine.withGoogle(random(), fingerprint, "active", true, null, 2, random()), 1))
+                .isEqualTo(AccountStore.GoogleUpdate.UPDATED);
+        AccountRow stored = store.findById(mine.id()).orElseThrow();
+        assertThat(stored.googleIdFingerprint()).isEqualTo(fingerprint);
+        assertThat(stored.state()).isEqualTo("active");
+        assertThat(stored.confirmed()).isTrue();
+        assertThat(stored.passwordHash()).isNull();
+        assertThat(stored.sealVersion()).isEqualTo(2);
+    }
+
+    @Test
+    void aGoogleSignInAtAConfirmedPasswordAccountsAddressLinksItAndThePasswordStillSignsIn() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String email = "it-link-" + suffix + "@gmail.com";
+        String username = "link_" + suffix;
+        // A low-entropy phrase, so Gitleaks reads no secret.
+        String phrase = "aaaa bbbb cccc";
+        Account answered = signUp.signUp(username, email, phrase, true, Language.PT_BR);
+        Sessions.Grant confirmed = signUp.confirm(token(email), phrase);
+        String sub = "it-link-" + suffix;
+
+        SignIn.Outcome outcome = googleCallback(sub, email.toUpperCase(Locale.ROOT), Language.EN);
+
+        Sessions.Grant grant = outcome.session().orElseThrow();
+        assertThat(sessions.account(grant.token()).id()).isEqualTo(answered.id());
+        // Linked at seal version 3, then Google's spelling of the address at 4; the confirmation's session must renew.
+        Map<String, Object> stored = jdbc.sql("select state, confirmed, google_id_fingerprint, password_hash, seal_version"
+                + " from account where id = ?").param(answered.id()).query().singleRow();
+        assertThat(stored.get("state")).isEqualTo("active");
+        assertThat(stored.get("confirmed")).isEqualTo(true);
+        assertThat((byte[]) stored.get("google_id_fingerprint")).isEqualTo(vault.fingerprint("account", "google_id", sub));
+        assertThat((String) stored.get("password_hash")).startsWith("$argon2id$");
+        assertThat(stored.get("seal_version")).isEqualTo(4);
+        assertCode(() -> sessions.account(confirmed.token()), "session.renewal_required");
+        // The linked row's seal verifies, with both the Google id and the password hash.
+        Account linked = accounts.byId(answered.id()).orElseThrow();
+        assertThat(linked.googleId()).isEqualTo(sub);
+        assertThat(linked.username()).isEqualTo(username);
+        assertThat(jdbc.sql("select details::text from audit_entry where action = 'account.google_linked' and account_id = ?")
+                .param(answered.id()).query(String.class).single()).isEqualTo("{\"sealVersion\": 3}");
+        OutgoingMail notice = outbox.latest(email).orElseThrow();
+        assertThat(notice.kind()).isEqualTo("google_linked");
+        assertThat(notice.subject()).isEqualTo("Your account now also signs in with Google");
+
+        Sessions.Grant byPassword = passwordSignIn.signIn(username, phrase).session().orElseThrow();
+        assertThat(sessions.account(byPassword.token()).id()).isEqualTo(answered.id());
+        Sessions.Grant again = googleCallback(sub, email, Language.EN).session().orElseThrow();
+        assertThat(sessions.account(again.token()).id()).isEqualTo(answered.id());
+    }
+
+    @Test
+    void aGoogleSignInAtAnUnconfirmedAddressTakesTheAccountAndRemovesItsPasswordAndLink() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String email = "it-squat-" + suffix + "@gmail.com";
+        Account answered = signUp.signUp("squat_" + suffix, email, INTRUDER_PHRASE, true, Language.PT_BR);
+        String link = token(email);
+
+        Sessions.Grant grant = googleCallback("it-squat-" + suffix, email, Language.PT_BR).session().orElseThrow();
+
+        assertThat(sessions.account(grant.token()).id()).isEqualTo(answered.id());
+        Map<String, Object> stored = jdbc.sql("select state, confirmed, password_hash, seal_version from account where id = ?")
+                .param(answered.id()).query().singleRow();
+        assertThat(stored.get("state")).isEqualTo("active");
+        assertThat(stored.get("confirmed")).isEqualTo(true);
+        assertThat(stored.get("password_hash")).isNull();
+        assertThat(stored.get("seal_version")).isEqualTo(2);
+        assertThat(jdbc.sql("select count(*) from account_confirmation where account_id = ?").param(answered.id())
+                .query(Long.class).single()).isZero();
+        assertThat(jdbc.sql("select action from audit_entry where account_id = ? order by at, action")
+                .param(answered.id()).query(String.class).list())
+                .containsExactlyInAnyOrder("account.google_linked", "account.confirmed");
+        assertThat(accounts.byId(answered.id()).orElseThrow().active()).isTrue();
+        assertCode(() -> passwordSignIn.signIn(email, INTRUDER_PHRASE), "request.credentials_wrong");
+        assertCode(() -> signUp.confirm(link, INTRUDER_PHRASE), "request.confirmation_invalid");
+        assertThat(outbox.latest(email).orElseThrow().subject()).isEqualTo("Sua conta agora entra com Google");
+    }
+
+    /** A Google sign-in through test mode's stand-in, with this identity. */
+    private SignIn.Outcome googleCallback(String sub, String email, Language language) {
+        SignIn.Started started = signIn.start();
+        Matcher state = Pattern.compile("[?&]state=([^&]+)").matcher(started.authorizationUrl());
+        assertThat(state.find()).isTrue();
+        return signIn.callback(started.attemptToken(), java.net.URLDecoder.decode(state.group(1),
+                java.nio.charset.StandardCharsets.UTF_8), "stand-in." + sub + "." + email, null, language);
     }
 
     private void insert(UUID id, byte[] googleId, byte[] googleIdFingerprint, byte[] emailFingerprint, String passwordHash) {

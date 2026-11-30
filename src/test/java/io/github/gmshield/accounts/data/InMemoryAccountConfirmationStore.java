@@ -39,4 +39,12 @@ public class InMemoryAccountConfirmationStore implements AccountConfirmationStor
         });
         return found;
     }
+
+    @Override
+    public synchronized void deleteByAccount(UUID accountId) {
+        AccountConfirmation removed = rows.remove(accountId);
+        if (removed != null) {
+            RollbackUndo.onRollback(() -> rows.put(accountId, removed));
+        }
+    }
 }

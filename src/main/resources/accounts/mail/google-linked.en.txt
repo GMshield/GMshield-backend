@@ -1,0 +1,11 @@
+Your account now also signs in with Google
+
+Hello, {username}!
+
+Someone, perhaps you, signed in to GMshield with a Google account at this address. Your account now also signs in with Google: on the sign-in page, choose "Continue with Google".
+
+{link}
+
+If this was not you, reply to this email to let us know.
+
+GMshield

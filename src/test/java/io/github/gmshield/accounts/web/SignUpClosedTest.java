@@ -26,7 +26,7 @@ class SignUpClosedTest extends HttpTestSupport {
     }
 
     @Test
-    void theSignUpTheResendAndTheConfirmationAnswerSignUpClosed() throws Exception {
+    void theSignUpTheResendTheConfirmationAndPasswordSignInAnswerSignUpClosed() throws Exception {
         String signUp = "{\"username\":\"fechado_1\",\"email\":\"closed@example.test\",\"password\":\"Lanterna-Azul-77\","
                 + "\"termsAccepted\":true}";
         // A language that would be refused while open still answers sign_up_closed: the switch is checked first.
@@ -34,7 +34,10 @@ class SignUpClosedTest extends HttpTestSupport {
                 + "\"password\":\"Lanterna-Azul-77\",\"termsAccepted\":true,\"language\":\"fr\"}";
         for (String[] call : new String[][] {{SignUpController.SIGN_UP, signUp}, {SignUpController.SIGN_UP, badLanguage},
                 {SignUpController.RESEND, "{\"pending\":\"" + "A".repeat(43) + "\",\"language\":\"fr\"}"},
-                {SignUpController.CONFIRM, "{\"token\":\"" + "A".repeat(43) + "\",\"password\":\"Lanterna-Azul-77\"}"}}) {
+                {SignUpController.CONFIRM, "{\"token\":\"" + "A".repeat(43) + "\",\"password\":\"Lanterna-Azul-77\"}"},
+                // Password sign-in (Story 8.2) exists only while sign-up is open.
+                {SignInController.PASSWORD, "{\"login\":\"closed@example.test\",\"password\":\"Lanterna-Azul-77\","
+                        + "\"language\":\"fr\"}"}}) {
             HttpResponse<String> response = post(call[0], call[1]);
             assertThat(response.statusCode()).as(call[0]).isEqualTo(404);
             assertThat(json(response).path("code").asString()).isEqualTo("request.sign_up_closed");

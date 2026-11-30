@@ -194,12 +194,10 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     unconfirmed, is `request.confirmation_invalid` (400).
   - `V60__password_accounts.sql`: `google_id` and `google_id_fingerprint` nullable (both or neither), `password_hash`,
     an account has one or both, a partial unique index on `email_fingerprint` where `google_id is null` (one password
-    account per address; a Google account may share it until Story 8.2), a plain index on `email_fingerprint` for the
+    account per address; a Google account may share it, and Story 8.2 part B links a later Google sign-in instead), a plain index on `email_fingerprint` for the
     lookup by address, and `account_confirmation`. The seal seals no
     Google id as an empty fingerprint and appends `password_hash` only when there is one, so the Google accounts'
     seals verify unchanged.
-  - A Google sign-in that reaches an unconfirmed account is refused with `request.account_unconfirmed` (403), which
-    Story 8.2 shows.
   - Mail (`Mailer`): Gmail's SMTP at `smtp.gmail.com:587` with STARTTLS required, from `resenhasecretarpg@gmail.com`,
     authenticated with `GMSHIELD_MAIL_APP_PASSWORD`, plain text in the request's language (templates in
     `src/main/resources/accounts/mail/<name>.<pt-BR|en>.txt`, links at `GMSHIELD_PUBLIC_URL`). The sender is built by
@@ -213,6 +211,68 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     confirms. `GMSHIELD_PASSWORD_SIGN_UP` set but empty is off.
   - Not here: password sign-in and Google linking (8.2), recovery (8.3), rate counters
     (8.5), a stored language (8.4), and removing stale unconfirmed accounts.
+- **Sign in with a password (`accounts`, Story 8.2 part A, public contract 1.70.0).** Only while
+  `GMSHIELD_PASSWORD_SIGN_UP` is on; otherwise `request.sign_up_closed` (404), checked first. `POST
+  /api/v1/sign-in/password` (`{login, password, language?}`, `no-store`, under the service credential) is
+  `PasswordSignIn`:
+  - The `login` is stripped. One with "@" is an address, looked up by the email fingerprint, so case does not matter. Any
+    other login is a username (the fingerprint of its unique form, `account.username_fingerprint`). Only an account
+    with a password hash can match.
+  - An unknown login, a wrong password, an account without a password (Google only) or a `deleting` account:
+    `request.credentials_wrong` (400), one body for all. Exactly one Argon2 verify runs either way: a login that names
+    no password account is checked against a dummy hash made once at start from a random password, and the verify runs
+    before the seal is checked, so a wrong password never meets the seal. A password over
+    512 UTF-16 units (4 × 128) gets the same answer without Argon2.
+  - The right password of an `active` account: 200 `{outcome: "signed_in", session: SessionGrant}`, the session of
+    Story 1.10 (rotation, 24 h idle, 7 days). Of an `unconfirmed` account: 200 `{outcome: "unconfirmed", pending}`,
+    the pending of Story 8.1 part B, which `POST /api/v1/sign-up/resend` takes. Of a `blocked` account:
+    `request.account_blocked` (403). Blocked and unconfirmed are told only after the right password.
+  - A Google sign-in of a `blocked` account is `request.account_blocked` (403) as well; a `deleting` one stays
+    `request.sign_in_refused`.
+  - Lines `sign_in.password` (`accountId`, and `outcome` `unconfirmed`) and `sign_in.refused` (`method` `password`,
+    `reason`, and `accountId` only once the password was right) carry ids and codes only. Story 8.5 adds the rate
+    limits.
+  - A Google sign-in that reaches an unconfirmed account is refused with `request.account_unconfirmed` (403), which
+    Story 8.2 shows.
+- **Google sign-in reaches the password account at the same address (`accounts`, Story 8.2 part B, public contract
+  1.70.0).** So one person has one account (FR-2). In `POST /api/v1/sign-in/google/callback`, a known Google id is
+  looked up first, as before. Otherwise the callback reads the rows at the email fingerprint of Google's verified
+  address and keeps the one with a password hash and no Google id whose decrypted address equals Google's, ignoring
+  case (`Accounts.passwordAccountAt`). With none (no account, or only accounts with another Google id), the username
+  step follows as before. Otherwise, by that account's state and by whether Google hosts the address:
+  - Google proves who owns an address only when it hosts it: a Gmail address (`@gmail.com`, ignoring case), or a
+    verified address whose ID token carries the Workspace claim `hd` (`GoogleIdentity.googleHosted`). The test-mode
+    stand-in treats Gmail addresses as hosted, and a code ending in `.hd` (`stand-in.<sub>.<email>.hd`) as Workspace.
+  - `blocked`: `request.account_blocked` (403), and nothing changes, so a new Google account cannot get around a block;
+    `deleting`: `request.sign_in_refused` (400).
+  - `active` or `unconfirmed` at an address Google does not host: `request.address_in_use` (409). Nothing is linked,
+    created or changed, and the attempt is used up (no username step follows).
+  - `active`, hosted: as that account and in one transaction, `Accounts.linkGoogle` sets the Google id and its
+    fingerprint at the next seal version (a compare-and-set, `AccountStore.updateGoogle`) and `account.google_linked`
+    (`{sealVersion}`) is audited. The account keeps its password, username and library; its other sessions must renew
+    (`session.renewal_required`), as after an address change.
+  - `unconfirmed`, hosted (Q1: Google wins): the same transaction also makes it `active` and confirmed, removes its
+    password hash and its confirmation link, and audits `account.confirmed` as well. It keeps its username and starter
+    library; the earlier signer's password and link stop working (a password can come later through recovery, Story
+    8.3).
+  - Another change first (a stale seal version) or the Google id taken meanwhile (`GOOGLE_ID_TAKEN`, also on the
+    unique index's violation): `request.sign_in_expired` (400), nothing written; a new attempt then finds the account.
+  - After the commit, in this order: the line `sign_in.google_linked`; the notice to the account's address, in the
+    callback's optional `language` (pt-BR when absent; a tag not offered is ignored, never refused), kind
+    `google_linked`: "Sua conta agora também entra com Google" / "Your account now also signs in with Google"
+    (`google-linked.<language>.txt`) for an active account, or "Sua conta agora entra com Google" / "Your account now
+    signs in with Google" (`google-took-unconfirmed.<language>.txt`: Google only, a password through recovery) for an
+    unconfirmed one. Both ask the owner to reply when it was not them. A notice that cannot be sent undoes nothing: the
+    line `sign_in.google_linked_notice_failed` carries the account id and the problem code only. Then the address
+    Google spelled replaces the stored one when it differs (as for a returning Google account), and a session starts
+    (`signed_in`).
+  - The "account exists" mail of sign-up tells an account with both a Google id and a password that it signs in with
+    Google or its password (`account-exists-both.<language>.txt`).
+  - Lines `sign_in.google_linked` and `account.google_linked` (`accountId`, `outcome` `linked` or
+    `unconfirmed_taken`), `account.google_link_refused` and `sign_in.refused` (`reason`, `address_not_hosted` among
+    them) carry ids and codes only; no address, Google id or token reaches a line or an audit entry. A linked account
+    has both a Google id and a password hash, which V60 already allows and seals (the hash appended after the
+    Google-id fingerprint).
 - **Sessions that rotate and end (`accounts`, Story 1.10).** The accounts module's own Redis store;
   Spring Session is not used. Redis holds only ids, times, flags and token hashes:
   - `gmshield:session:<session id>`: the account id, the seal version the current token was issued

@@ -36,17 +36,18 @@ class CrossOwnerRouteGuardTest extends HttpTestSupport {
     static final Map<String, String> EXEMPT = Map.of();
 
     /** Public paths that no library owner holds, each with its reason: the session filter does not cover them. */
-    static final Map<String, String> NOT_OWNER_SCOPED = Map.of(
-            "/api/v1/sign-in/google", "a sign-in starts before any session",
-            "/api/v1/sign-in/google/callback", "a sign-in goes on before any session",
-            "/api/v1/sign-in/complete", "a sign-in ends by making the session",
-            "/api/v1/sign-up", "a password sign-up comes before any account (Story 8.1)",
-            "/api/v1/sign-up/confirm", "a confirmation link makes the account's first session (Story 8.1)",
-            "/api/v1/sign-up/resend", "a pending sign-up is sent again before any session (Story 8.1 part B)",
-            "/api/v1/session", "the session itself, checked by its own controller",
-            "/api/v1/session/renewal", "the session itself, checked by its own controller",
-            "/api/v1/me", "the session's own account, checked by its own controller",
-            "/api/v1/version", "the build's version, for anyone");
+    static final Map<String, String> NOT_OWNER_SCOPED = Map.ofEntries(
+            Map.entry("/api/v1/sign-in/google", "a sign-in starts before any session"),
+            Map.entry("/api/v1/sign-in/google/callback", "a sign-in goes on before any session"),
+            Map.entry("/api/v1/sign-in/complete", "a sign-in ends by making the session"),
+            Map.entry("/api/v1/sign-up", "a password sign-up comes before any account (Story 8.1)"),
+            Map.entry("/api/v1/sign-up/confirm", "a confirmation link makes the account's first session (Story 8.1)"),
+            Map.entry("/api/v1/sign-up/resend", "a pending sign-up is sent again before any session (Story 8.1 part B)"),
+            Map.entry("/api/v1/sign-in/password", "a password sign-in makes the session (Story 8.2)"),
+            Map.entry("/api/v1/session", "the session itself, checked by its own controller"),
+            Map.entry("/api/v1/session/renewal", "the session itself, checked by its own controller"),
+            Map.entry("/api/v1/me", "the session's own account, checked by its own controller"),
+            Map.entry("/api/v1/version", "the build's version, for anyone"));
 
     @Test
     void everyOperationThatNamesAnIdIsAuditedOrExempt() throws Exception {

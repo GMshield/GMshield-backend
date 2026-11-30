@@ -48,6 +48,8 @@ public class InMemoryAccountStore implements AccountStore {
      * a flow's read and its write.
      */
     public volatile Runnable afterNextFindById;
+    /** Runs once, after the next lookup by address has read its rows (a change landing in that window). */
+    public volatile Runnable afterNextEmailLookup;
 
     @Override
     public Optional<AccountRow> findById(UUID id) {
@@ -73,7 +75,20 @@ public class InMemoryAccountStore implements AccountStore {
             hideNextEmailLookup = null;
             return List.of();
         }
-        return rows.values().stream().filter(row -> Arrays.equals(row.emailFingerprint(), fingerprint)).toList();
+        List<AccountRow> found = rows.values().stream().filter(row -> Arrays.equals(row.emailFingerprint(), fingerprint))
+                .toList();
+        Runnable after = afterNextEmailLookup;
+        if (after != null) {
+            afterNextEmailLookup = null;
+            after.run();
+        }
+        return found;
+    }
+
+    @Override
+    public Optional<AccountRow> findByUsernameFingerprint(byte[] usernameFingerprint) {
+        return rows.values().stream().filter(row -> Arrays.equals(row.usernameFingerprint(), usernameFingerprint))
+                .findFirst();
     }
 
     @Override
@@ -116,6 +131,22 @@ public class InMemoryAccountStore implements AccountStore {
         }
         rows.put(row.id(), current.withEmail(row.email(), row.emailFingerprint(), row.sealVersion(), row.seal()));
         return true;
+    }
+
+    @Override
+    public synchronized GoogleUpdate updateGoogle(AccountRow row, int expectedSealVersion) {
+        if (rows.values().stream().anyMatch(other -> !other.id().equals(row.id()) && other.googleIdFingerprint() != null
+                && Arrays.equals(other.googleIdFingerprint(), row.googleIdFingerprint()))) {
+            return GoogleUpdate.GOOGLE_ID_TAKEN;
+        }
+        AccountRow current = rows.get(row.id());
+        if (current == null || current.sealVersion() != expectedSealVersion) {
+            return GoogleUpdate.STALE;
+        }
+        rows.put(row.id(), current.withGoogle(row.googleId(), row.googleIdFingerprint(), row.state(), row.confirmed(),
+                row.passwordHash(), row.sealVersion(), row.seal()));
+        RollbackUndo.onRollback(() -> rows.put(row.id(), current));
+        return GoogleUpdate.UPDATED;
     }
 
     /** Replaces a stored row as it is, the way a direct database edit would. */
