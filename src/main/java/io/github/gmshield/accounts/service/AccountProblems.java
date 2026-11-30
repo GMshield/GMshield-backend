@@ -50,6 +50,15 @@ public final class AccountProblems {
     /** The account's address is not confirmed yet: it cannot sign in. */
     public static final ApiProblem ACCOUNT_UNCONFIRMED =
             ApiProblem.of(403, ApiProblem.CATEGORY_REQUEST, "account_unconfirmed", "Account not confirmed");
+    /**
+     * A password sign-in (Story 8.2) with an unknown login, a wrong password, an account without a password or one being
+     * deleted: one answer for all of them.
+     */
+    public static final ApiProblem CREDENTIALS_WRONG =
+            ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "credentials_wrong", "Login or password wrong");
+    /** The account is blocked: a password sign-in with the right password, or a Google sign-in, is refused. */
+    public static final ApiProblem ACCOUNT_BLOCKED =
+            ApiProblem.of(403, ApiProblem.CATEGORY_REQUEST, "account_blocked", "Account blocked");
     /** The mail could not be sent (Gmail refused or did not answer); nothing about the address is said. */
     public static final ApiProblem MAIL_UNAVAILABLE = ApiProblem.forStatus(503);
     /** No session, an unknown, ended, stale or reused one, or an account that is no longer active. */

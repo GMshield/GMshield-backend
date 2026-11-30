@@ -425,11 +425,32 @@ class SignInFlowTest {
         accounts.put(blocked);
         int sessionsBefore = sessions.values.size();
 
-        // Google now asserts another email: the account is refused before anything changes.
+        // Google now asserts another email: the account is refused, and told it is blocked (Story 8.2), before anything
+        // changes.
+        JsonNode problem = callback(start(), code(sub, "after@example.test"), 403);
+
+        assertThat(problem.path("code").asString()).isEqualTo("request.account_blocked");
+        assertThat(onlyAccountOf(sub)).isEqualTo(blocked);
+        assertThat(sessions.values).hasSize(sessionsBefore);
+    }
+
+    @Test
+    void aDeletingAccountIsRefusedWithoutBeingCalledBlockedAndLeftUnchanged() throws Exception {
+        String sub = "deleting-" + UUID.randomUUID();
+        signUp(sub, "before@example.test", "saindo_" + sub.substring(9, 15));
+        AccountRow row = onlyAccountOf(sub);
+        HexFormat hex = HexFormat.of();
+        AccountRow deleting = row.withState("deleting", row.confirmed(), row.sealVersion(),
+                vault.seal("account", row.id(), row.tier(), "deleting", hex.formatHex(row.googleIdFingerprint()),
+                        hex.formatHex(row.usernameFingerprint()), hex.formatHex(row.emailFingerprint()),
+                        Boolean.toString(row.confirmed()), Integer.toString(row.sealVersion())));
+        accounts.put(deleting);
+        int sessionsBefore = sessions.values.size();
+
         JsonNode problem = callback(start(), code(sub, "after@example.test"), 400);
 
         assertThat(problem.path("code").asString()).isEqualTo("request.sign_in_refused");
-        assertThat(onlyAccountOf(sub)).isEqualTo(blocked);
+        assertThat(onlyAccountOf(sub)).isEqualTo(deleting);
         assertThat(sessions.values).hasSize(sessionsBefore);
     }
 

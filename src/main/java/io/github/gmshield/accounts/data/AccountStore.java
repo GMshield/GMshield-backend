@@ -29,6 +29,9 @@ public interface AccountStore {
     /** The rows with this email fingerprint: at most one password account, and any Google accounts. */
     List<AccountRow> findByEmailFingerprint(byte[] fingerprint);
 
+    /** The row with this username fingerprint (unique), if one exists (Story 8.2). */
+    Optional<AccountRow> findByUsernameFingerprint(byte[] usernameFingerprint);
+
     /** Whether an account has this username fingerprint. */
     boolean usernameTaken(byte[] usernameFingerprint);
 

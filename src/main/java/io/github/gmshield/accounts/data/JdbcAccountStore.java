@@ -87,6 +87,14 @@ class JdbcAccountStore implements AccountStore {
     }
 
     @Override
+    public Optional<AccountRow> findByUsernameFingerprint(byte[] usernameFingerprint) {
+        return jdbc.getObject().sql(COLUMNS + "where username_fingerprint = :fingerprint")
+                .param("fingerprint", usernameFingerprint)
+                .query(JdbcAccountStore::row)
+                .optional();
+    }
+
+    @Override
     public boolean usernameTaken(byte[] usernameFingerprint) {
         return Boolean.TRUE.equals(jdbc.getObject()
                 .sql("select exists (select 1 from account where username_fingerprint = :fingerprint)")

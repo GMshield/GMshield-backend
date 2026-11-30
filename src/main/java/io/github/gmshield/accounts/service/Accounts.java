@@ -36,10 +36,16 @@ public class Accounts {
 
     private final AccountStore store;
     private final Vault vault;
+    /**
+     * The hash an unknown login is checked against (Story 8.2), made once at start from a random password, so a login
+     * without a password account costs one Argon2 verify like any other.
+     */
+    private final String dummyHash;
 
     Accounts(AccountStore store, Vault vault) {
         this.store = store;
         this.vault = vault;
+        this.dummyHash = vault.hashPassword(Tokens.newToken());
     }
 
     /** The account of a Google identity, if one exists; its seal checked. */
@@ -50,6 +56,35 @@ public class Accounts {
     /** The accounts with this email address, whatever its case, each with its seal checked. */
     public List<Account> byEmail(String email) {
         return store.findByEmailFingerprint(emailFingerprint(email)).stream().map(this::open).toList();
+    }
+
+    /** The account with this username, whatever its case, if one exists; its seal checked (Story 8.2). */
+    public Optional<Account> byUsername(String username) {
+        return store.findByUsernameFingerprint(usernameFingerprint(username)).map(this::open);
+    }
+
+    /**
+     * The password account a login names, when {@code password} is the one its hash was made from (Story 8.2), its seal
+     * checked; in any state, which the caller judges. The login is stripped; one with "@" is an address, compared
+     * without case; any other is a username, compared without case. Only an account with a password hash can match.
+     * Exactly one Argon2 verify runs whatever the login, before the seal is checked or anything decrypted: a login that
+     * names no password account is checked against a fixed dummy hash, so its answer takes as long as a wrong password's,
+     * and a wrong password never reaches the seal. Empty for an unknown login or a wrong password.
+     */
+    Optional<Account> withPassword(String login, String password) {
+        String stripped = login.strip();
+        Optional<AccountRow> found = stripped.indexOf('@') >= 0
+                ? store.findByEmailFingerprint(emailFingerprint(stripped)).stream()
+                        .filter(row -> row.passwordHash() != null).findFirst()
+                : store.findByUsernameFingerprint(usernameFingerprint(stripped)).filter(row -> row.passwordHash() != null);
+        if (found.isEmpty()) {
+            vault.passwordMatches(password, dummyHash);
+            return Optional.empty();
+        }
+        if (!vault.passwordMatches(password, found.get().passwordHash())) {
+            return Optional.empty();
+        }
+        return Optional.of(open(found.get()));
     }
 
     /** Whether the username is taken, whatever its case. */

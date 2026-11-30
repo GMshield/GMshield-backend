@@ -77,6 +77,12 @@ public class InMemoryAccountStore implements AccountStore {
     }
 
     @Override
+    public Optional<AccountRow> findByUsernameFingerprint(byte[] usernameFingerprint) {
+        return rows.values().stream().filter(row -> Arrays.equals(row.usernameFingerprint(), usernameFingerprint))
+                .findFirst();
+    }
+
+    @Override
     public boolean usernameTaken(byte[] usernameFingerprint) {
         return rows.values().stream().anyMatch(other -> Arrays.equals(other.usernameFingerprint(), usernameFingerprint));
     }

@@ -1,6 +1,8 @@
 package io.github.gmshield.accounts.web;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
+import io.github.gmshield.accounts.service.AccountProblems;
+import io.github.gmshield.accounts.service.PasswordSignIn;
 import io.github.gmshield.accounts.service.Sessions;
 import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.library.service.Language;
@@ -18,7 +20,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Sign-in with Google, called by the frontend only: start, the relayed callback, and the username step of a
- * first sign-in. Tokens travel in the JSON bodies and never in a URL; every answer is {@code no-store}.
+ * first sign-in; and sign-in with a password (Story 8.2), while password sign-up is open. Tokens, logins and passwords
+ * travel in the JSON bodies and never in a URL; every answer is {@code no-store}.
  */
 @RestController
 @Tag(name = "sign-in")
@@ -27,11 +30,14 @@ class SignInController {
     static final String START = "/api/v1/sign-in/google";
     static final String CALLBACK = "/api/v1/sign-in/google/callback";
     static final String COMPLETE = "/api/v1/sign-in/complete";
+    static final String PASSWORD = "/api/v1/sign-in/password";
 
     private final SignIn signIn;
+    private final PasswordSignIn passwordSignIn;
 
-    SignInController(SignIn signIn) {
+    SignInController(SignIn signIn, PasswordSignIn passwordSignIn) {
         this.signIn = signIn;
+        this.passwordSignIn = passwordSignIn;
     }
 
     @Schema(name = "SignInStarted", requiredProperties = {"attemptToken", "authorizationUrl", "expiresInSeconds"})
@@ -91,6 +97,37 @@ class SignInController {
                     example = "pt-BR") String language) {
     }
 
+    @Schema(name = "PasswordSignInRequest", requiredProperties = {"login", "password"})
+    record PasswordSignInRequest(
+            @Schema(description = "A username, or an email address when it holds \"@\" (stripped); either compared"
+                    + " without case") String login,
+            @Schema(description = "The account's password") String password,
+            @Schema(description = "The interface's language. Optional, pt-BR when absent",
+                    allowableValues = {"pt-BR", "en"}, defaultValue = "pt-BR", example = "pt-BR") String language) {
+
+        @Override
+        public String toString() {
+            return "PasswordSignInRequest[hidden]";
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(name = "PasswordSignInOutcome", requiredProperties = "outcome")
+    record PasswordSignInOutcome(
+            @Schema(description = "signed_in: an active account, with its session; unconfirmed: the right password of an"
+                    + " account whose address is not confirmed yet, with a pending token for POST"
+                    + " /api/v1/sign-up/resend", allowableValues = {"signed_in", "unconfirmed"},
+                    example = "signed_in") String outcome,
+            @Schema(description = "Present when signed in") SessionGrant session,
+            @Schema(description = "Present when unconfirmed: an opaque token for POST /api/v1/sign-up/resend, valid for 1"
+                    + " hour. Keep it out of URLs and logs") String pending) {
+
+        @Override
+        public String toString() {
+            return "PasswordSignInOutcome[outcome=" + outcome + "]";
+        }
+    }
+
     @PostMapping(path = START, produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "startGoogleSignIn", summary = "Start a sign-in with Google: a 10-minute attempt")
     ResponseEntity<SignInStarted> start() {
@@ -119,5 +156,25 @@ class SignInController {
         Sessions.Grant grant = signIn.complete(request.attemptToken(), request.username(),
                 Boolean.TRUE.equals(request.termsAccepted()), language);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(SessionGrant.of(grant));
+    }
+
+    @PostMapping(path = PASSWORD, consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "signInWithPassword", summary = "Sign in with a username or an email address and a"
+            + " password: a session, or a pending token when the address is not confirmed yet. One answer"
+            + " (request.credentials_wrong) for an unknown login, a wrong password or an account without a password; a"
+            + " blocked account, with the right password, is request.account_blocked")
+    ResponseEntity<PasswordSignInOutcome> password(@RequestBody PasswordSignInRequest request) {
+        // The switch first: a closed sign-up answers request.sign_up_closed whatever the body holds.
+        if (!passwordSignIn.open()) {
+            throw new ApiException(AccountProblems.SIGN_UP_CLOSED);
+        }
+        if (request.language() != null && !request.language().isBlank() && Language.fromTag(request.language()).isEmpty()) {
+            throw new ApiException(ApiProblem.forStatus(400));
+        }
+        PasswordSignIn.Outcome outcome = passwordSignIn.signIn(request.login(), request.password());
+        PasswordSignInOutcome body = outcome.session()
+                .map(grant -> new PasswordSignInOutcome("signed_in", SessionGrant.of(grant), null))
+                .orElseGet(() -> new PasswordSignInOutcome("unconfirmed", null, outcome.pending().orElseThrow()));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(body);
     }
 }

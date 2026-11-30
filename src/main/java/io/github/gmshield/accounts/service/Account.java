@@ -14,6 +14,10 @@ public record Account(UUID id, String tier, String state, boolean confirmed, Str
     public static final String STATE_ACTIVE = "active";
     /** A password account whose address is not confirmed yet (Story 8.1): it cannot sign in. */
     public static final String STATE_UNCONFIRMED = "unconfirmed";
+    /** An account an administrator blocked (Epic 9 sets it): it cannot sign in, and is told so (Story 8.2). */
+    public static final String STATE_BLOCKED = "blocked";
+    /** An account being deleted (Story 8.7 sets it): it cannot sign in, and a sign-in says nothing about it. */
+    public static final String STATE_DELETING = "deleting";
 
     public boolean active() {
         return STATE_ACTIVE.equals(state);

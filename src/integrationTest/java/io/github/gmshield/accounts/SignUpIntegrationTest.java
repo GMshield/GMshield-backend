@@ -9,6 +9,7 @@ import io.github.gmshield.accounts.service.Account;
 import io.github.gmshield.accounts.service.Accounts;
 import io.github.gmshield.accounts.service.MailStandIn;
 import io.github.gmshield.accounts.service.OutgoingMail;
+import io.github.gmshield.accounts.service.PasswordSignIn;
 import io.github.gmshield.accounts.service.Sessions;
 import io.github.gmshield.accounts.service.SignUp;
 import io.github.gmshield.library.service.Language;
@@ -38,7 +39,8 @@ import org.springframework.test.context.ActiveProfiles;
  * a sign-up and its confirmation through {@link SignUp}: the unconfirmed row with only an Argon2id hash and ciphertexts,
  * its starter library, the link stored only as its keyed hash, then in one transaction the account active and confirmed
  * at seal version 2, the link gone and {@code account.confirmed} audited, and a session in Redis; the link works once.
- * Part B: the pending sign-up in Redis (only the account id, for one hour) and its resend.
+ * Part B: the pending sign-up in Redis (only the account id, for one hour) and its resend. Story 8.2: password sign-in
+ * by username and by address, found through their fingerprints in PostgreSQL, with its session in Redis.
  */
 @SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
     "gmshield.materials.upload-sweep.enabled=false",
@@ -60,6 +62,9 @@ class SignUpIntegrationTest {
 
     @Autowired
     private Accounts accounts;
+
+    @Autowired
+    private PasswordSignIn passwordSignIn;
 
     @Autowired
     private AccountStore store;
@@ -274,6 +279,37 @@ class SignUpIntegrationTest {
         assertCode(() -> signUp.resend("A".repeat(43), Language.EN), "request.pending_invalid");
         redis.delete(key);
         assertCode(() -> signUp.resend(pending, Language.EN), "request.pending_invalid");
+    }
+
+    @Test
+    void aPasswordSignsInByUsernameOrAddressWhateverTheirCase() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String email = "it-signin-" + suffix + "@example.test";
+        String username = "Entra_" + suffix;
+        // A low-entropy phrase, so Gitleaks reads no secret.
+        String phrase = "aaaa bbbb cccc";
+        Account answered = signUp.signUp(username, email, phrase, true, Language.PT_BR);
+        String firstToken = token(email);
+
+        // Unconfirmed: the right password gets a pending, kept in Redis, that sends the link again.
+        PasswordSignIn.Outcome unconfirmed = passwordSignIn.signIn(email.toUpperCase(Locale.ROOT), phrase);
+        assertThat(unconfirmed.session()).isEmpty();
+        String pending = unconfirmed.pending().orElseThrow();
+        String key = "gmshield:sign-up:pending:" + HexFormat.of().formatHex(vault.tokenHash("sign-up-pending", pending));
+        assertThat(redis.opsForValue().get(key)).isEqualTo("{\"accountId\":\"" + answered.id() + "\",\"sealVersion\":1}");
+        signUp.resend(pending, Language.PT_BR);
+        String token = token(email);
+        assertThat(token).isNotEqualTo(firstToken);
+        signUp.confirm(token, phrase);
+
+        for (String login : new String[] {username, username.toLowerCase(Locale.ROOT), " " + email.toUpperCase(Locale.ROOT)}) {
+            Sessions.Grant grant = passwordSignIn.signIn(login, phrase).session().orElseThrow();
+            assertThat(sessions.account(grant.token()).id()).as(login).isEqualTo(answered.id());
+        }
+        assertThat(accounts.byUsername(username.toUpperCase(Locale.ROOT)).orElseThrow().id()).isEqualTo(answered.id());
+        assertCode(() -> passwordSignIn.signIn(username, "aaaa bbbb dddd"), "request.credentials_wrong");
+        assertCode(() -> passwordSignIn.signIn("ninguem_" + suffix, phrase), "request.credentials_wrong");
+        assertCode(() -> passwordSignIn.signIn("ninguem-" + suffix + "@example.test", phrase), "request.credentials_wrong");
     }
 
     private void insert(UUID id, byte[] googleId, byte[] googleIdFingerprint, byte[] emailFingerprint, String passwordHash) {

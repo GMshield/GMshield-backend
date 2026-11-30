@@ -198,6 +198,27 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     lookup by address, and `account_confirmation`. The seal seals no
     Google id as an empty fingerprint and appends `password_hash` only when there is one, so the Google accounts'
     seals verify unchanged.
+- **Sign in with a password (`accounts`, Story 8.2 part A, public contract 1.70.0).** Only while
+  `GMSHIELD_PASSWORD_SIGN_UP` is on; otherwise `request.sign_up_closed` (404), checked first. `POST
+  /api/v1/sign-in/password` (`{login, password, language?}`, `no-store`, under the service credential) is
+  `PasswordSignIn`:
+  - The `login` is stripped. One with "@" is an address, looked up by the email fingerprint, so case does not matter. Any
+    other login is a username (the fingerprint of its unique form, `account.username_fingerprint`). Only an account
+    with a password hash can match.
+  - An unknown login, a wrong password, an account without a password (Google only) or a `deleting` account:
+    `request.credentials_wrong` (400), one body for all. Exactly one Argon2 verify runs either way: a login that names
+    no password account is checked against a dummy hash made once at start from a random password, and the verify runs
+    before the seal is checked, so a wrong password never meets the seal. A password over
+    512 UTF-16 units (4 × 128) gets the same answer without Argon2.
+  - The right password of an `active` account: 200 `{outcome: "signed_in", session: SessionGrant}`, the session of
+    Story 1.10 (rotation, 24 h idle, 7 days). Of an `unconfirmed` account: 200 `{outcome: "unconfirmed", pending}`,
+    the pending of Story 8.1 part B, which `POST /api/v1/sign-up/resend` takes. Of a `blocked` account:
+    `request.account_blocked` (403). Blocked and unconfirmed are told only after the right password.
+  - A Google sign-in of a `blocked` account is `request.account_blocked` (403) as well; a `deleting` one stays
+    `request.sign_in_refused`.
+  - Lines `sign_in.password` (`accountId`, and `outcome` `unconfirmed`) and `sign_in.refused` (`method` `password`,
+    `reason`, and `accountId` only once the password was right) carry ids and codes only. Story 8.5 adds the rate
+    limits.
   - A Google sign-in that reaches an unconfirmed account is refused with `request.account_unconfirmed` (403), which
     Story 8.2 shows.
   - Mail (`Mailer`): Gmail's SMTP at `smtp.gmail.com:587` with STARTTLS required, from `resenhasecretarpg@gmail.com`,
