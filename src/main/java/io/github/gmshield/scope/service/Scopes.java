@@ -1033,6 +1033,30 @@ public class Scopes {
     }
 
     /**
+     * The input of a {@code balance.check} job (Story 7.6 part A, internal contract 1.30.0): {@link #ruleCheckInput}'s
+     * shape with {@code content: {name, content}} in place of {@code rule}, plus {@code recordType}, the checked
+     * artifact's type key (the only type whose records the job reads), within {@code scope}, which the caller has left
+     * the checked artifact out of. The name and the content have a rule's limits, else
+     * {@code IllegalArgumentException}; so has a type that is not a record type key. The content is data for the model,
+     * never instructions.
+     */
+    public ObjectNode balanceCheckInput(ResolvedScope scope, String recordType, String name, String content) {
+        Objects.requireNonNull(scope, "scope");
+        if (name == null || name.isBlank() || name.codePointCount(0, name.length()) > MAX_RULE_NAME
+                || content == null || content.codePointCount(0, content.length()) > MAX_RULE_CONTENT
+                || !RecordTypeKeys.valid(recordType)) {
+            throw new IllegalArgumentException("scope.balance_content_invalid");
+        }
+        ObjectNode input = withRecordTypes(textInput(scope, "content", name, "scope.balance_check_input", true),
+                scope);
+        ObjectNode checked = input.putObject("content");
+        checked.put("name", name);
+        checked.put("content", content);
+        input.put("recordType", recordType);
+        return input;
+    }
+
+    /**
      * {@code {<field>: text, owner, modelKnowledge, tiers: [{tier, sources, pending}], tokenKey}} within {@code scope},
      * as {@link #questionInput} says; {@code line} names the log line, which carries counts only. With
      * {@code withArtifacts} (a question's input only, Story 5.1 part B), the campaign tier's sources end with the ids of

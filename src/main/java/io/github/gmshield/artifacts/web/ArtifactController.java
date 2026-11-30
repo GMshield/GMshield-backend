@@ -3,6 +3,7 @@ package io.github.gmshield.artifacts.web;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.github.gmshield.artifacts.service.ArtifactExports;
 import io.github.gmshield.artifacts.service.Artifacts;
+import io.github.gmshield.conversations.service.BalanceChecks;
 import io.github.gmshield.conversations.service.RuleChecks;
 import io.github.gmshield.conversations.service.TurnReference;
 import io.github.gmshield.knowledge.service.RecordRelations;
@@ -138,6 +139,13 @@ import org.springframework.web.bind.annotation.RestController;
  * record the new artifact overrides ({@code overrides}), marked in the same transaction under the rules of
  * {@code setArtifactOverride}: a refused target refuses the whole save. An artifact's {@code ruleCheck} leaves out the
  * conflict with the record it overrides now.
+ *
+ * <p>Story 7.6 part A (contract 1.66.0): a {@code POST} on {@code .../balance-checks} checks an artifact of an offered
+ * type (item, spell, creature or an approved type) against the records of its own type in the campaign's scope (202,
+ * {@code {id}}): a job asks the model the artifact's level or tier as the sources name it, which records share it, and
+ * whether each of its values is within, above or below their range. Another type is {@code balance_check.not_offered}
+ * (400); an artifact shared into the campaign is not found there. Every artifact answer carries {@code balanceCheck},
+ * its newest check (null for none, for a type not offered, and in a read from another campaign).
  */
 @RestController
 @Tag(name = "artifacts")
@@ -165,6 +173,8 @@ class ArtifactController {
     /** Story 7.5 part B: a check of a rule not saved yet, and one check read by its id. */
     static final String UNSAVED_RULE_CHECKS = "/api/v1/campaigns/{campaignId}/rule-checks";
     static final String RULE_CHECK = "/api/v1/rule-checks/{checkId}";
+    /** Story 7.6 part A: an artifact's balance checks against the content of the same level. */
+    static final String BALANCE_CHECKS = ARTIFACT + "/balance-checks";
     /** A version's number: 1 to 999,999,999, no leading zero. */
     private static final Pattern NUMBER = Pattern.compile("[1-9][0-9]{0,8}");
     /** A UUID in its canonical text form; anything else is an id that exists nowhere. */
@@ -376,13 +386,106 @@ class ArtifactController {
     record RuleCheckStartedView(@Schema(description = "The check's id", format = "uuid") String id) {
     }
 
+    @Schema(name = "BalanceCheckRecord", requiredProperties = {"number", "recordId", "recordType", "name",
+        "reference"}, description = "A record of the campaign's scope of the checked artifact's type and of its level or"
+            + " tier, which the check compared it with (contract 1.66.0)")
+    record BalanceRecordView(
+            @Schema(description = "The record's number, from 1, in the order the check found them", format = "int32",
+                    minimum = "1", example = "1") int number,
+            @Schema(description = "The record's id: an extracted record's (its page is /search/records/{recordId} in the"
+                    + " campaign) or an artifact's", format = "uuid") String recordId,
+            @Schema(description = "The key of the record's type", pattern = "^[a-z][a-z0-9_]{0,31}$", example = "item")
+            String recordType,
+            @Schema(description = "The record's name, as it was when the check ran", example = "Espada Longa +1")
+            String name,
+            @Schema(ref = "#/components/schemas/TurnSourceReference", description = "The record's source reference,"
+                    + " stored by value when the check ran; removed is worked out as of this answer")
+            ReferenceView reference) {
+
+        static BalanceRecordView of(BalanceChecks.Compared compared) {
+            return new BalanceRecordView(compared.number(), compared.recordId().toString(), compared.recordType(),
+                    compared.name(), ReferenceView.of(compared.reference()));
+        }
+
+        @Override
+        public String toString() {
+            return "BalanceRecordView[number=" + number + ", recordId=" + recordId + "]";
+        }
+    }
+
+    @Schema(name = "BalanceCheckValue", requiredProperties = {"name", "verdict", "explanation"},
+            description = "One value of the checked artifact compared with the range of the records of its level"
+            + " (contract 1.66.0)")
+    record BalanceValueView(
+            @Schema(description = "The value's name, as the model named it", example = "Bônus de ataque")
+            String name,
+            @Schema(description = "Whether the value is within, above or below the range of the compared records",
+                    allowableValues = {"within", "above", "below"}) String verdict,
+            @Schema(description = "One line, at most 300 characters, saying the range in words",
+                    maxLength = 300, example = "Os itens incomuns em escopo dão +1; esta dá +3.") String explanation) {
+
+        static BalanceValueView of(BalanceChecks.Value value) {
+            return new BalanceValueView(value.name(), value.verdict(), value.explanation());
+        }
+
+        @Override
+        public String toString() {
+            return "BalanceValueView[verdict=" + verdict + "]";
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(name = "BalanceCheck", requiredProperties = {"id", "state", "version", "records", "values"},
+            description = "The newest balance check of an artifact against the records of its type and of the same"
+            + " level or tier in its campaign's scope (contract 1.66.0)")
+    record BalanceCheckView(
+            @Schema(description = "The check's id", format = "uuid") String id,
+            @Schema(description = "pending while the check runs; done with its outcome; failed with a code",
+                    allowableValues = {"pending", "done", "failed"}) String state,
+            @Schema(description = "For failed only: why, a stable code (model.unavailable, model.refused, ...)")
+            String code,
+            @Schema(description = "The number of the artifact's version the check read; an older one than the"
+                    + " artifact's newest means it was edited since", types = {"integer", "null"}, format = "int32",
+                    minimum = "1", example = "3") @JsonInclude(JsonInclude.Include.ALWAYS) Integer version,
+            @Schema(description = "For done only: verdict (records and values), too_few (fewer than three records of"
+                    + " the same level in scope: the records found, no value) or no_level (the sources give no level or"
+                    + " tier for this content: no record, no value)",
+                    allowableValues = {"verdict", "too_few", "no_level"}) String outcome,
+            @Schema(description = "For a verdict or too_few only: the artifact's level or tier as the sources in scope"
+                    + " name it", example = "incomum") String level,
+            @ArraySchema(arraySchema = @Schema(description = "The records of the artifact's type and level it was"
+                    + " compared with, by number; empty unless done with a verdict or too_few"),
+                    schema = @Schema(implementation = BalanceRecordView.class)) List<BalanceRecordView> records,
+            @ArraySchema(arraySchema = @Schema(description = "The artifact's values, each within, above or below the"
+                    + " range of those records; empty unless done with a verdict"),
+                    schema = @Schema(implementation = BalanceValueView.class)) List<BalanceValueView> values) {
+
+        static BalanceCheckView of(BalanceChecks.Check check) {
+            return check == null ? null : new BalanceCheckView(check.id().toString(), check.state(), check.code(),
+                    check.version(), check.outcome(), check.level(),
+                    check.records().stream().map(BalanceRecordView::of).toList(),
+                    check.values().stream().map(BalanceValueView::of).toList());
+        }
+
+        @Override
+        public String toString() {
+            return "BalanceCheckView[id=" + id + ", state=" + state + ", outcome=" + outcome + ", records="
+                    + records.size() + ", values=" + values.size() + "]";
+        }
+    }
+
+    @Schema(name = "BalanceCheckStarted", requiredProperties = "id", description = "A balance check recorded"
+            + " (contract 1.66.0)")
+    record BalanceCheckStartedView(@Schema(description = "The check's id", format = "uuid") String id) {
+    }
+
     @Schema(name = "Artifact", requiredProperties = {"id", "campaignId", "recordType", "name", "fields", "content",
         "version", "currentVersion", "createdAt", "conversationId", "references", "overrides", "related", "sharedWith",
-        "sharedFrom", "shieldId", "ruleCheck"},
+        "sharedFrom", "shieldId", "ruleCheck", "balanceCheck"},
             description = "An artifact with its newest version, or one of its versions when asked by number (contract"
             + " 1.42.0; currentVersion and versions from 1.44.0; conversationId and references from 1.48.0; overrides"
             + " from 1.50.0; related from 1.51.0; sharedWith and sharedFrom from 1.52.0; shieldId from 1.57.0;"
-            + " ruleCheck from 1.64.0)")
+            + " ruleCheck from 1.64.0; balanceCheck from 1.66.0)")
     record ArtifactView(
             @Schema(description = "The artifact's id", format = "uuid", example = ID_EXAMPLE) String id,
             @Schema(description = "Its campaign's id", format = "uuid", example = "0190a0b0-0000-7000-8000-000000000002")
@@ -438,7 +541,13 @@ class ArtifactController {
             @Schema(description = "The artifact's newest rule check (contract 1.64.0): its state, the version it read"
                     + " and its conflicts. Not versioned: every version shows the newest check. Null for none, and in a"
                     + " read from another campaign (sharedFrom set)", types = {"object", "null"},
-                    implementation = RuleCheckView.class) RuleCheckView ruleCheck) {
+                    implementation = RuleCheckView.class) RuleCheckView ruleCheck,
+            @Schema(description = "The artifact's newest balance check (contract 1.66.0): its state, the version it"
+                    + " read, its outcome, level, compared records and values. Not versioned: every version shows the"
+                    + " newest check. Null for none, for a type the check is not offered for (only item, spell,"
+                    + " creature and approved types), and in a read from another campaign (sharedFrom set)",
+                    types = {"object", "null"}, implementation = BalanceCheckView.class)
+            BalanceCheckView balanceCheck) {
 
         static ArtifactView of(Artifacts.Artifact artifact) {
             return new ArtifactView(artifact.id().toString(), artifact.campaignId().toString(), artifact.recordType(),
@@ -452,7 +561,7 @@ class ArtifactController {
                     artifact.sharedWith().stream().map(SharedWithView::of).toList(),
                     SharedFromView.of(artifact.sharedFrom()),
                     artifact.shieldId() == null ? null : artifact.shieldId().toString(),
-                    RuleCheckView.of(artifact.ruleCheck()));
+                    RuleCheckView.of(artifact.ruleCheck()), BalanceCheckView.of(artifact.balanceCheck()));
         }
 
         @Override
@@ -1161,6 +1270,37 @@ class ArtifactController {
         UUID check = artifacts.checkRule(campaign, artifact).orElseThrow(ArtifactController::notFound);
         return ResponseEntity.accepted().cacheControl(CacheControl.noStore())
                 .body(new RuleCheckStartedView(check.toString()));
+    }
+
+    @PostMapping(path = BALANCE_CHECKS, produces = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @Operation(operationId = "startBalanceCheck", summary = "The GM checks the balance of one of the account's"
+            + " campaigns' artifacts against content of the same level (contract 1.66.0; 202, the check's id, no body"
+            + " sent): its newest version is compared, in the background, with the records of its own type in every"
+            + " tier of the campaign's scope (its stored settings), the campaign's and the shared artifacts included"
+            + " and the artifact itself left out. The model names the artifact's level or tier as the sources give it,"
+            + " the records of that level, and whether each of its values is within, above or below their range. The"
+            + " artifact's balanceCheck is the newest check: pending until it ends, then done with its outcome or"
+            + " failed with a code. A new check replaces the artifact's earlier ones. Nothing of the artifact or of any"
+            + " record changes, and an edit is never blocked. balance_check.not_offered (400) for an artifact whose"
+            + " newest version is not an item, a spell, a creature or of an approved type;"
+            + NOT_FOUND + " an artifact shared into this campaign is not found here too; nothing is recorded then;"
+            + SESSION_SUMMARY,
+            parameters = @Parameter(name = SESSION, in = ParameterIn.HEADER, description = "The session token",
+                    schema = @Schema(type = "string")),
+            responses = @ApiResponse(responseCode = "202", description = "The check is recorded",
+                    content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                            schema = @Schema(implementation = BalanceCheckStartedView.class))))
+    ResponseEntity<BalanceCheckStartedView> startBalanceCheck(
+            @Parameter(description = "The campaign's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("campaignId") String campaignId,
+            @Parameter(description = "The artifact's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("artifactId") String artifactId) {
+        UUID campaign = parse(campaignId).orElseThrow(ArtifactController::notFound);
+        UUID artifact = parse(artifactId).orElseThrow(ArtifactController::notFound);
+        UUID check = artifacts.checkBalance(campaign, artifact).orElseThrow(ArtifactController::notFound);
+        return ResponseEntity.accepted().cacheControl(CacheControl.noStore())
+                .body(new BalanceCheckStartedView(check.toString()));
     }
 
     @PostMapping(path = UNSAVED_RULE_CHECKS, consumes = MediaType.APPLICATION_JSON_VALUE,

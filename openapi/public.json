@@ -2,8 +2,16 @@
   "components" : {
     "schemas" : {
       "Artifact" : {
-        "description" : "An artifact with its newest version, or one of its versions when asked by number (contract 1.42.0; currentVersion and versions from 1.44.0; conversationId and references from 1.48.0; overrides from 1.50.0; related from 1.51.0; sharedWith and sharedFrom from 1.52.0; shieldId from 1.57.0; ruleCheck from 1.64.0)",
+        "description" : "An artifact with its newest version, or one of its versions when asked by number (contract 1.42.0; currentVersion and versions from 1.44.0; conversationId and references from 1.48.0; overrides from 1.50.0; related from 1.51.0; sharedWith and sharedFrom from 1.52.0; shieldId from 1.57.0; ruleCheck from 1.64.0; balanceCheck from 1.66.0)",
         "properties" : {
+          "balanceCheck" : {
+            "anyOf" : [ {
+              "$ref" : "#/components/schemas/BalanceCheck"
+            }, {
+              "type" : "null"
+            } ],
+            "description" : "The artifact's newest balance check (contract 1.66.0): its state, the version it read, its outcome, level, compared records and values. Not versioned: every version shows the newest check. Null for none, for a type the check is not offered for (only item, spell, creature and approved types), and in a read from another campaign (sharedFrom set)"
+          },
           "campaignId" : {
             "description" : "Its campaign's id",
             "example" : "0190a0b0-0000-7000-8000-000000000002",
@@ -114,7 +122,7 @@
             "type" : "integer"
           }
         },
-        "required" : [ "campaignId", "content", "conversationId", "createdAt", "currentVersion", "fields", "id", "name", "overrides", "recordType", "references", "related", "ruleCheck", "sharedFrom", "sharedWith", "shieldId", "version" ],
+        "required" : [ "balanceCheck", "campaignId", "content", "conversationId", "createdAt", "currentVersion", "fields", "id", "name", "overrides", "recordType", "references", "related", "ruleCheck", "sharedFrom", "sharedWith", "shieldId", "version" ],
         "type" : "object"
       },
       "ArtifactEdit" : {
@@ -488,6 +496,127 @@
           }
         },
         "required" : [ "createdAt", "name", "number", "recordType" ],
+        "type" : "object"
+      },
+      "BalanceCheck" : {
+        "description" : "The newest balance check of an artifact against the records of its type and of the same level or tier in its campaign's scope (contract 1.66.0)",
+        "properties" : {
+          "code" : {
+            "description" : "For failed only: why, a stable code (model.unavailable, model.refused, ...)",
+            "type" : "string"
+          },
+          "id" : {
+            "description" : "The check's id",
+            "format" : "uuid",
+            "type" : "string"
+          },
+          "level" : {
+            "description" : "For a verdict or too_few only: the artifact's level or tier as the sources in scope name it",
+            "example" : "incomum",
+            "type" : "string"
+          },
+          "outcome" : {
+            "description" : "For done only: verdict (records and values), too_few (fewer than three records of the same level in scope: the records found, no value) or no_level (the sources give no level or tier for this content: no record, no value)",
+            "enum" : [ "verdict", "too_few", "no_level" ],
+            "type" : "string"
+          },
+          "records" : {
+            "description" : "The records of the artifact's type and level it was compared with, by number; empty unless done with a verdict or too_few",
+            "items" : {
+              "$ref" : "#/components/schemas/BalanceCheckRecord"
+            },
+            "type" : "array"
+          },
+          "state" : {
+            "description" : "pending while the check runs; done with its outcome; failed with a code",
+            "enum" : [ "pending", "done", "failed" ],
+            "type" : "string"
+          },
+          "values" : {
+            "description" : "The artifact's values, each within, above or below the range of those records; empty unless done with a verdict",
+            "items" : {
+              "$ref" : "#/components/schemas/BalanceCheckValue"
+            },
+            "type" : "array"
+          },
+          "version" : {
+            "description" : "The number of the artifact's version the check read; an older one than the artifact's newest means it was edited since",
+            "example" : 3,
+            "format" : "int32",
+            "minimum" : 1,
+            "type" : [ "integer", "null" ]
+          }
+        },
+        "required" : [ "id", "records", "state", "values", "version" ],
+        "type" : "object"
+      },
+      "BalanceCheckRecord" : {
+        "description" : "A record of the campaign's scope of the checked artifact's type and of its level or tier, which the check compared it with (contract 1.66.0)",
+        "properties" : {
+          "name" : {
+            "description" : "The record's name, as it was when the check ran",
+            "example" : "Espada Longa +1",
+            "type" : "string"
+          },
+          "number" : {
+            "description" : "The record's number, from 1, in the order the check found them",
+            "example" : 1,
+            "format" : "int32",
+            "minimum" : 1,
+            "type" : "integer"
+          },
+          "recordId" : {
+            "description" : "The record's id: an extracted record's (its page is /search/records/{recordId} in the campaign) or an artifact's",
+            "format" : "uuid",
+            "type" : "string"
+          },
+          "recordType" : {
+            "description" : "The key of the record's type",
+            "example" : "item",
+            "pattern" : "^[a-z][a-z0-9_]{0,31}$",
+            "type" : "string"
+          },
+          "reference" : {
+            "$ref" : "#/components/schemas/TurnSourceReference",
+            "description" : "The record's source reference, stored by value when the check ran; removed is worked out as of this answer"
+          }
+        },
+        "required" : [ "name", "number", "recordId", "recordType", "reference" ],
+        "type" : "object"
+      },
+      "BalanceCheckStarted" : {
+        "description" : "A balance check recorded (contract 1.66.0)",
+        "properties" : {
+          "id" : {
+            "description" : "The check's id",
+            "format" : "uuid",
+            "type" : "string"
+          }
+        },
+        "required" : [ "id" ],
+        "type" : "object"
+      },
+      "BalanceCheckValue" : {
+        "description" : "One value of the checked artifact compared with the range of the records of its level (contract 1.66.0)",
+        "properties" : {
+          "explanation" : {
+            "description" : "One line, at most 300 characters, saying the range in words",
+            "example" : "Os itens incomuns em escopo dão +1; esta dá +3.",
+            "maxLength" : 300,
+            "type" : "string"
+          },
+          "name" : {
+            "description" : "The value's name, as the model named it",
+            "example" : "Bônus de ataque",
+            "type" : "string"
+          },
+          "verdict" : {
+            "description" : "Whether the value is within, above or below the range of the compared records",
+            "enum" : [ "within", "above", "below" ],
+            "type" : "string"
+          }
+        },
+        "required" : [ "explanation", "name", "verdict" ],
         "type" : "object"
       },
       "Campaign" : {
@@ -4170,7 +4299,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.65.0"
+    "version" : "1.66.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
@@ -4781,6 +4910,61 @@
           }
         },
         "summary" : "The GM's edit of one of the account's campaigns' artifacts (contract 1.44.0): its record type, name, fields and optional content become its next version, and every earlier version is kept. The edit applies from the next question (the new version is indexed). version names the newest version the GM saw. An edit that changes nothing (the same record type, name, fields and content, after trimming) answers that version as it is and stores nothing. request.invalid (400) with params.field naming the value outside its limits (and its min and max): recordType (not a key of the campaign's system's record types, core or approved), name (1 to 200 code points after trimming), fields (at most 64), fieldName or fieldValue (with index, from 0: a name of 1 to 200, a value of 1 to 8,000, after trimming) or content (at most 20,000 after trimming); request.invalid (400) without a field for a malformed body; request.stale_version (409) when version is not the artifact's newest (it changed elsewhere, as in another tab); nothing is stored then; request.note_type_fixed (409) when the artifact is a note a Shield holds (shieldId set) and the record type would not be note (contract 1.57.0); nothing is stored then; request.not_found (404) for a campaign that is not the account's, and for an artifact that is not this campaign's (unknown, another account's, another campaign's or malformed); none is told apart; session.required (401) without a session.",
+        "tags" : [ "artifacts" ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/artifacts/{artifactId}/balance-checks" : {
+      "post" : {
+        "operationId" : "startBalanceCheck",
+        "parameters" : [ {
+          "description" : "The session token",
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The campaign's id",
+          "in" : "path",
+          "name" : "campaignId",
+          "required" : true,
+          "schema" : {
+            "format" : "uuid",
+            "type" : "string"
+          }
+        }, {
+          "description" : "The artifact's id",
+          "in" : "path",
+          "name" : "artifactId",
+          "required" : true,
+          "schema" : {
+            "format" : "uuid",
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "202" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/BalanceCheckStarted"
+                }
+              }
+            },
+            "description" : "The check is recorded"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "The GM checks the balance of one of the account's campaigns' artifacts against content of the same level (contract 1.66.0; 202, the check's id, no body sent): its newest version is compared, in the background, with the records of its own type in every tier of the campaign's scope (its stored settings), the campaign's and the shared artifacts included and the artifact itself left out. The model names the artifact's level or tier as the sources give it, the records of that level, and whether each of its values is within, above or below their range. The artifact's balanceCheck is the newest check: pending until it ends, then done with its outcome or failed with a code. A new check replaces the artifact's earlier ones. Nothing of the artifact or of any record changes, and an edit is never blocked. balance_check.not_offered (400) for an artifact whose newest version is not an item, a spell, a creature or of an approved type; request.not_found (404) for a campaign that is not the account's, and for an artifact that is not this campaign's (unknown, another account's, another campaign's or malformed); none is told apart; an artifact shared into this campaign is not found here too; nothing is recorded then; session.required (401) without a session.",
         "tags" : [ "artifacts" ]
       }
     },

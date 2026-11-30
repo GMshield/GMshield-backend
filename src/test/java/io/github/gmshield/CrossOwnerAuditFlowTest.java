@@ -17,6 +17,7 @@ import io.github.gmshield.audit.data.AuditStore;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.conversations.data.ConversationTestStores;
 import io.github.gmshield.conversations.data.InMemoryConversationStore;
+import io.github.gmshield.conversations.data.InMemoryBalanceCheckStore;
 import io.github.gmshield.conversations.data.InMemoryRuleCheckStore;
 import io.github.gmshield.conversations.data.InMemorySearchStore;
 import io.github.gmshield.conversations.data.InMemoryTurnReferenceStore;
@@ -295,6 +296,9 @@ class CrossOwnerAuditFlowTest {
             // a rule artifact's check against the rules in play (Story 7.5 part A)
             route("POST", "/api/v1/campaigns/{campaignId}/artifacts/{artifactId}/rule-checks", "campaignId",
                     "campaign", "artifactId", "artifact").own("campaignId"),
+            // an artifact's balance check against content of the same level (Story 7.6 part A)
+            route("POST", "/api/v1/campaigns/{campaignId}/artifacts/{artifactId}/balance-checks", "campaignId",
+                    "campaign", "artifactId", "artifact").own("campaignId"),
             // a rule checked before it is saved, and that check read by its id (Story 7.5 part B)
             route("POST", "/api/v1/campaigns/{campaignId}/rule-checks", "campaignId", "campaign").json(TYPED_RULE),
             route("GET", "/api/v1/rule-checks/{checkId}", "checkId", "ruleCheck"),
@@ -484,6 +488,8 @@ class CrossOwnerAuditFlowTest {
     @Autowired
     private InMemoryRuleCheckStore ruleChecks;
     @Autowired
+    private InMemoryBalanceCheckStore balanceChecks;
+    @Autowired
     private MutableClock clock;
     @Autowired
     private Vault vault;
@@ -543,7 +549,8 @@ class CrossOwnerAuditFlowTest {
             stores = new InMemoryCrossOwnerAuditStores(new InMemoryCrossOwnerAuditStores.Twins(accounts, jobs, stream,
                     library, deletions, scopes, knowledge, records, ontology, artifactVersions, artifactIndex,
                     artifactReferences, recordRelations, artifactShares, materials,
-                    uploads, index, conversations, references, searches, ruleChecks, clock, vault), START);
+                    uploads, index, conversations, references, searches, ruleChecks, balanceChecks, clock,
+                    vault), START);
         }
         stores.start();
     }

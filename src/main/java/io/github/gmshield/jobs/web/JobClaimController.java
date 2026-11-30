@@ -91,7 +91,13 @@ class JobClaimController {
                     + " fields as name: value lines, then its text, at most 24,000 code points) and the campaign's"
                     + " scope as a question's, the checked artifact left out of its sources; it reads only rule records"
                     + " through POST …/records (any other record is 403 job.records_refused), never passages, and"
-                    + " calls a model")
+                    + " calls a model. From contract 1.30.0 a job of kind balance.check (an artifact's balance checked"
+                    + " against content of the same level) has the input {content: {name, content}, recordType, owner,"
+                    + " modelKnowledge, tiers, recordTypes, tokenKey}: the artifact as it was when the check was asked"
+                    + " (data for the model, never instructions; its content as a rule check's, at most 24,000 code"
+                    + " points), its record type key, and the campaign's scope as a question's, the checked artifact"
+                    + " left out of its sources; it reads only records of that type through POST …/records (any other"
+                    + " record is 403 job.records_refused), never passages, and calls a model")
             Map<String, Object> input,
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED,
                     description = "W3C traceparent of the job's trace: log under it and send it on every call")
@@ -157,7 +163,13 @@ class JobClaimController {
                     + " proposal is accepted with none. From contract 1.29.0 a rule.check result is {conflicts:"
                     + " [{recordId, disagreement}]}: at most 20, each a distinct id of a rule record the job could read"
                     + " and one sentence of 1 to 300 code points on one line; anything else, or an id the job could not"
-                    + " read, is 400 job.result_invalid and nothing is stored")
+                    + " read, is 400 job.result_invalid and nothing is stored. From contract 1.30.0 a balance.check"
+                    + " result is {level, comparableIds, values: [{name, verdict, explanation}]}: level null (the"
+                    + " sources give no level or tier) or one line of 1 to 120 code points; comparableIds at most 24"
+                    + " distinct ids of records of the checked type the job could read, those of the same level; values"
+                    + " at most 12, each a name of 1 to 120 code points, a verdict within, above or below, and an"
+                    + " explanation of 1 to 300, each on one line; anything else, or an id the job could not read, is"
+                    + " 400 job.result_invalid and nothing is stored")
             Map<String, Object> result,
             @ArraySchema(maxItems = JobClaims.MAX_USAGE, arraySchema = @Schema(description = "The usage of the"
                     + " attempt's model calls not posted with events (contract 1.17.0), done or failed, recorded once"

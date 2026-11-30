@@ -5,6 +5,7 @@ import io.github.gmshield.artifacts.data.ArtifactReferenceStore;
 import io.github.gmshield.artifacts.data.ArtifactShareStore;
 import io.github.gmshield.artifacts.data.ArtifactVersionRow;
 import io.github.gmshield.artifacts.data.ArtifactVersionStore;
+import io.github.gmshield.conversations.service.BalanceChecks;
 import io.github.gmshield.conversations.service.RuleChecks;
 import io.github.gmshield.jobs.service.Jobs;
 import io.github.gmshield.knowledge.service.ArtifactRecords;
@@ -62,7 +63,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>Story 7.5 part A: every prepare also locks the {@code rule.check} jobs of the artifacts going
  * ({@link RuleChecks#jobsOf}) with their index jobs, cancels the unended ones and counts their lapse, so no check runs
- * on after its artifact; the check rows go with the artifacts' identities (V58's cascade).
+ * on after its artifact; the check rows go with the artifacts' identities (V58's cascade). Story 7.6 part A: the same
+ * for their {@code balance.check} jobs ({@link BalanceChecks#jobsOf}; V59's cascade).
  */
 @Service
 class ArtifactsDeletion implements SystemDeletionHandler {
@@ -80,12 +82,14 @@ class ArtifactsDeletion implements SystemDeletionHandler {
     private final ArtifactIndexRemovals removals;
     private final Jobs jobs;
     private final ObjectProvider<RuleChecks> ruleChecks;
+    private final ObjectProvider<BalanceChecks> balanceChecks;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final Clock clock;
 
     ArtifactsDeletion(ArtifactRecords records, ArtifactVersionStore versions, ArtifactReferenceStore references,
                       ArtifactShareStore shares, ArtifactIndexStore index, ArtifactIndexing indexing,
                       ArtifactIndexRemovals removals, Jobs jobs, ObjectProvider<RuleChecks> ruleChecks,
+                      ObjectProvider<BalanceChecks> balanceChecks,
                       ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock) {
         this.records = records;
         this.versions = versions;
@@ -96,6 +100,7 @@ class ArtifactsDeletion implements SystemDeletionHandler {
         this.removals = removals;
         this.jobs = jobs;
         this.ruleChecks = ruleChecks;
+        this.balanceChecks = balanceChecks;
         this.transactions = transactions;
         this.clock = clock.getIfAvailable(Clock::systemUTC);
     }
@@ -130,7 +135,9 @@ class ArtifactsDeletion implements SystemDeletionHandler {
         List<UUID> ids = going(going);
         int marked = going.ofOneShield() ? markNotesDeleting(ids) : 0;
         // Story 7.5 part A: the artifacts' rule checks' jobs too, locked and cancelled (their rows go with the artifacts).
-        List<UUID> checkJobs = ruleChecks.getObject().jobsOf(ids);
+        List<UUID> checkJobs = new ArrayList<>(ruleChecks.getObject().jobsOf(ids));
+        // Story 7.6 part A: their balance checks' jobs the same way.
+        checkJobs.addAll(balanceChecks.getObject().jobsOf(ids));
         List<UUID> locked = new ArrayList<>(indexing.jobsOf(ids));
         locked.addAll(checkJobs);
         Optional<Instant> lapse = jobs.claimLapse(locked);

@@ -20,6 +20,7 @@ import io.github.gmshield.audit.data.AuditStore;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.conversations.data.ConversationTestStores;
 import io.github.gmshield.conversations.data.InMemoryConversationStore;
+import io.github.gmshield.conversations.data.InMemoryBalanceCheckStore;
 import io.github.gmshield.conversations.data.InMemoryRuleCheckStore;
 import io.github.gmshield.conversations.data.InMemorySearchStore;
 import io.github.gmshield.conversations.data.InMemoryTurnReferenceStore;
@@ -232,6 +233,8 @@ class RecordsFlowTest {
     private InMemorySearchStore searchStore;
     @Autowired
     private InMemoryRuleCheckStore ruleCheckStore;
+    @Autowired
+    private InMemoryBalanceCheckStore balanceCheckStore;
     @Autowired
     private InMemoryConversationStore conversationStore;
     @Autowired
@@ -4391,6 +4394,410 @@ class RecordsFlowTest {
         assertThat(read.path("overrides").path("recordId").asString()).isEqualTo(opportunity);
         assertThat(read.path("content").asString()).isEqualTo("Não há ataques de oportunidade.");
         assertThat(ruleCheckStore.checks.get(id).artifactId()).hasToString(house);
+    }
+
+    // --- Story 7.6 part A: an artifact's balance checked against content of the same level
+
+    private static final Map<String, Object> PLUS_THREE = Map.of("recordType", "item", "name", "Espada +3",
+            "fields", List.of(Map.of("name", "Raridade", "value", "Incomum"), Map.of("name", "Bônus", "value", "+3")),
+            "content", "Uma lâmina forte demais.");
+
+    /** A balance check of the artifact, started through the public API (202) and claimed as the worker. */
+    private record BalanceCheck(UUID id, UUID jobId, JsonNode claim) {
+        String path(String action) {
+            return "/internal/v1/jobs/" + jobId + "/claims/" + claim.path("claimId").asString() + "/" + action;
+        }
+    }
+
+    private BalanceCheck balanceChecked(Gm gm, String artifact) throws Exception {
+        HttpResponse<String> started = send("POST", artifactPath(gm, artifact) + "/balance-checks", gm.session(),
+                null);
+        assertThat(started.statusCode()).as(started.body()).isEqualTo(202);
+        assertThat(started.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        assertThat(fieldNames(json(started))).containsExactly("id");
+        UUID id = UUID.fromString(json(started).path("id").asString());
+        UUID jobId = balanceCheckStore.checks.get(id).jobId();
+        endIngestion();
+        HttpResponse<String> claimed = worker("/internal/v1/jobs/" + jobId + "/claims",
+                "{\"providers\":[\"azure-openai\"]}".getBytes(StandardCharsets.UTF_8), "Content-Type",
+                "application/json");
+        assertThat(claimed.statusCode()).as(claimed.body()).isEqualTo(201);
+        assertThat(json(claimed).path("kind").asString()).isEqualTo("balance.check");
+        assertThat(json(claimed).path("model").path("provider").asString()).isEqualTo("azure-openai");
+        return new BalanceCheck(id, jobId, json(claimed));
+    }
+
+    private HttpResponse<String> readBalanceRecords(BalanceCheck check, List<String> ids) throws Exception {
+        return worker(check.path("records"), JSON.writeValueAsBytes(Map.of("ids", ids)), "Content-Type",
+                "application/json", "X-Job-Grant", check.claim().path("grant").asString());
+    }
+
+    private HttpResponse<String> reportBalance(BalanceCheck check, String level, List<String> ids,
+                                               List<Map<String, Object>> values) throws Exception {
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("level", level);
+        result.put("comparableIds", ids);
+        result.put("values", values);
+        return reportBalance(check, result);
+    }
+
+    private HttpResponse<String> reportBalance(BalanceCheck check, Map<String, Object> result) throws Exception {
+        return worker(check.path("outcome"), JSON.writeValueAsBytes(Map.of("outcome", "done", "result", result)),
+                "Content-Type", "application/json", "X-Job-Grant", check.claim().path("grant").asString());
+    }
+
+    private static Map<String, Object> value(String name, String verdict, String explanation) {
+        return Map.of("name", name, "verdict", verdict, "explanation", explanation);
+    }
+
+    /** A book of four uncommon items and a spell in the GM's system; the items' ids by name. */
+    private Map<String, String> uncommonItems(Gm gm) throws Exception {
+        Ingested book = accepted(gm, metadata("Livro.pdf", "system", gm.system().toString()),
+                List.of(record("item", "Espada Longa +1", 1, List.of(new Field("Bônus", "+1"))),
+                        record("item", "Escudo +1", 1, List.of(new Field("Bônus", "+1"))),
+                        record("item", "Botas Élficas", 1, List.of()),
+                        record("item", "Capa Élfica", 1, List.of()),
+                        record("spell", "Bola de Fogo", 1, List.of())));
+        Map<String, String> ids = new LinkedHashMap<>();
+        for (String name : List.of("Espada Longa +1", "Escudo +1", "Botas Élficas", "Capa Élfica", "Bola de Fogo")) {
+            ids.put(name, recordOf(book.versionId(), name));
+        }
+        ids.put("versionId", book.versionId().toString());
+        ids.put("materialId", book.materialId().toString());
+        return ids;
+    }
+
+    @Test
+    void anOfferedArtifactIsComparedWithRecordsOfItsTypeAndAVerdictNamesEachValueAndEachRecordsReference()
+            throws Exception {
+        Gm gm = signUp();
+        Map<String, String> book = uncommonItems(gm);
+        String longsword = book.get("Espada Longa +1");
+        String shield = book.get("Escudo +1");
+        String boots = book.get("Botas Élficas");
+        String sword = artifact(gm, gm.campaign(), PLUS_THREE);
+        String crown = artifact(gm, gm.campaign(), item("Coroa"));
+        assertThat(ok(get(artifactPath(gm, sword), gm.session())).path("balanceCheck").isNull()).isTrue();
+
+        BalanceCheck check = balanceChecked(gm, sword);
+        // Before the worker ends it, the check is pending at the version it read, with nothing found.
+        JsonNode pending = ok(get(artifactPath(gm, sword), gm.session())).path("balanceCheck");
+        assertThat(pending.path("id").asString()).isEqualTo(check.id().toString());
+        assertThat(pending.path("state").asString()).isEqualTo("pending");
+        assertThat(pending.path("version").asInt()).isEqualTo(1);
+        assertThat(pending.path("records")).isEmpty();
+        assertThat(pending.path("values")).isEmpty();
+        assertThat(pending.has("code")).isFalse();
+        assertThat(pending.has("outcome")).isFalse();
+        assertThat(pending.has("level")).isFalse();
+        // The input: the content as data, its type, every tier's sources with the campaign's other artifact and never
+        // itself.
+        JsonNode input = check.claim().path("input");
+        assertThat(input.path("content").path("name").asString()).isEqualTo("Espada +3");
+        assertThat(input.path("content").path("content").asString())
+                .isEqualTo("Raridade: Incomum\nBônus: +3\n\nUma lâmina forte demais.");
+        assertThat(input.path("recordType").asString()).isEqualTo("item");
+        assertThat(input.has("question")).isFalse();
+        assertThat(input.has("rule")).isFalse();
+        assertThat(input.path("tokenKey").asString()).isNotEmpty();
+        List<String> sources = new ArrayList<>();
+        input.path("tiers").forEach(tier -> tier.path("sources").forEach(source -> sources.add(source.asString())));
+        assertThat(sources).contains(book.get("versionId"), crown).doesNotContain(sword);
+        // The grant reads records of the artifact's type only: a spell, the checked artifact or an unknown id refuses.
+        JsonNode read = ok(readBalanceRecords(check, List.of(longsword, crown))).path("records");
+        assertThat(read.get(0).path("type").asString()).isEqualTo("item");
+        assertThat(read.get(0).path("tier").asString()).isEqualTo("system");
+        assertThat(read.get(1).path("tier").asString()).isEqualTo("campaign");
+        assertProblem(readBalanceRecords(check, List.of(book.get("Bola de Fogo"))), 403, "job.records_refused");
+        assertThat(readBalanceRecords(check, List.of(sword)).statusCode()).isEqualTo(403);
+        assertThat(readBalanceRecords(check, List.of(Ids.newId().toString())).statusCode()).isEqualTo(403);
+
+        // Matrix row "Over-strong item": a verdict, one line per value, the records with their references.
+        HttpResponse<String> reported = reportBalance(check, " incomum ", List.of(longsword, shield, boots),
+                List.of(value("Bônus", "above", " Os itens incomuns em escopo dão +1; esta dá +3. "),
+                        value("Raridade", "within", "Incomum, como os outros.")));
+        assertThat(reported.statusCode()).as(reported.body()).isEqualTo(204);
+        JsonNode done = ok(get(artifactPath(gm, sword), gm.session())).path("balanceCheck");
+        assertThat(fieldNames(done)).containsExactlyInAnyOrder("id", "state", "version", "outcome", "level",
+                "records", "values");
+        assertThat(done.path("state").asString()).isEqualTo("done");
+        assertThat(done.path("outcome").asString()).isEqualTo("verdict");
+        assertThat(done.path("level").asString()).isEqualTo("incomum");
+        assertThat(done.path("values")).hasSize(2);
+        JsonNode above = done.path("values").get(0);
+        assertThat(fieldNames(above)).containsExactlyInAnyOrder("name", "verdict", "explanation");
+        assertThat(above.path("name").asString()).isEqualTo("Bônus");
+        assertThat(above.path("verdict").asString()).isEqualTo("above");
+        assertThat(above.path("explanation").asString()).isEqualTo("Os itens incomuns em escopo dão +1; esta dá +3.");
+        assertThat(done.path("values").get(1).path("verdict").asString()).isEqualTo("within");
+        assertThat(done.path("records")).extracting(one -> one.path("recordId").asString())
+                .containsExactly(longsword, shield, boots);
+        JsonNode first = done.path("records").get(0);
+        assertThat(fieldNames(first)).containsExactlyInAnyOrder("number", "recordId", "recordType", "name",
+                "reference");
+        assertThat(first.path("number").asInt()).isEqualTo(1);
+        assertThat(first.path("recordType").asString()).isEqualTo("item");
+        assertThat(first.path("name").asString()).isEqualTo("Espada Longa +1");
+        JsonNode reference = first.path("reference");
+        assertThat(reference.path("kind").asString()).isEqualTo("record");
+        assertThat(reference.path("materialName").asString()).isEqualTo("Livro.pdf");
+        assertThat(reference.path("tier").asString()).isEqualTo("system");
+        assertThat(reference.path("page").asInt()).isEqualTo(1);
+        assertThat(reference.path("removed").asBoolean()).isFalse();
+        assertThat(reference.path("fields").get(0).path("value").asString()).isEqualTo("+1");
+        assertThat(done.path("records").get(2).path("number").asInt()).isEqualTo(3);
+        // Only the check was written: the artifact is still version 1, and the record unchanged.
+        JsonNode artifact = ok(get(artifactPath(gm, sword), gm.session()));
+        assertThat(artifact.path("version").asInt()).isEqualTo(1);
+        assertThat(artifact.path("content").asString()).isEqualTo("Uma lâmina forte demais.");
+        assertThat(ok(get("/api/v1/systems/" + gm.system() + "/records/" + longsword, gm.session()))
+                .path("name").asString()).isEqualTo("Espada Longa +1");
+        // The stored level, names and explanations are ciphertexts.
+        assertThat(new String(balanceCheckStore.checks.get(check.id()).level(), StandardCharsets.UTF_8))
+                .doesNotContain("incomum");
+        assertThat(balanceCheckStore.records.values()).allSatisfy(stored ->
+                assertThat(new String(stored.name(), StandardCharsets.UTF_8)).doesNotContain("Espada", "Escudo",
+                        "Botas"));
+        assertThat(balanceCheckStore.values.values()).allSatisfy(stored -> {
+            assertThat(new String(stored.name(), StandardCharsets.UTF_8)).doesNotContain("Bônus", "Raridade");
+            assertThat(new String(stored.explanation(), StandardCharsets.UTF_8)).doesNotContain("incomuns",
+                    "Incomum");
+        });
+
+        // Matrix row "Edited since": the result stays, naming the version it checked.
+        ok(send("PATCH", artifactPath(gm, sword), gm.session(), Map.of("version", 1, "recordType", "item", "name",
+                "Espada +3", "fields", List.of(), "content", "Agora sem campos.")));
+        JsonNode edited = ok(get(artifactPath(gm, sword), gm.session()));
+        assertThat(edited.path("version").asInt()).isEqualTo(2);
+        assertThat(edited.path("balanceCheck").path("version").asInt()).isEqualTo(1);
+        assertThat(edited.path("balanceCheck").path("values")).hasSize(2);
+
+        // Matrix row "Too few": two comparable records give no verdict; the records found are still named.
+        BalanceCheck again = balanceChecked(gm, sword);
+        assertThat(again.claim().path("input").path("content").path("content").asString())
+                .isEqualTo("Agora sem campos.");
+        assertThat(reportBalance(again, "incomum", List.of(longsword, crown),
+                List.of(value("Bônus", "above", "Acima."))).statusCode()).isEqualTo(204);
+        JsonNode few = ok(get(artifactPath(gm, sword), gm.session())).path("balanceCheck");
+        assertThat(few.path("id").asString()).isEqualTo(again.id().toString());
+        assertThat(few.path("outcome").asString()).isEqualTo("too_few");
+        assertThat(few.path("version").asInt()).isEqualTo(2);
+        assertThat(few.path("level").asString()).isEqualTo("incomum");
+        assertThat(few.path("values")).isEmpty();
+        assertThat(few.path("records")).extracting(one -> one.path("recordId").asString())
+                .containsExactly(longsword, crown);
+        JsonNode artifactRef = few.path("records").get(1).path("reference");
+        assertThat(artifactRef.path("kind").asString()).isEqualTo("artifact");
+        assertThat(artifactRef.path("tier").asString()).isEqualTo("campaign");
+        assertThat(balanceCheckStore.checks).doesNotContainKey(check.id());
+        assertThat(balanceCheckStore.values).isEmpty();
+
+        // Matrix row "No level": the sources give none; nothing else is kept.
+        BalanceCheck none = balanceChecked(gm, sword);
+        assertThat(reportBalance(none, null, List.of(longsword), List.of(value("Bônus", "above", "Acima.")))
+                .statusCode()).isEqualTo(204);
+        JsonNode noLevel = ok(get(artifactPath(gm, sword), gm.session())).path("balanceCheck");
+        assertThat(noLevel.path("outcome").asString()).isEqualTo("no_level");
+        assertThat(noLevel.has("level")).isFalse();
+        assertThat(noLevel.path("records")).isEmpty();
+        assertThat(noLevel.path("values")).isEmpty();
+        assertThat(balanceCheckStore.checks.get(none.id()).level()).isNull();
+        assertNoLineNames("Espada +3", "Espada Longa", "incomum", "Os itens incomuns", "Bônus");
+    }
+
+    @Test
+    void aForgedOrMalformedBalanceResultStoresNothingADeletedRecordIsDroppedAndAFailedCheckKeepsItsCode()
+            throws Exception {
+        Gm gm = signUp();
+        Map<String, String> book = uncommonItems(gm);
+        String longsword = book.get("Espada Longa +1");
+        String shield = book.get("Escudo +1");
+        String boots = book.get("Botas Élficas");
+        String cloak = book.get("Capa Élfica");
+        Gm them = signUp();
+        Ingested theirs = accepted(them, metadata("Deles.pdf", "system", them.system().toString()),
+                List.of(record("item", "Item deles", 1, List.of())));
+        String foreign = recordOf(theirs.versionId(), "Item deles");
+        String sword = artifact(gm, gm.campaign(), PLUS_THREE);
+
+        // Matrix row "Forged id": an id the job could not read, or a malformed result, is refused whole and the check
+        // stays pending with nothing stored.
+        BalanceCheck check = balanceChecked(gm, sword);
+        List<String> three = List.of(longsword, shield, boots);
+        List<Map<String, Object>> fine = List.of(value("Bônus", "above", "Acima."));
+        Map<String, Object> missingValues = new LinkedHashMap<>();
+        missingValues.put("level", "incomum");
+        missingValues.put("comparableIds", three);
+        Map<String, Object> numberLevel = new LinkedHashMap<>(missingValues);
+        numberLevel.put("level", 3);
+        numberLevel.put("values", fine);
+        List<String> many = new ArrayList<>();
+        for (int i = 0; i < 25; i++) {
+            many.add(Ids.newId().toString());
+        }
+        List<Map<String, Object>> thirteen = new ArrayList<>();
+        for (int i = 0; i < 13; i++) {
+            thirteen.add(value("V" + i, "within", "Dentro."));
+        }
+        for (HttpResponse<String> refused : List.of(
+                reportBalance(check, "incomum", List.of(longsword, shield, Ids.newId().toString()), fine),
+                reportBalance(check, "incomum", List.of(longsword, shield, foreign), fine),
+                reportBalance(check, "incomum", List.of(longsword, shield, book.get("Bola de Fogo")), fine),
+                reportBalance(check, "incomum", List.of(longsword, shield, sword), fine),
+                reportBalance(check, "incomum", List.of(longsword, longsword, shield), fine),
+                reportBalance(check, "incomum", List.of("x"), fine),
+                reportBalance(check, "incomum", many, fine),
+                reportBalance(check, "incomum", three, thirteen),
+                reportBalance(check, "duas\nlinhas", three, fine),
+                reportBalance(check, " ", three, fine),
+                reportBalance(check, "x".repeat(121), three, fine),
+                reportBalance(check, "incomum", three, List.of(value("Bônus", "high", "Acima."))),
+                reportBalance(check, "incomum", three, List.of(value("Bônus", "above", "x".repeat(301)))),
+                reportBalance(check, "incomum", three, List.of(value("Bônus", "above", "Duas\nlinhas."))),
+                reportBalance(check, "incomum", three, List.of(value(" ", "above", "Acima."))),
+                reportBalance(check, missingValues),
+                reportBalance(check, numberLevel))) {
+            assertProblem(refused, 400, "job.result_invalid");
+        }
+        assertThat(ok(get(artifactPath(gm, sword), gm.session())).path("balanceCheck").path("state").asString())
+                .isEqualTo("pending");
+        assertThat(balanceCheckStore.records).isEmpty();
+        assertThat(balanceCheckStore.values).isEmpty();
+
+        // A record deleted between the claim and the report is dropped: three left of four is still a verdict, and an
+        // explanation of exactly 300 code points is one.
+        assertThat(send("DELETE", "/api/v1/systems/" + gm.system() + "/records/" + cloak, gm.session(), null)
+                .statusCode()).isEqualTo(204);
+        assertThat(reportBalance(check, "incomum", List.of(cloak, longsword, shield, boots),
+                List.of(value("Bônus", "above", "é".repeat(300)))).statusCode()).isEqualTo(204);
+        JsonNode done = ok(get(artifactPath(gm, sword), gm.session())).path("balanceCheck");
+        assertThat(done.path("outcome").asString()).isEqualTo("verdict");
+        assertThat(done.path("records")).extracting(one -> one.path("recordId").asString())
+                .containsExactly(longsword, shield, boots);
+        assertThat(done.path("records").get(0).path("number").asInt()).isEqualTo(1);
+        // Once the records' material is deleted, their stored references read as removed.
+        HttpResponse<String> deleted = send("DELETE", "/api/v1/materials/" + book.get("materialId"), gm.session(),
+                null);
+        assertThat(deleted.statusCode()).as(deleted.body()).isIn(202, 204);
+        JsonNode removed = ok(get(artifactPath(gm, sword), gm.session())).path("balanceCheck").path("records").get(0);
+        assertThat(removed.path("reference").path("removed").asBoolean()).isTrue();
+        assertThat(removed.path("name").asString()).isEqualTo("Espada Longa +1");
+
+        // Matrix row "Model fails": the check ends failed with the worker's code.
+        BalanceCheck failing = balanceChecked(gm, sword);
+        HttpResponse<String> failed = worker(failing.path("outcome"), ("{\"outcome\":\"failed\",\"code\":"
+                + "\"model.refused\",\"retry\":false}").getBytes(StandardCharsets.UTF_8), "Content-Type",
+                "application/json", "X-Job-Grant", failing.claim().path("grant").asString());
+        assertThat(failed.statusCode()).as(failed.body()).isEqualTo(204);
+        JsonNode ended = ok(get(artifactPath(gm, sword), gm.session())).path("balanceCheck");
+        assertThat(ended.path("state").asString()).isEqualTo("failed");
+        assertThat(ended.path("code").asString()).isEqualTo("model.refused");
+        assertThat(ended.has("outcome")).isFalse();
+        assertThat(ended.path("records")).isEmpty();
+    }
+
+    @Test
+    void aBalanceCheckIsOfferedForItemsSpellsCreaturesAndApprovedTypesOfTheOwnersOwnArtifactsOnly()
+            throws Exception {
+        Gm gm = signUp();
+        approvedType(gm, gm.system(), "Talento", "talento");
+        String sword = artifact(gm, gm.campaign(), PLUS_THREE);
+        // Matrix row "Not offered": a rule, a note, an encounter, a dungeon and a character sheet are refused with
+        // nothing recorded, and carry no check.
+        for (String type : List.of("rule", "note", "encounter", "dungeon", "character_sheet")) {
+            String other = artifact(gm, gm.campaign(), Map.of("recordType", type, "name", "Não ofertado " + type,
+                    "fields", List.of()));
+            assertProblem(send("POST", artifactPath(gm, other) + "/balance-checks", gm.session(), null), 400,
+                    "balance_check.not_offered");
+            assertThat(ok(get(artifactPath(gm, other), gm.session())).path("balanceCheck").isNull()).isTrue();
+            assertThat(balanceCheckStore.anyChecksOf(UUID.fromString(other))).isEmpty();
+        }
+        // A spell, a creature and an approved type are offered.
+        for (String type : List.of("spell", "creature", "talento")) {
+            String offered = artifact(gm, gm.campaign(), Map.of("recordType", type, "name", "Ofertado " + type,
+                    "fields", List.of()));
+            assertThat(send("POST", artifactPath(gm, offered) + "/balance-checks", gm.session(), null).statusCode())
+                    .isEqualTo(202);
+            assertThat(ok(get(artifactPath(gm, offered), gm.session())).path("balanceCheck").path("state")
+                    .asString()).isEqualTo("pending");
+        }
+        // Another owner's artifact, another campaign's, a shared-in one, an unknown or a malformed id: not found.
+        Gm them = signUp();
+        String theirs = artifact(them, them.campaign(), PLUS_THREE);
+        UUID other = campaignOf(gm, "Outra mesa");
+        ok(share(gm, sword, other));
+        for (String path : List.of("/api/v1/campaigns/" + gm.campaign() + "/artifacts/" + theirs,
+                "/api/v1/campaigns/" + them.campaign() + "/artifacts/" + sword,
+                "/api/v1/campaigns/" + other + "/artifacts/" + sword,
+                artifactPath(gm, Ids.newId().toString()), artifactPath(gm, "x"))) {
+            assertProblem(send("POST", path + "/balance-checks", gm.session(), null), 404, "request.not_found");
+        }
+        assertThat(balanceCheckStore.checks.values()).noneMatch(row -> row.ownerId().equals(them.id()));
+        // Read from the campaign it is shared into, the artifact carries no check.
+        balanceChecked(gm, sword);
+        assertThat(ok(get("/api/v1/campaigns/" + other + "/artifacts/" + sword, gm.session())).path("balanceCheck")
+                .isNull()).isTrue();
+        assertThat(ok(get(artifactPath(gm, sword), gm.session())).path("balanceCheck").path("state").asString())
+                .isEqualTo("pending");
+        // Edited into a type it is not offered for, it shows no check.
+        ok(send("PATCH", artifactPath(gm, sword), gm.session(), Map.of("version", 1, "recordType", "note", "name",
+                "Espada +3", "fields", List.of())));
+        assertThat(ok(get(artifactPath(gm, sword), gm.session())).path("balanceCheck").isNull()).isTrue();
+        // A deleting artifact is not found.
+        assertThat(send("DELETE", artifactPath(gm, sword), gm.session(), null).statusCode()).isEqualTo(202);
+        assertProblem(send("POST", artifactPath(gm, sword) + "/balance-checks", gm.session(), null), 404,
+                "request.not_found");
+    }
+
+    @Test
+    void theBalanceCheckShownFollowsTheArtifactsNewestTypeWhicheverVersionIsRead() throws Exception {
+        Gm gm = signUp();
+        String drafted = artifact(gm, gm.campaign(), Map.of("recordType", "note", "name", "Lâmina", "fields",
+                List.of()));
+        ok(send("PATCH", artifactPath(gm, drafted), gm.session(), Map.of("version", 1, "recordType", "item", "name",
+                "Lâmina", "fields", List.of())));
+        BalanceCheck check = balanceChecked(gm, drafted);
+        // Version 1, a note, read now: the artifact's newest type is an item, so its check shows.
+        JsonNode older = ok(get(artifactPath(gm, drafted) + "/versions/1", gm.session()));
+        assertThat(older.path("recordType").asString()).isEqualTo("note");
+        assertThat(older.path("balanceCheck").path("id").asString()).isEqualTo(check.id().toString());
+        // Retyped from an item to a spell (both offered): the item's check is not the spell's.
+        ok(send("PATCH", artifactPath(gm, drafted), gm.session(), Map.of("version", 2, "recordType", "spell", "name",
+                "Lâmina", "fields", List.of())));
+        assertThat(ok(get(artifactPath(gm, drafted), gm.session())).path("balanceCheck").isNull()).isTrue();
+        assertThat(ok(get(artifactPath(gm, drafted) + "/versions/2", gm.session())).path("balanceCheck").isNull())
+                .isTrue();
+    }
+
+    /** A balance check of the artifact of the GM's campaign {@code campaign}, started and unclaimed: its job. */
+    private UUID balanceJob(Gm gm, UUID campaign, String artifact) throws Exception {
+        HttpResponse<String> started = send("POST", "/api/v1/campaigns/" + campaign + "/artifacts/" + artifact
+                + "/balance-checks", gm.session(), null);
+        assertThat(started.statusCode()).as(started.body()).isEqualTo(202);
+        return balanceCheckStore.checks.get(UUID.fromString(json(started).path("id").asString())).jobId();
+    }
+
+    @Test
+    void deletingTheArtifactOrItsCampaignCancelsItsUnendedBalanceCheckJobAndANewCheckReplacesThePendingOne()
+            throws Exception {
+        Gm gm = signUp();
+        String sword = artifact(gm, gm.campaign(), PLUS_THREE);
+        UUID first = balanceJob(gm, gm.campaign(), sword);
+        // A new check cancels the pending one's job and replaces its row.
+        UUID second = balanceJob(gm, gm.campaign(), sword);
+        assertThat(jobs.rows.get(first).state()).isEqualTo("cancelled");
+        assertThat(balanceCheckStore.anyChecksOf(UUID.fromString(sword))).hasSize(1);
+        assertThat(jobs.rows.get(second).state()).isEqualTo("offered");
+        assertThat(send("DELETE", artifactPath(gm, sword), gm.session(), null).statusCode()).isEqualTo(202);
+        deletion.sweep();
+        assertThat(jobs.rows.get(second).state()).isEqualTo("cancelled");
+
+        UUID other = campaignOf(gm, "Outra mesa");
+        String there = artifact(gm, other, PLUS_THREE);
+        UUID campaignJob = balanceJob(gm, other, there);
+        assertThat(send("DELETE", "/api/v1/campaigns/" + other, gm.session(), null).statusCode()).isEqualTo(202);
+        deletion.sweep();
+        assertThat(jobs.rows.get(campaignJob).state()).isEqualTo("cancelled");
     }
 
     private HttpResponse<String> share(Gm gm, String artifact, UUID... campaigns) throws Exception {

@@ -5,7 +5,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 
-/** The conversation tables (references, searches and rule checks included) and the usage table in memory, for Spring tests that run without PostgreSQL. */
+/** The conversation tables (references, searches, rule checks and balance checks included) and the usage table in memory, for Spring tests that run without PostgreSQL. */
 @TestConfiguration(proxyBeanMethods = false)
 public class ConversationTestStores {
 
@@ -31,6 +31,12 @@ public class ConversationTestStores {
     @Primary
     InMemoryRuleCheckStore inMemoryRuleChecks() {
         return new InMemoryRuleCheckStore();
+    }
+
+    @Bean
+    @Primary
+    InMemoryBalanceCheckStore inMemoryBalanceChecks() {
+        return new InMemoryBalanceCheckStore();
     }
 
     @Bean

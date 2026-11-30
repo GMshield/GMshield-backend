@@ -2,6 +2,8 @@ package io.github.gmshield.conversations.service;
 
 import io.github.gmshield.conversations.data.ConversationRow;
 import io.github.gmshield.conversations.data.ConversationStore;
+import io.github.gmshield.conversations.data.BalanceCheckRow;
+import io.github.gmshield.conversations.data.BalanceCheckStore;
 import io.github.gmshield.conversations.data.RuleCheckRow;
 import io.github.gmshield.conversations.data.RuleCheckStore;
 import io.github.gmshield.conversations.data.SearchRow;
@@ -57,7 +59,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * campaign's counts at once.
  *
  * <p>Story 7.5 part A: {@link #prepare} also locks and cancels the {@code rule.check} jobs of the campaigns' artifacts;
- * their rows go with the artifacts (V58's cascade).
+ * their rows go with the artifacts (V58's cascade). Story 7.6 part A: and their {@code balance.check} jobs (V59's
+ * cascade).
  *
  * <p>Story 5.2 part B: an artifact's deletion ({@link Going#ofOneArtifact}) takes nothing here: a turn's reference to
  * it is stored by value, and reads as a removed source once the artifact is deleting or gone.
@@ -71,16 +74,18 @@ class SystemConversationsDeletion implements SystemDeletionHandler {
     private final TurnReferenceStore references;
     private final SearchStore searches;
     private final RuleCheckStore ruleChecks;
+    private final BalanceCheckStore balanceChecks;
     private final Jobs jobs;
     private final ObjectProvider<PlatformTransactionManager> transactions;
 
     SystemConversationsDeletion(ConversationStore store, TurnReferenceStore references, SearchStore searches,
-                                RuleCheckStore ruleChecks, Jobs jobs,
+                                RuleCheckStore ruleChecks, BalanceCheckStore balanceChecks, Jobs jobs,
                                 ObjectProvider<PlatformTransactionManager> transactions) {
         this.store = store;
         this.references = references;
         this.searches = searches;
         this.ruleChecks = ruleChecks;
+        this.balanceChecks = balanceChecks;
         this.jobs = jobs;
         this.transactions = transactions;
     }
@@ -111,6 +116,9 @@ class SystemConversationsDeletion implements SystemDeletionHandler {
         jobIds.addAll(searches.searchesOfCampaigns(going.campaignIds()).stream().map(SearchRow::jobId).toList());
         // Story 7.5 part A: the rule checks of the campaigns' artifacts (their rows go with the artifacts).
         jobIds.addAll(ruleChecks.checksOfCampaigns(going.campaignIds()).stream().map(RuleCheckRow::jobId).toList());
+        // Story 7.6 part A: the balance checks of the campaigns' artifacts too (their rows go with the artifacts).
+        jobIds.addAll(balanceChecks.checksOfCampaigns(going.campaignIds()).stream().map(BalanceCheckRow::jobId)
+                .toList());
         Optional<Instant> lapse = jobs.claimLapse(jobIds);
         int cancelled = 0;
         for (UUID jobId : jobs.unended(jobIds)) {
