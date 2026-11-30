@@ -14,6 +14,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -227,7 +228,7 @@ public class SignIn {
                     .log("sign_in.refused");
             throw new ApiException(AccountProblems.ADDRESS_IN_USE);
         }
-        Optional<Account> linked = OwnerContext.callAs(found.id(), () -> new TransactionTemplate(transactions.getObject())
+        Optional<Account> linked = Objects.requireNonNull(OwnerContext.callAs(found.id(), () -> new TransactionTemplate(transactions.getObject())
                 .execute(status -> {
                     if (unconfirmed) {
                         // The link before the account row, in the order a confirmation takes them, so the two cannot
@@ -245,8 +246,8 @@ public class SignIn {
                         audit.append(SignUp.AUDIT_CONFIRMED, found.id(), details);
                     }
                     return account;
-                }));
-        if (linked == null || linked.isEmpty()) {
+                })), "a link decides");
+        if (linked.isEmpty()) {
             throw expired("link_changed");
         }
         log.atInfo().addKeyValue("accountId", found.id())
