@@ -363,6 +363,68 @@ class AccountFlowTest {
         assertThat(lines()).contains("account_changed");
     }
 
+    @Test
+    void aGoogleSignInCarriesTheStoredPreferencesWhetherTheAddressStaysOrChanges() throws Exception {
+        String sub = "google-" + UUID.randomUUID();
+        secrets.add(sub);
+        String email = address("gpref");
+        String session = googleAccount(sub, email, username("gpref"));
+        assertThat(call("PATCH", AccountController.PREFERENCES, session, Map.of("theme", "light", "language", "en"))
+                .statusCode()).isEqualTo(204);
+
+        JsonNode same = googleSignIn(sub, email);
+        assertThat(same.path("theme").asString()).isEqualTo("light");
+        assertThat(same.path("language").asString()).isEqualTo("en");
+
+        JsonNode moved = googleSignIn(sub, address("gpref-novo"));
+        assertThat(moved.path("theme").asString()).isEqualTo("light");
+        assertThat(moved.path("language").asString()).isEqualTo("en");
+    }
+
+    @Test
+    void aGoogleSignInThatLinksAPasswordAccountCarriesItsStoredPreferences() throws Exception {
+        String email = "gelo-" + UUID.randomUUID().toString().substring(0, 8) + "@gmail.com";
+        credentials.add(email);
+        Active active = activeAccount(username("gelo"), email);
+        assertThat(call("PATCH", AccountController.PREFERENCES, active.session(), Map.of("theme", "dark", "language", "en"))
+                .statusCode()).isEqualTo(204);
+        String sub = "google-" + UUID.randomUUID();
+        secrets.add(sub);
+
+        JsonNode linked = googleSignIn(sub, email);
+
+        assertThat(accounts.findById(active.id()).orElseThrow().googleIdFingerprint()).isNotNull();
+        assertThat(linked.path("theme").asString()).isEqualTo("dark");
+        assertThat(linked.path("language").asString()).isEqualTo("en");
+    }
+
+    @Test
+    void aPasswordChangeWithoutALanguageMailsTheNoticeInPortuguese() throws Exception {
+        String email = address("semlingua");
+        Active active = activeAccount(username("semlingua"), email);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("currentPassword", PHRASE);
+        body.put("newPassword", NEW_PHRASE);
+
+        HttpResponse<String> changed = call("POST", AccountController.PASSWORD, active.session(), body);
+
+        assertThat(changed.statusCode()).as(changed.body()).isEqualTo(200);
+        secrets.add(json(changed).path("sessionToken").asString());
+        assertThat(latestMail(email).path("subject").asString()).isEqualTo("Sua senha do GMshield foi alterada");
+    }
+
+    @Test
+    void aPasswordChangeWithABlankLanguageMailsTheNoticeInPortuguese() throws Exception {
+        String email = address("branca");
+        Active active = activeAccount(username("branca"), email);
+
+        HttpResponse<String> changed = changePassword(active.session(), PHRASE, NEW_PHRASE, " ");
+
+        assertThat(changed.statusCode()).as(changed.body()).isEqualTo(200);
+        secrets.add(json(changed).path("sessionToken").asString());
+        assertThat(latestMail(email).path("subject").asString()).isEqualTo("Sua senha do GMshield foi alterada");
+    }
+
     // --- helpers ---
 
     /** Another seal version, sealed the way accounts would seal it, as another change of the account would leave it. */
@@ -425,6 +487,23 @@ class AccountFlowTest {
         assertThat(created.statusCode()).as(created.body()).isEqualTo(200);
         String session = json(created).path("sessionToken").asString();
         secrets.add(session);
+        return session;
+    }
+
+    /** A Google sign-in through the stand-in of an identity that reaches an account: its session grant. */
+    private JsonNode googleSignIn(String sub, String email) throws Exception {
+        JsonNode attempt = json(post(SignInController.START, null));
+        String attemptToken = attempt.path("attemptToken").asString();
+        secrets.add(attemptToken);
+        Map<String, Object> callback = new LinkedHashMap<>();
+        callback.put("attemptToken", attemptToken);
+        callback.put("state", query(attempt.path("authorizationUrl").asString()).get("state"));
+        callback.put("code", "stand-in." + sub + "." + email);
+        HttpResponse<String> answered = post(SignInController.CALLBACK, callback);
+        assertThat(answered.statusCode()).as(answered.body()).isEqualTo(200);
+        assertThat(json(answered).path("outcome").asString()).isEqualTo("signed_in");
+        JsonNode session = json(answered).path("session");
+        secrets.add(session.path("sessionToken").asString());
         return session;
     }
 
