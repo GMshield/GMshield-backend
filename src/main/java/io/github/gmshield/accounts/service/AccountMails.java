@@ -13,7 +13,8 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * The mails of sign-up (Story 8.1), the Google-link notices (Story 8.2) and password recovery (Story 8.3), in the visitor's language: emails are the
+ * The mails of sign-up (Story 8.1), the Google-link notices (Story 8.2), password recovery (Story 8.3) and the
+ * password-change notice (Story 8.4), in the visitor's language: emails are the
  * only place where the backend sends translated text. Each template is {@code accounts/mail/<name>.<language tag>.txt}: its first line is the subject,
  * the rest after a blank line the text, with {@code {username}} and {@code {link}} filled in. Links start at the
  * public URL ({@code GMSHIELD_PUBLIC_URL}); in test mode without one they are paths.
@@ -23,6 +24,7 @@ class AccountMails {
 
     static final String CONFIRMATION_PATH = "/confirm?token=";
     static final String RECOVERY_PATH = "/reset-password?token=";
+    static final String FORGOT_PASSWORD_PATH = "/forgot-password";
 
     private final String origin;
     private final Map<String, String> templates = new ConcurrentHashMap<>();
@@ -64,6 +66,14 @@ class AccountMails {
     /** The answer to a recovery request for an account that signs in only with Google: no link, no password (Story 8.3). */
     OutgoingMail recoveryGoogle(String to, Account account, Language language) {
         return mail(OutgoingMail.RECOVERY_GOOGLE, "recovery-google", to, language, account.username(), origin + "/");
+    }
+
+    /**
+     * The notice that the password was changed while signed in (Story 8.4), with the way to recover it when that was not
+     * the owner: a link to the recovery request page, which holds no token.
+     */
+    OutgoingMail passwordChanged(String to, String username, Language language) {
+        return mail(OutgoingMail.PASSWORD_CHANGED, "password-changed", to, language, username, origin + FORGOT_PASSWORD_PATH);
     }
 
     private OutgoingMail mail(String kind, String template, String to, Language language, String username, String link) {

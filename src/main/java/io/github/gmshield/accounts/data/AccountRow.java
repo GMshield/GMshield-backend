@@ -9,14 +9,23 @@ import java.util.UUID;
  * One row of {@code account} as stored: the Google id, the email address and the username are vault
  * ciphertexts, each beside its fingerprint. A password account (Story 8.1) has no Google id (both null) and
  * a password hash; a Google account has no password hash (null). Equality compares the bytes; {@code toString}
- * shows ids, tier, state and lengths only, never a stored value.
+ * shows ids, tier, state and lengths only, never a stored value. {@code language} and {@code theme} (Story 8.4) are the
+ * account's chosen interface language and theme, null until chosen; they are not sealed.
  */
 public record AccountRow(
         UUID id, String tier, String state, boolean confirmed,
         byte[] googleId, byte[] googleIdFingerprint,
         byte[] email, byte[] emailFingerprint,
         byte[] username, byte[] usernameFingerprint, String passwordHash,
-        String termsVersion, Instant termsAcceptedAt, int sealVersion, byte[] seal) {
+        String termsVersion, Instant termsAcceptedAt, int sealVersion, byte[] seal, String language, String theme) {
+
+    /** A row without a chosen language or theme. */
+    public AccountRow(UUID id, String tier, String state, boolean confirmed, byte[] googleId, byte[] googleIdFingerprint,
+                      byte[] email, byte[] emailFingerprint, byte[] username, byte[] usernameFingerprint,
+                      String passwordHash, String termsVersion, Instant termsAcceptedAt, int sealVersion, byte[] seal) {
+        this(id, tier, state, confirmed, googleId, googleIdFingerprint, email, emailFingerprint, username,
+                usernameFingerprint, passwordHash, termsVersion, termsAcceptedAt, sealVersion, seal, null, null);
+    }
 
     @Override
     public boolean equals(Object other) {
@@ -28,27 +37,31 @@ public record AccountRow(
                 && Arrays.equals(username, that.username) && Arrays.equals(usernameFingerprint, that.usernameFingerprint)
                 && Objects.equals(passwordHash, that.passwordHash)
                 && Objects.equals(termsVersion, that.termsVersion) && Objects.equals(termsAcceptedAt, that.termsAcceptedAt)
-                && sealVersion == that.sealVersion && Arrays.equals(seal, that.seal);
+                && sealVersion == that.sealVersion && Arrays.equals(seal, that.seal)
+                && Objects.equals(language, that.language) && Objects.equals(theme, that.theme);
     }
 
     @Override
     public int hashCode() {
         return Objects.hash(id, tier, state, confirmed, Arrays.hashCode(googleId), Arrays.hashCode(googleIdFingerprint),
                 Arrays.hashCode(email), Arrays.hashCode(emailFingerprint), Arrays.hashCode(username),
-                Arrays.hashCode(usernameFingerprint), passwordHash, termsVersion, termsAcceptedAt, sealVersion, Arrays.hashCode(seal));
+                Arrays.hashCode(usernameFingerprint), passwordHash, termsVersion, termsAcceptedAt, sealVersion, Arrays.hashCode(seal),
+                language, theme);
     }
 
     @Override
     public String toString() {
         return "AccountRow[id=" + id + ", tier=" + tier + ", state=" + state + ", confirmed=" + confirmed
                 + ", sealVersion=" + sealVersion + ", googleId=" + length(googleId) + " bytes, email=" + length(email)
-                + " bytes, username=" + length(username) + " bytes, password=" + (passwordHash != null) + "]";
+                + " bytes, username=" + length(username) + " bytes, password=" + (passwordHash != null) + ", language="
+                + language + ", theme=" + theme + "]";
     }
 
     /** A copy with another email address, its fingerprint, seal version and seal. */
     public AccountRow withEmail(byte[] newEmail, byte[] newEmailFingerprint, int newSealVersion, byte[] newSeal) {
         return new AccountRow(id, tier, state, confirmed, googleId, googleIdFingerprint, newEmail, newEmailFingerprint,
-                username, usernameFingerprint, passwordHash, termsVersion, termsAcceptedAt, newSealVersion, newSeal);
+                username, usernameFingerprint, passwordHash, termsVersion, termsAcceptedAt, newSealVersion, newSeal,
+                language, theme);
     }
 
     /** A copy with another username, its fingerprint, password hash, seal version and seal. */
@@ -56,20 +69,22 @@ public record AccountRow(
                                       int newSealVersion, byte[] newSeal) {
         return new AccountRow(id, tier, state, confirmed, googleId, googleIdFingerprint, email, emailFingerprint,
                 newUsername, newUsernameFingerprint, newPasswordHash, termsVersion, termsAcceptedAt, newSealVersion,
-                newSeal);
+                newSeal, language, theme);
     }
 
     /** A copy with another state, confirmed flag, seal version and seal. */
     public AccountRow withState(String newState, boolean newConfirmed, int newSealVersion, byte[] newSeal) {
         return new AccountRow(id, tier, newState, newConfirmed, googleId, googleIdFingerprint, email, emailFingerprint,
-                username, usernameFingerprint, passwordHash, termsVersion, termsAcceptedAt, newSealVersion, newSeal);
+                username, usernameFingerprint, passwordHash, termsVersion, termsAcceptedAt, newSealVersion, newSeal,
+                language, theme);
     }
 
     /** A copy with another password hash, state, confirmed flag, seal version and seal (Story 8.3: a recovery). */
     public AccountRow withPassword(String newPasswordHash, String newState, boolean newConfirmed, int newSealVersion,
                                    byte[] newSeal) {
         return new AccountRow(id, tier, newState, newConfirmed, googleId, googleIdFingerprint, email, emailFingerprint,
-                username, usernameFingerprint, newPasswordHash, termsVersion, termsAcceptedAt, newSealVersion, newSeal);
+                username, usernameFingerprint, newPasswordHash, termsVersion, termsAcceptedAt, newSealVersion, newSeal,
+                language, theme);
     }
 
     /**
@@ -79,7 +94,15 @@ public record AccountRow(
     public AccountRow withGoogle(byte[] newGoogleId, byte[] newGoogleIdFingerprint, String newState, boolean newConfirmed,
                                  String newPasswordHash, int newSealVersion, byte[] newSeal) {
         return new AccountRow(id, tier, newState, newConfirmed, newGoogleId, newGoogleIdFingerprint, email, emailFingerprint,
-                username, usernameFingerprint, newPasswordHash, termsVersion, termsAcceptedAt, newSealVersion, newSeal);
+                username, usernameFingerprint, newPasswordHash, termsVersion, termsAcceptedAt, newSealVersion, newSeal,
+                language, theme);
+    }
+
+    /** A copy with another language and theme (Story 8.4): not sealed, so the seal and its version stay. */
+    public AccountRow withPreferences(String newLanguage, String newTheme) {
+        return new AccountRow(id, tier, state, confirmed, googleId, googleIdFingerprint, email, emailFingerprint,
+                username, usernameFingerprint, passwordHash, termsVersion, termsAcceptedAt, sealVersion, seal, newLanguage,
+                newTheme);
     }
 
     private static int length(byte[] bytes) {

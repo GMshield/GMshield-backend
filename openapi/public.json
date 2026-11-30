@@ -1,6 +1,64 @@
 {
   "components" : {
     "schemas" : {
+      "AccountDetails" : {
+        "properties" : {
+          "email" : {
+            "description" : "The account's email address",
+            "example" : "ana@example.test",
+            "type" : "string"
+          },
+          "hasGoogle" : {
+            "description" : "Whether the account signs in with Google",
+            "type" : "boolean"
+          },
+          "hasPassword" : {
+            "description" : "Whether the account signs in with a password",
+            "type" : "boolean"
+          },
+          "language" : {
+            "description" : "The stored interface language; null until the account chooses one",
+            "enum" : [ "pt-BR", "en" ],
+            "example" : "pt-BR",
+            "type" : [ "string", "null" ]
+          },
+          "theme" : {
+            "description" : "The stored theme; null until the account chooses one",
+            "enum" : [ "illustrated", "dark", "light" ],
+            "example" : "dark",
+            "type" : [ "string", "null" ]
+          },
+          "tier" : {
+            "description" : "The account's tier",
+            "example" : "ordinary",
+            "type" : "string"
+          },
+          "username" : {
+            "description" : "The username, as typed",
+            "example" : "mestre_ana",
+            "type" : "string"
+          }
+        },
+        "required" : [ "email", "hasGoogle", "hasPassword", "language", "theme", "tier", "username" ],
+        "type" : "object"
+      },
+      "AccountPreferences" : {
+        "properties" : {
+          "language" : {
+            "description" : "The interface language to store; absent leaves it as stored",
+            "enum" : [ "pt-BR", "en" ],
+            "example" : "en",
+            "type" : "string"
+          },
+          "theme" : {
+            "description" : "The theme to store; absent leaves it as stored",
+            "enum" : [ "illustrated", "dark", "light" ],
+            "example" : "dark",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
       "Artifact" : {
         "description" : "An artifact with its newest version, or one of its versions when asked by number (contract 1.42.0; currentVersion and versions from 1.44.0; conversationId and references from 1.48.0; overrides from 1.50.0; related from 1.51.0; sharedWith and sharedFrom from 1.52.0; shieldId from 1.57.0; ruleCheck from 1.64.0; balanceCheck from 1.66.0)",
         "properties" : {
@@ -2442,6 +2500,27 @@
         "required" : [ "height", "width" ],
         "type" : "object"
       },
+      "PasswordChange" : {
+        "properties" : {
+          "currentPassword" : {
+            "description" : "The account's current password",
+            "type" : "string"
+          },
+          "language" : {
+            "default" : "pt-BR",
+            "description" : "The interface's language: the notice mail is in the account's stored language, else in this one. Optional, pt-BR when absent",
+            "enum" : [ "pt-BR", "en" ],
+            "example" : "pt-BR",
+            "type" : "string"
+          },
+          "newPassword" : {
+            "description" : "The new password: 12 to 128 characters (code points, in NFC), not known from breaches",
+            "type" : "string"
+          }
+        },
+        "required" : [ "currentPassword", "newPassword" ],
+        "type" : "object"
+      },
       "PasswordRecoveryCheck" : {
         "properties" : {
           "token" : {
@@ -3734,6 +3813,12 @@
             "format" : "int64",
             "type" : "integer"
           },
+          "language" : {
+            "description" : "The interface language the account stored (Story 8.4): the frontend writes it into its language cookie. Absent when the account chose none (the cookie stays as it is) and on a renewal",
+            "enum" : [ "pt-BR", "en" ],
+            "example" : "pt-BR",
+            "type" : "string"
+          },
           "renewAfterSeconds" : {
             "description" : "After this many seconds the frontend renews the token (POST /api/v1/session/renewal)",
             "example" : 900,
@@ -3743,6 +3828,12 @@
           "sessionToken" : {
             "description" : "The session token: the frontend keeps it in a cookie and sends it as X-Session-Token",
             "example" : "example-session-token",
+            "type" : "string"
+          },
+          "theme" : {
+            "description" : "The theme the account stored (Story 8.4): the frontend writes it into its theme cookie. Absent when the account chose none (the cookie stays as it is) and on a renewal",
+            "enum" : [ "illustrated", "dark", "light" ],
+            "example" : "dark",
             "type" : "string"
           }
         },
@@ -4508,10 +4599,133 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.71.0"
+    "version" : "1.72.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
+    "/api/v1/account" : {
+      "get" : {
+        "operationId" : "getAccount",
+        "parameters" : [ {
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AccountDetails"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "The signed-in account's page: username, address, sign-in methods, tier and the stored language and theme (null until chosen). session.required (401) without a session, session.renewal_required (401) when the token must be renewed first",
+        "tags" : [ "account" ]
+      }
+    },
+    "/api/v1/account/password" : {
+      "post" : {
+        "operationId" : "changePassword",
+        "parameters" : [ {
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/PasswordChange"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SessionGrant"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Change the password while signed in: every session of the account ends and a new one starts, and a notice is mailed to the account's address. request.password_not_set (400) for an account that signs in only with Google; then request.password_too_short, request.password_too_long or request.password_breached for the new one; then request.current_password_wrong (400). Nothing changes on a refusal",
+        "tags" : [ "account" ]
+      }
+    },
+    "/api/v1/account/preferences" : {
+      "patch" : {
+        "operationId" : "storeAccountPreferences",
+        "parameters" : [ {
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/AccountPreferences"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "204" : {
+            "description" : "Stored"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Store the language and/or theme the account chose; every later sign-in hands them to the frontend. request.preference_invalid (400) for a value not offered or a body that names neither; nothing is stored then",
+        "tags" : [ "account" ]
+      }
+    },
     "/api/v1/balance-checks/{checkId}" : {
       "get" : {
         "operationId" : "getBalanceCheck",

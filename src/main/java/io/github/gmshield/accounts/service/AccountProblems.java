@@ -68,6 +68,18 @@ public final class AccountProblems {
      */
     public static final ApiProblem ADDRESS_IN_USE =
             ApiProblem.of(409, ApiProblem.CATEGORY_REQUEST, "address_in_use", "Address in use");
+    /**
+     * A password change while signed in (Story 8.4) whose current password is not the account's: nothing changes. Story
+     * 8.5 limits the tries.
+     */
+    public static final ApiProblem CURRENT_PASSWORD_WRONG =
+            ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "current_password_wrong", "Current password wrong");
+    /** A password change (Story 8.4) for an account that signs in only with Google: it has no password to change. */
+    public static final ApiProblem PASSWORD_NOT_SET =
+            ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "password_not_set", "Account has no password");
+    /** A preference (Story 8.4) that is not offered, or a change that names neither the language nor the theme. */
+    public static final ApiProblem PREFERENCE_INVALID =
+            ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "preference_invalid", "Preference invalid");
     /** The mail could not be sent (Gmail refused or did not answer); nothing about the address is said. */
     public static final ApiProblem MAIL_UNAVAILABLE = ApiProblem.forStatus(503);
     /** No session, an unknown, ended, stale or reused one, or an account that is no longer active. */

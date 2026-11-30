@@ -307,6 +307,58 @@ public class Accounts {
         return Optional.of(new PasswordReset(open(changed), unconfirmed));
     }
 
+    /**
+     * Whether {@code password} is the one the hash of the account {@code id} was made from (Story 8.4: the current
+     * password before a change). Exactly one Argon2 verify runs whatever the case: an account that is gone or has no
+     * password hash is checked against the fixed dummy hash, as an unknown login is at sign-in, and answers false.
+     */
+    boolean currentPasswordMatches(UUID id, String password) {
+        String hash = store.findById(id).map(AccountRow::passwordHash).orElse(null);
+        if (hash == null) {
+            vault.passwordMatches(password, dummyHash);
+            return false;
+        }
+        return vault.passwordMatches(password, hash);
+    }
+
+    /**
+     * Replaces the password hash of the account {@code id} (Story 8.4: a change while signed in) if it is still at
+     * {@code expectedSealVersion}, still has a password hash and is {@code active}; its state and confirmed flag stay.
+     * It is sealed again at the next seal version, so every session must renew and every older recovery link stops
+     * working. Empty when the account is gone, in another state, without a password, or another change came first.
+     */
+    Optional<Account> changePassword(UUID id, int expectedSealVersion, String passwordHash) {
+        Optional<AccountRow> found = store.findById(id);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        AccountRow current = found.get();
+        Account checked = open(current);
+        if (checked.sealVersion() != expectedSealVersion || current.passwordHash() == null || !checked.active()) {
+            return Optional.empty();
+        }
+        int sealVersion = checked.sealVersion() + 1;
+        AccountRow changed = current.withPassword(passwordHash, current.state(), current.confirmed(), sealVersion,
+                seal(current.id(), current.tier(), current.state(), current.googleIdFingerprint(),
+                        current.usernameFingerprint(), current.emailFingerprint(), current.confirmed(), sealVersion,
+                        passwordHash));
+        if (!store.updatePassword(changed, checked.sealVersion())) {
+            return Optional.empty();
+        }
+        log.atInfo().addKeyValue("accountId", id).addKeyValue("sealVersion", sealVersion).log("account.password_changed");
+        return Optional.of(open(changed));
+    }
+
+    /**
+     * Stores the interface language and theme the account {@code id} chose (Story 8.4); a null keeps the stored value.
+     * Not sealed: no seal version rises and nothing is audited. The caller has checked the values.
+     */
+    void storePreferences(UUID id, String language, String theme) {
+        if (store.updatePreferences(id, language, theme)) {
+            log.atInfo().addKeyValue("accountId", id).log("account.preferences_stored");
+        }
+    }
+
     /** A recovery's change: the account after it, and whether it was unconfirmed before it. */
     record PasswordReset(Account account, boolean wasUnconfirmed) {
     }
@@ -378,7 +430,7 @@ public class Accounts {
         String email = vault.decryptText(binding(FIELD_EMAIL, row.id()), row.email());
         String username = vault.decryptText(binding(FIELD_USERNAME, row.id()), row.username());
         return new Account(row.id(), row.tier(), row.state(), row.confirmed(), googleId, email, username, row.sealVersion(),
-                row.passwordHash() != null);
+                row.passwordHash() != null, row.language(), row.theme());
     }
 
     private byte[] seal(UUID id, String tier, String state, byte[] googleIdFingerprint, byte[] usernameFingerprint,
