@@ -1695,6 +1695,48 @@ class ConversationFlowTest {
     }
 
     @Test
+    void aStoredTurnSaysWhetherTheCampaignsPartyWasSetWhenItWasAsked() throws Exception {
+        // Story 7.3 (contract 1.63.0): `partySet`, read from the party frozen with the turn.
+        Gm gm = signUp();
+        source(gm, gm.campaign(), List.of(1));
+        String campaignPath = "/api/v1/campaigns/" + gm.campaign();
+        // Matrix row "Party not set": a draft (and a question) of a campaign without a party.
+        UUID unsetDraft = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        UUID unsetQuestion = turnId(ask(gm, gm.campaign(), QUESTION));
+        long version = json(get(gm, campaignPath)).path("version").asLong();
+        assertThat(send(gm, "PUT", campaignPath + "/party", "{\"version\":" + version + ",\"level\":3}")
+                .statusCode()).isEqualTo(200);
+        UUID levelOnly = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        assertThat(send(gm, "PUT", campaignPath + "/party", "{\"version\":" + (version + 1)
+                + ",\"size\":4,\"level\":3}").statusCode()).isEqualTo(200);
+        UUID set = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        UUID setQuestion = turnId(ask(gm, gm.campaign(), QUESTION));
+        // A later change leaves each turn's own value: clearing the party does not unset the turns asked with it.
+        assertThat(send(gm, "PUT", campaignPath + "/party", "{\"version\":" + (version + 2) + "}").statusCode())
+                .isEqualTo(200);
+
+        assertThat(storedTurn(gm, unsetDraft).path("partySet").isBoolean()).isTrue();
+        assertThat(storedTurn(gm, unsetDraft).path("partySet").asBoolean()).isFalse();
+        assertThat(storedTurn(gm, unsetQuestion).path("partySet").asBoolean()).isFalse();
+        assertThat(storedTurn(gm, levelOnly).path("partySet").asBoolean()).isTrue();
+        assertThat(storedTurn(gm, set).path("partySet").asBoolean()).isTrue();
+        assertThat(storedTurn(gm, setQuestion).path("partySet").asBoolean()).isTrue();
+        // The values themselves never reach the view: only whether they were set.
+        assertThat(storedTurn(gm, set).has("party")).isFalse();
+    }
+
+    /** The stored view of one turn, as its conversation's turns list it. */
+    private JsonNode storedTurn(Gm gm, UUID turn) throws Exception {
+        UUID conversation = conversations.turns.get(turn).conversationId();
+        for (JsonNode item : json(get(gm, "/api/v1/conversations/" + conversation + "/turns")).path("items")) {
+            if (item.path("id").asString().equals(turn.toString())) {
+                return item;
+            }
+        }
+        throw new AssertionError("turn " + turn + " not listed");
+    }
+
+    @Test
     void aStaleChangeAnUnknownMaterialAndAMalformedBodyChangeNothing() throws Exception {
         Gm gm = signUp();
         Source own = source(gm, gm.campaign(), List.of(1));
