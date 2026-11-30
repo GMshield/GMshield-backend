@@ -6,6 +6,7 @@ import io.github.gmshield.artifacts.data.InMemoryArtifactReferenceStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactShareStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactVersionStore;
 import io.github.gmshield.conversations.data.InMemoryConversationStore;
+import io.github.gmshield.conversations.data.InMemoryBalanceCheckStore;
 import io.github.gmshield.conversations.data.InMemoryRuleCheckStore;
 import io.github.gmshield.conversations.data.InMemorySearchStore;
 import io.github.gmshield.conversations.data.InMemoryTurnReferenceStore;
@@ -52,7 +53,8 @@ final class InMemoryCrossOwnerAuditStores implements CrossOwnerAuditStores {
                  InMemoryArtifactShareStore artifactShares, InMemoryMaterialStore materials,
                  InMemoryUploadStorage uploads, InMemoryIndexStore index,
                  InMemoryConversationStore conversations, InMemoryTurnReferenceStore references,
-                 InMemorySearchStore searches, InMemoryRuleCheckStore ruleChecks, MutableClock clock,
+                 InMemorySearchStore searches, InMemoryRuleCheckStore ruleChecks,
+                 InMemoryBalanceCheckStore balanceChecks, MutableClock clock,
                  Vault vault) {
     }
 
@@ -122,7 +124,7 @@ final class InMemoryCrossOwnerAuditStores implements CrossOwnerAuditStores {
      * share (Story 5.6 part A); material, material version, material system, ingestion step, version file, page layer,
      * page outcome, passage, outline, page view, upload, index change, index removal; conversation and its deleting
      * marks, turn, event batch, turn reference, search, search result, rule check and rule check conflict (Story 7.5
-     * part A); job and job output. Every owner's rows.
+     * part A), balance check, its records and its values (Story 7.6 part A); job and job output. Every owner's rows.
      */
     @Override
     public Map<String, Map<Object, Object>> tables(Collection<UUID> owners) {
@@ -170,6 +172,9 @@ final class InMemoryCrossOwnerAuditStores implements CrossOwnerAuditStores {
         tables.put("search result", copy(twins.searches().results));
         tables.put("rule check", copy(twins.ruleChecks().checks));
         tables.put("rule check conflict", copy(twins.ruleChecks().conflicts));
+        tables.put("balance check", copy(twins.balanceChecks().checks));
+        tables.put("balance check record", copy(twins.balanceChecks().records));
+        tables.put("balance check value", copy(twins.balanceChecks().values));
         tables.put("job", copy(twins.jobs().rows));
         tables.put("job output", copy(twins.jobs().outputs));
         return tables;

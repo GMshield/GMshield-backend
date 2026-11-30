@@ -2244,6 +2244,57 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
   `artifacts.rule_check_unsaved_started` (with its `checkId`) carry ids and flags; `artifacts.created` and `artifacts.draft_saved` add
   `ruleCheck` and `overrides` flags. An unlinked check stays until its campaign goes. The worker and the internal
   contract are unchanged. Deploy order: backend, frontend.
+- **Check an artifact's balance against content of the same level (`conversations`, `artifacts`, Story 7.6 part A,
+  public contract 1.66.0, internal contract 1.30.0, migration V59).**
+  `POST /api/v1/campaigns/{campaignId}/artifacts/{artifactId}/balance-checks` answers 202 `{id}`:
+  `Artifacts.checkBalance` reads the owner's own artifact's newest version (another owner's, another campaign's, a
+  shared-in, deleting or unknown one is `request.not_found`) and refuses a type it is not offered for with
+  `balance_check.not_offered` (400). It is offered (`Artifacts.balanceOffered`, Q1 = A) for the core `item`, `spell`
+  and `creature` and every approved (non-core) type; never a rule, note, encounter, dungeon or character sheet.
+  `BalanceChecks.create` records, in the same transaction, a `balance_check` row (the type key in plain text; the name
+  and text, made as a rule check's `ruleText` and cut to 24,000 code points, one JSON ciphertext,
+  `Binding("balance_check", "content", checkId, owner)`), its version and its `balance.check` job (interactive lane,
+  calls a model). A new check replaces the artifact's earlier ones (their unended jobs cancelled first).
+  - `BalanceCheckJobs` (kind `balance.check`): the input is `Scopes.balanceCheckInput`, the question input's shape
+    with `content: {name, content}` and `recordType`, within the campaign's current scope without the checked artifact.
+    `POST …/records` serves only records of that type (else `job.records_refused`). `completed` takes `{level,
+    comparableIds, values: [{name, verdict, explanation}]}` (level null or one line of 1 to 120 code points; at most 24
+    distinct ids; at most 12 values, a name of 1 to 120, a verdict `within`/`above`/`below`, an explanation of 1 to
+    300, each on one line); a malformed result, or an id that is not a record of that type in the scope, is
+    `job.result_invalid` and nothing is stored; an id the GM deleted since is dropped. The outcome: `no_level` when the
+    level is null (nothing else stored), `too_few` when fewer than 3 records are left (the level and records stored,
+    the values dropped), otherwise `verdict`. Records are `balance_check_record` rows by value as a rule check's
+    conflicts without the sentence (`Binding("balance_check_record", "<field>:<n>", ...)`), values
+    `balance_check_value` rows (name and explanation encrypted, `Binding("balance_check_value", "<field>:<n>", ...)`),
+    the level encrypted on the check (`Binding("balance_check", "level", ...)`). No level, scale or range is worked out
+    in the backend: they are the model's, from the sources in scope. A failed job ends the check `failed` with its code.
+  - Every own-campaign artifact answer of an offered type carries `balanceCheck` (`{id, state, code?, version,
+    outcome?, level?, records[{number, recordId, recordType, name, reference}], values[{name, verdict,
+    explanation}]}`), null for none, for a type not offered and in a read from another campaign. Whichever version is
+    read, it follows the artifact's newest type, and a check of another type (retyped since) is not shown. The route is a row of
+    the cross-owner audit.
+  - Only the check is written. Lines (`balance_check.created`, `balance_check.done`, `balance_check.failed`,
+    `balance_check.result_refused`, `balance_check.records_refused`, `balance_check.not_pending`,
+    `artifacts.balance_check_started`, `artifacts.balance_check_refused`, `scope.balance_check_input`) carry ids,
+    counts, codes and words, never the content, a name, a level or an explanation. Rows go with the artifact and the
+    campaign (`ON DELETE CASCADE`); an artifact's, a campaign's or a system's deletion locks and cancels the unended
+    `balance.check` jobs (`ArtifactsDeletion`, `SystemConversationsDeletion`). V59's comment gives the rollback.
+    Deploy order: backend, worker, frontend.
+- **Check a finished draft's balance on its save card (`artifacts`, `conversations`, Story 7.6 part B, public contract
+  1.67.0).** `POST /api/v1/campaigns/{campaignId}/balance-checks` (`{name, recordType, fields, content}`) answers 202
+  `{id}`: `Artifacts.checkUnsavedBalance` refuses a type that is not offered with `balance_check.not_offered` (400),
+  checks the type as one of the campaign's system's and the name and fields as a new artifact's (`request.invalid`
+  naming the field), builds the text as part A's `ruleText`, and `BalanceChecks.create(campaignId, recordType, name,
+  text)` records a `balance_check` of no artifact (V59 already allows both artifact columns null), its
+  `balance.check` job compared with the campaign's whole scope. `GET /api/v1/balance-checks/{checkId}` (under
+  `LibraryOwnerFilter`, `no-store`) answers it as `BalanceCheck`, `version` null until linked; another owner's or an
+  unknown id is `request.not_found`. `SavedDraft` takes `balanceCheckId`: in the save's transaction, for an offered
+  type, the check is linked at version 1 (`BalanceCheckStore.link`, the row locked) when it is an unlinked check of the
+  owner in that campaign, of the saved type, whose checked text equals the saved artifact's `ruleText`; any other id is
+  ignored, never refused, and a pending check stays pending. `NewArtifact` (the hand-written form) does not take it.
+  Lines `balance_check.linked`, `balance_check.read`, `artifacts.balance_check_unsaved_started` carry ids and flags;
+  `artifacts.draft_saved` adds a `balanceCheck` flag. An unlinked check stays until its campaign goes. The worker and
+  the internal contract are unchanged. Deploy order: backend, frontend.
 - **The model setting (`limits`, Story 2.10, AD-18).** The one owner of the provider setting. `ModelSettings` reads
   the active provider (`GMSHIELD_MODEL_PROVIDER`: `azure-openai`, the default, `anthropic` or `openai`) and each
   provider's model id per tier (`GMSHIELD_MODEL_<AZURE_OPENAI|ANTHROPIC|OPENAI>_<FULL|LIGHTWEIGHT>`; Azure's are

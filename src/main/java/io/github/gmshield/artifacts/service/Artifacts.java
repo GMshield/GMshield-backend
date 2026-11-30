@@ -8,9 +8,11 @@ import io.github.gmshield.artifacts.data.ArtifactVersionRow;
 import io.github.gmshield.artifacts.data.ArtifactVersionStore;
 import io.github.gmshield.artifacts.data.VersionTaken;
 import io.github.gmshield.conversations.service.Conversations;
+import io.github.gmshield.conversations.service.BalanceChecks;
 import io.github.gmshield.conversations.service.RuleChecks;
 import io.github.gmshield.conversations.service.TurnReference;
 import io.github.gmshield.knowledge.service.ArtifactRecords;
+import io.github.gmshield.knowledge.service.CoreRecordTypes;
 import io.github.gmshield.knowledge.service.RecordRelations;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.service.Shields;
@@ -201,6 +203,7 @@ public class Artifacts {
     private final Scopes scopes;
     private final ObjectProvider<Conversations> conversations;
     private final ObjectProvider<RuleChecks> ruleChecks;
+    private final ObjectProvider<BalanceChecks> balanceChecks;
     private final ObjectProvider<SystemDeletion> deletions;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final Clock clock;
@@ -209,7 +212,7 @@ public class Artifacts {
               ArtifactReferenceStore references, ArtifactShareStore shares, ArtifactSources sources,
               Library library, Shields shields, Vault vault, ArtifactIndexing indexing, Scopes scopes,
               ObjectProvider<Conversations> conversations, ObjectProvider<RuleChecks> ruleChecks,
-              ObjectProvider<SystemDeletion> deletions,
+              ObjectProvider<BalanceChecks> balanceChecks, ObjectProvider<SystemDeletion> deletions,
               ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock) {
         this.records = records;
         this.relations = relations;
@@ -224,6 +227,7 @@ public class Artifacts {
         this.scopes = scopes;
         this.conversations = conversations;
         this.ruleChecks = ruleChecks;
+        this.balanceChecks = balanceChecks;
         this.deletions = deletions;
         this.transactions = transactions;
         this.clock = clock.getIfAvailable(Clock::systemUTC);
@@ -261,13 +265,15 @@ public class Artifacts {
      * the records it is related to, oldest first (empty for none), and (Story 5.6 part A) the campaigns it is shared
      * with, by name (empty for none, and in a read from a campaign it is shared into) and, in such a read, the campaign
      * it is shared from (null otherwise), and (Story 7.5 part A) its newest rule check ({@link RuleChecks#latest}; null
-     * for none, and in a read from a campaign it is shared into). {@code toString} names ids and counts only.
+     * for none, and in a read from a campaign it is shared into), and (Story 7.6 part A) its newest balance check
+     * ({@link BalanceChecks#latest}; null for none, for a type it is not offered for, and in such a read).
+     * {@code toString} names ids and counts only.
      */
     public record Artifact(UUID id, UUID campaignId, String recordType, String name, List<Field> fields,
                            String content, int version, int currentVersion, Instant createdAt, UUID conversationId,
                            List<TurnReference> references, Overridden overrides, List<RecordRelations.Related> related,
                            List<SharedWith> sharedWith, SharedFrom sharedFrom, UUID shieldId,
-                           RuleChecks.Check ruleCheck) {
+                           RuleChecks.Check ruleCheck, BalanceChecks.Check balanceCheck) {
         public Artifact {
             fields = List.copyOf(fields);
             references = List.copyOf(references);
@@ -283,43 +289,51 @@ public class Artifacts {
                         int version, int currentVersion, Instant createdAt, UUID conversationId,
                         List<TurnReference> references, UUID shieldId) {
             this(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt, conversationId,
-                    references, null, List.of(), List.of(), null, shieldId, null);
+                    references, null, List.of(), List.of(), null, shieldId, null, null);
         }
 
         /** This artifact with no conversation (Story 5.4 part B: the one it was saved from is not ready). */
         Artifact unlinked() {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    null, references, overrides, related, sharedWith, sharedFrom, shieldId, ruleCheck);
+                    null, references, overrides, related, sharedWith, sharedFrom, shieldId, ruleCheck, balanceCheck);
         }
 
         /** This artifact with its references (Story 5.4 part A). */
         Artifact withReferences(List<TurnReference> found) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    conversationId, found, overrides, related, sharedWith, sharedFrom, shieldId, ruleCheck);
+                    conversationId, found, overrides, related, sharedWith, sharedFrom, shieldId, ruleCheck, balanceCheck);
         }
 
         /** This artifact with the record it overrides (Story 5.5 part A; null for none). */
         Artifact withOverride(Overridden mark) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    conversationId, references, mark, related, sharedWith, sharedFrom, shieldId, ruleCheck);
+                    conversationId, references, mark, related, sharedWith, sharedFrom, shieldId, ruleCheck, balanceCheck);
         }
 
         /** This artifact with the records it is related to (Story 5.5 part B). */
         Artifact withRelated(List<RecordRelations.Related> found) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    conversationId, references, overrides, found, sharedWith, sharedFrom, shieldId, ruleCheck);
+                    conversationId, references, overrides, found, sharedWith, sharedFrom, shieldId, ruleCheck, balanceCheck);
         }
 
         /** This artifact with the campaigns it is shared with (Story 5.6 part A). */
         Artifact withSharedWith(List<SharedWith> found) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    conversationId, references, overrides, related, found, sharedFrom, shieldId, ruleCheck);
+                    conversationId, references, overrides, related, found, sharedFrom, shieldId, ruleCheck, balanceCheck);
         }
 
         /** This artifact with its newest rule check (Story 7.5 part A; null for none). */
         Artifact withRuleCheck(RuleChecks.Check check) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    conversationId, references, overrides, related, sharedWith, sharedFrom, shieldId, check);
+                    conversationId, references, overrides, related, sharedWith, sharedFrom, shieldId, check,
+                    balanceCheck);
+        }
+
+        /** This artifact with its newest balance check (Story 7.6 part A; null for none). */
+        Artifact withBalanceCheck(BalanceChecks.Check check) {
+            return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
+                    conversationId, references, overrides, related, sharedWith, sharedFrom, shieldId, ruleCheck,
+                    check);
         }
 
         /**
@@ -329,7 +343,8 @@ public class Artifacts {
          */
         Artifact sharedFrom(SharedFrom from) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    null, references, null, List.of(), List.of(), Objects.requireNonNull(from, "from"), null, null);
+                    null, references, null, List.of(), List.of(), Objects.requireNonNull(from, "from"), null, null,
+                    null);
         }
 
         @Override
@@ -555,6 +570,7 @@ public class Artifacts {
                 .addKeyValue("artifactId", saved.map(Artifact::id).orElse(null))
                 .addKeyValue("edited", content != null)
                 .addKeyValue("ruleCheck", atSave.ruleCheckId() != null)
+                .addKeyValue("balanceCheck", atSave.balanceCheckId() != null)
                 .addKeyValue("overrides", atSave.overrides() != null)
                 .addKeyValue("references", saved.map(artifact -> artifact.references().size()).orElse(0))
                 .log("artifacts.draft_saved");
@@ -564,21 +580,28 @@ public class Artifacts {
     /**
      * What a save names besides the artifact (Story 7.5 part B): the rule check of its text to link to it
      * ({@code ruleCheckId}; null for none) and whether it overrides a record ({@code override}, then {@code overrides}
-     * the record's id, null for a malformed one, which is refused as any other target). {@code toString} names ids
-     * only.
+     * the record's id, null for a malformed one, which is refused as any other target), and from Story 7.6 part B the
+     * balance check of its content to link to it ({@code balanceCheckId}; null for none; a draft's save only).
+     * {@code toString} names ids only.
      */
-    public record AtSave(UUID ruleCheckId, boolean override, UUID overrides) {
+    public record AtSave(UUID ruleCheckId, boolean override, UUID overrides, UUID balanceCheckId) {
 
         /** A save that names nothing besides. */
-        public static final AtSave NONE = new AtSave(null, false, null);
+        public static final AtSave NONE = new AtSave(null, false, null, null);
+
+        /** A save that names no balance check (the hand-written form never does). */
+        public AtSave(UUID ruleCheckId, boolean override, UUID overrides) {
+            this(ruleCheckId, override, overrides, null);
+        }
     }
 
     /**
      * {@code created} with what the save names besides (Story 7.5 part B), in the caller's transaction: first its mark
      * ({@link RecordRelations#override}, refused as {@link #override} is, which rolls the whole save back), then, for
      * a rule, its check linked at version 1 ({@link RuleChecks#link}: a check that is not an unlinked one of the owner
-     * and of this campaign, made of this rule's own text, is ignored, never refused). Answers the artifact with its mark
-     * and its check.
+     * and of this campaign, made of this rule's own text, is ignored, never refused), and (Story 7.6 part B), for an
+     * offered type, its balance check linked the same way ({@link BalanceChecks#link}: it must be of the saved type and
+     * text too). Answers the artifact with its mark and its checks.
      */
     private Artifact atSave(Artifact created, AtSave atSave) {
         Artifact saved = created;
@@ -593,6 +616,14 @@ public class Artifacts {
                     ruleText(created))) {
                 saved = saved.withRuleCheck(checks.latest(created.campaignId(), created.id(),
                         saved.overrides() == null ? null : saved.overrides().recordId()).orElse(null));
+            }
+        }
+        if (atSave.balanceCheckId() != null && balanceOffered(created.recordType())) {
+            BalanceChecks checks = balanceChecks.getObject();
+            if (checks.link(atSave.balanceCheckId(), created.campaignId(), created.id(), created.version(),
+                    created.recordType(), ruleText(created))) {
+                saved = saved.withBalanceCheck(checks.latest(created.campaignId(), created.id(), created.recordType())
+                        .orElse(null));
             }
         }
         return saved;
@@ -882,6 +913,106 @@ public class Artifacts {
     /** The owner's rule check {@code checkId} (Story 7.5 part B, {@link RuleChecks#find}); empty for any other id. */
     public Optional<RuleChecks.Check> ruleCheck(UUID checkId) {
         return ruleChecks.getObject().find(checkId);
+    }
+
+    /**
+     * The GM's finished draft is checked for balance before it is saved (Story 7.6 part B): its name, type, fields and
+     * content as the save confirmation has them, the name and fields checked as a new artifact's
+     * ({@code request.invalid}, 400, naming the field outside its limits) and the type as one of the campaign's system's
+     * ({@code request.invalid} naming {@code recordType}), become a check of no artifact
+     * ({@link BalanceChecks#create(UUID, String, String, String)}), with its job, in one transaction; its text is made
+     * as {@link #checkBalance}'s. A type that is not offered ({@link #balanceOffered}) is
+     * {@code balance_check.not_offered} (400). Answers the check's id; empty when the campaign is not the owner's or not
+     * readable. Nothing is recorded on a refusal, and nothing is saved.
+     */
+    public Optional<UUID> checkUnsavedBalance(UUID campaignId, String name, String recordType, List<Field> fields,
+                                              String content) {
+        UUID owner = OwnerContext.require();
+        Optional<UUID> started = writing(() -> library.campaign(campaignId).map(campaign -> {
+            if (!balanceOffered(recordType)) {
+                log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
+                        .addKeyValue("recordType", Scopes.loggedType(recordType))
+                        .addKeyValue("reason", "balance_check.not_offered")
+                        .log("artifacts.balance_check_refused");
+                throw BalanceChecks.notOffered();
+            }
+            String type = records.checkedType(campaign.system().id(), recordType);
+            ArtifactRecords.Checked checked = ArtifactRecords.checked(name, fields.stream()
+                    .map(field -> new ArtifactRecords.Field(field.name(), field.value())).toList());
+            List<Field> typed = checked.fields().stream().map(field -> new Field(field.name(), field.value()))
+                    .toList();
+            return balanceChecks.getObject().create(campaign.id(), type, checked.name(),
+                    ruleText(typed, content(content)));
+        }));
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
+                .addKeyValue("checkId", started.orElse(null))
+                .addKeyValue("found", started.isPresent()).addKeyValue("fields", fields.size())
+                .log("artifacts.balance_check_unsaved_started");
+        return started;
+    }
+
+    /**
+     * The owner's balance check {@code checkId} (Story 7.6 part B, {@link BalanceChecks#find}); empty for any other id.
+     */
+    public Optional<BalanceChecks.Check> balanceCheck(UUID checkId) {
+        return balanceChecks.getObject().find(checkId);
+    }
+
+    /**
+     * The record types a balance check is offered for (Story 7.6 part A, Q1 = A): the core {@code item}, {@code spell}
+     * and {@code creature}, and every type the GM approved (any key that is not core). Never a rule, a note, an
+     * encounter, a dungeon or a character sheet.
+     */
+    static final Set<String> BALANCE_OFFERED = Set.of("item", "spell", "creature");
+
+    /** Whether a balance check is offered for the record type {@code key} ({@link #BALANCE_OFFERED}). */
+    public static boolean balanceOffered(String key) {
+        return key != null && (BALANCE_OFFERED.contains(key) || !CoreRecordTypes.KEYS.contains(key));
+    }
+
+    /**
+     * The GM checks the balance of the owner's artifact {@code artifactId} of the campaign {@code campaignId} against
+     * the records of its type and of the same level or tier in scope (Story 7.6 part A): in one transaction, its newest
+     * version is read and its check recorded ({@link BalanceChecks#create}: the type, the name and the text made as a
+     * rule's, {@link #ruleText}), with its job. Answers the check's id; empty when the campaign is not the owner's or
+     * not readable, or the artifact is not the campaign's own (one shared into it, deleting or unknown): nothing is
+     * recorded then. An artifact whose newest version's type is not offered ({@link #balanceOffered}) is
+     * {@code balance_check.not_offered} (400). Nothing of the artifact changes.
+     */
+    public Optional<UUID> checkBalance(UUID campaignId, UUID artifactId) {
+        UUID owner = OwnerContext.require();
+        Optional<UUID> started = writing(() -> library.campaign(campaignId)
+                .flatMap(campaign -> records.find(campaign.id(), artifactId))
+                .map(identity -> {
+                    Artifact newest = open(vault, identity, versions.latest(identity.id())
+                            .orElseThrow(() -> new IllegalStateException("artifacts.version_missing")), owner);
+                    if (!balanceOffered(newest.recordType())) {
+                        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
+                                .addKeyValue("artifactId", artifactId)
+                                .addKeyValue("recordType", Scopes.loggedType(newest.recordType()))
+                                .addKeyValue("reason", "balance_check.not_offered")
+                                .log("artifacts.balance_check_refused");
+                        throw BalanceChecks.notOffered();
+                    }
+                    return balanceChecks.getObject().create(identity.campaignId(), identity.id(), newest.version(),
+                            newest.recordType(), newest.name(), ruleText(newest));
+                }));
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
+                .addKeyValue("artifactId", artifactId).addKeyValue("found", started.isPresent())
+                .log("artifacts.balance_check_started");
+        return started;
+    }
+
+    /**
+     * The newest balance check of the artifact (Story 7.6 part A) when its newest version's type is offered and the
+     * check is of that type; null otherwise. Runs in the caller's transaction.
+     */
+    private BalanceChecks.Check balanceCheckOf(Artifact artifact) {
+        String newestType = artifact.version() == artifact.currentVersion() ? artifact.recordType()
+                : versions.latest(artifact.id()).map(ArtifactVersionRow::recordType).orElse(null);
+        return balanceOffered(newestType)
+                ? balanceChecks.getObject().latest(artifact.campaignId(), artifact.id(), newestType).orElse(null)
+                : null;
     }
 
     /** A rule's text as it is checked: its fields, one {@code name: value} line each, a blank line, then its content. */
@@ -1263,7 +1394,8 @@ public class Artifacts {
      * {@code ready} ({@link Conversations#ready}), so a deleting one's id never leaves; null otherwise. From Story 5.5
      * part A with its mark ({@link RecordRelations#mark}), null for none, from part B with its relations
      * ({@link RecordRelations#related}), from Story 5.6 part A with the campaigns it is shared with, and from Story 7.5
-     * part A with its newest rule check ({@link RuleChecks#latest}).
+     * part A with its newest rule check ({@link RuleChecks#latest}), and from Story 7.6 part A with its newest balance
+     * check ({@link BalanceChecks#latest}).
      */
     private Artifact linked(Artifact artifact) {
         Overridden mark = relations.mark(artifact.campaignId(), artifact.id()).map(Overridden::of).orElse(null);
@@ -1274,7 +1406,10 @@ public class Artifacts {
                 // record it overrides now is left out.
                 .withRuleCheck(RuleChecks.RULE.equals(artifact.recordType())
                         ? ruleChecks.getObject().latest(artifact.campaignId(), artifact.id(),
-                                mark == null ? null : mark.recordId()).orElse(null) : null);
+                                mark == null ? null : mark.recordId()).orElse(null) : null)
+                // Story 7.6 part A: decided by the artifact's newest type, whichever version is read: only an offered
+                // type has a balance check, and only a check of that same type shows (one retyped since shows none).
+                .withBalanceCheck(balanceCheckOf(artifact));
         UUID conversationId = marked.conversationId();
         if (conversationId == null || conversations.getObject().ready(Set.of(conversationId))
                 .contains(conversationId)) {
