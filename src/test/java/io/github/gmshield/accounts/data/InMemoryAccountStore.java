@@ -48,6 +48,8 @@ public class InMemoryAccountStore implements AccountStore {
      * a flow's read and its write.
      */
     public volatile Runnable afterNextFindById;
+    /** Runs once, after the next lookup by address has read its rows (a change landing in that window). */
+    public volatile Runnable afterNextEmailLookup;
 
     @Override
     public Optional<AccountRow> findById(UUID id) {
@@ -73,7 +75,14 @@ public class InMemoryAccountStore implements AccountStore {
             hideNextEmailLookup = null;
             return List.of();
         }
-        return rows.values().stream().filter(row -> Arrays.equals(row.emailFingerprint(), fingerprint)).toList();
+        List<AccountRow> found = rows.values().stream().filter(row -> Arrays.equals(row.emailFingerprint(), fingerprint))
+                .toList();
+        Runnable after = afterNextEmailLookup;
+        if (after != null) {
+            afterNextEmailLookup = null;
+            after.run();
+        }
+        return found;
     }
 
     @Override

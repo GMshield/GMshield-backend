@@ -56,9 +56,9 @@ class SignInController {
             @Schema(description = "The state parameter of Google's redirect") String state,
             @Schema(description = "The code parameter of Google's redirect") String code,
             @Schema(description = "The error parameter of Google's redirect, when Google refused") String error,
-            @Schema(description = "The interface's language, for the notice mailed when the sign-in reaches a password"
-                    + " account at the same address. Optional, pt-BR when absent; a tag that is not offered is ignored",
-                    allowableValues = {"pt-BR", "en"}, defaultValue = "pt-BR", example = "pt-BR") String language) {
+            @Schema(description = "The interface's language (pt-BR or en), for the notice mailed when the sign-in reaches"
+                    + " a password account at the same address. Optional and open: absent or any other tag means pt-BR,"
+                    + " never a refusal", defaultValue = "pt-BR", example = "pt-BR") String language) {
 
         @Override
         public String toString() {

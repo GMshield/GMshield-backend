@@ -137,6 +137,12 @@ class GoogleLinkFlowTest {
         assertThat(mail.path("subject").asString()).isEqualTo("Your account now also signs in with Google");
         assertThat(mail.path("text").asString()).contains("Hello, " + username + "!").contains("reply to this email");
 
+        // A sign-up at the address now gets the "account exists" mail for an account with both credentials.
+        assertThat(signUp(username("de_novo"), email).statusCode()).isEqualTo(202);
+        JsonNode exists = latestMail(email);
+        assertThat(exists.path("kind").asString()).isEqualTo("account_exists");
+        assertThat(exists.path("text").asString()).contains("entra com o Google ou com a senha dela");
+
         // The password still signs in, and a returning Google sign-in finds the account by its id.
         HttpResponse<String> password = signIn(username, PHRASE);
         assertThat(password.statusCode()).as(password.body()).isEqualTo(200);
@@ -230,32 +236,67 @@ class GoogleLinkFlowTest {
     void aBlockedPasswordAccountAtTheAddressRefusesTheSignInAndNothingChanges() throws Exception {
         String email = address("bloq");
         activeAccount(username("bloq"), email);
-        AccountRow blocked = setState(onlyPasswordAccountOf(email), "blocked");
-        String sub = sub();
-        Map<String, String> attempt = start();
+        AccountRow original = onlyPasswordAccountOf(email);
+        try {
+            AccountRow blocked = setState(original, "blocked");
+            String sub = sub();
+            Map<String, String> attempt = start();
 
-        JsonNode problem = callback(attempt, code(sub, email), "en", 403);
+            JsonNode problem = callback(attempt, code(sub, email), "en", 403);
 
-        assertThat(problem.path("code").asString()).isEqualTo("request.account_blocked");
-        assertThat(accounts.findById(blocked.id()).orElseThrow()).isEqualTo(blocked);
-        assertThat(actions(blocked.id())).containsExactly("account.confirmed");
-        attemptIsUsedUp(attempt, sub);
+            assertThat(problem.path("code").asString()).isEqualTo("request.account_blocked");
+            assertThat(accounts.findById(blocked.id()).orElseThrow()).isEqualTo(blocked);
+            assertThat(actions(blocked.id())).containsExactly("account.confirmed");
+            attemptIsUsedUp(attempt, sub);
+        } finally {
+            accounts.put(original);
+        }
     }
 
     @Test
     void aDeletingPasswordAccountAtTheAddressIsOnlyRefused() throws Exception {
         String email = address("saindo");
         activeAccount(username("saindo"), email);
-        AccountRow deleting = setState(onlyPasswordAccountOf(email), "deleting");
-        String sub = sub();
-        Map<String, String> attempt = start();
+        AccountRow original = onlyPasswordAccountOf(email);
+        try {
+            AccountRow deleting = setState(original, "deleting");
+            String sub = sub();
+            Map<String, String> attempt = start();
 
-        JsonNode problem = callback(attempt, code(sub, email), "en", 400);
+            JsonNode problem = callback(attempt, code(sub, email), "en", 400);
 
-        assertThat(problem.path("code").asString()).isEqualTo("request.sign_in_refused");
-        assertThat(accounts.findById(deleting.id()).orElseThrow()).isEqualTo(deleting);
-        assertThat(actions(deleting.id())).containsExactly("account.confirmed");
-        attemptIsUsedUp(attempt, sub);
+            assertThat(problem.path("code").asString()).isEqualTo("request.sign_in_refused");
+            assertThat(accounts.findById(deleting.id()).orElseThrow()).isEqualTo(deleting);
+            assertThat(actions(deleting.id())).containsExactly("account.confirmed");
+            attemptIsUsedUp(attempt, sub);
+        } finally {
+            accounts.put(original);
+        }
+    }
+
+    @Test
+    void aConfirmationBetweenTheLookupAndTheLinkEndsTheAttemptAndChangesNothing() throws Exception {
+        String email = address("confirmado");
+        assertThat(signUp(username("confirmado"), email).statusCode()).isEqualTo(202);
+        secrets.add(token(latestMail(email)));
+        AccountRow before = onlyPasswordAccountOf(email);
+        AccountRow confirmed = before.withState("active", true, before.sealVersion() + 1,
+                seal(before, "active", true, before.sealVersion() + 1));
+        // The owner confirms (the account becomes active at the next seal version) after the callback read the address.
+        accounts.afterNextEmailLookup = () -> accounts.put(confirmed);
+        try {
+            JsonNode problem = callback(code(sub(), email), "en", 400);
+
+            assertThat(problem.path("code").asString()).isEqualTo("request.sign_in_expired");
+            assertThat(accounts.findById(before.id()).orElseThrow()).isEqualTo(confirmed);
+            // The link's removal was rolled back with the refused link, and nothing was audited or mailed.
+            assertThat(confirmations.rows).containsKey(before.id());
+            assertThat(actions(before.id())).isEmpty();
+            assertThat(latestMail(email).path("kind").asString()).isEqualTo("confirmation");
+        } finally {
+            accounts.afterNextEmailLookup = null;
+            accounts.put(before);
+        }
     }
 
     @Test
@@ -322,21 +363,21 @@ class GoogleLinkFlowTest {
                 before.usernameFingerprint(), before.passwordHash(), before.termsVersion(), before.termsAcceptedAt(),
                 before.sealVersion() + 1, seal(before, before.state(), before.sealVersion() + 1)));
 
-        JsonNode problem;
         try {
-            problem = callback(code(sub, email), "en", 400);
+            JsonNode problem = callback(code(sub, email), "en", 400);
+
+            assertThat(problem.path("code").asString()).isEqualTo("request.sign_in_expired");
+            AccountRow moved = accounts.findById(before.id()).orElseThrow();
+            assertThat(moved.googleIdFingerprint()).isNull();
+            assertThat(actions(before.id())).containsExactly("account.confirmed");
+
+            // The visitor starts again, and the account is linked.
+            JsonNode answer = callback(code(sub, email), "en", 200);
+            assertThat(me(sessionOf(answer)).path("id").asString()).isEqualTo(before.id().toString());
         } finally {
             accounts.afterNextFindById = null;
+            accounts.put(before);
         }
-
-        assertThat(problem.path("code").asString()).isEqualTo("request.sign_in_expired");
-        AccountRow moved = accounts.findById(before.id()).orElseThrow();
-        assertThat(moved.googleIdFingerprint()).isNull();
-        assertThat(actions(before.id())).containsExactly("account.confirmed");
-
-        // The visitor starts again, and the account is linked.
-        JsonNode answer = callback(code(sub, email), "en", 200);
-        assertThat(me(sessionOf(answer)).path("id").asString()).isEqualTo(before.id().toString());
     }
 
     @Test
@@ -400,9 +441,13 @@ class GoogleLinkFlowTest {
     }
 
     private byte[] seal(AccountRow row, String state, int sealVersion) {
+        return seal(row, state, row.confirmed(), sealVersion);
+    }
+
+    private byte[] seal(AccountRow row, String state, boolean confirmed, int sealVersion) {
         HexFormat hex = HexFormat.of();
         return vault.seal("account", row.id(), row.tier(), state, "", hex.formatHex(row.usernameFingerprint()),
-                hex.formatHex(row.emailFingerprint()), Boolean.toString(row.confirmed()), Integer.toString(sealVersion),
+                hex.formatHex(row.emailFingerprint()), Boolean.toString(confirmed), Integer.toString(sealVersion),
                 row.passwordHash());
     }
 

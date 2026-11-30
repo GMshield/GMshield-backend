@@ -229,6 +229,11 @@ public class SignIn {
         }
         Optional<Account> linked = OwnerContext.callAs(found.id(), () -> new TransactionTemplate(transactions.getObject())
                 .execute(status -> {
+                    if (unconfirmed) {
+                        // The link before the account row, in the order a confirmation takes them, so the two cannot
+                        // deadlock; a link that fails below rolls this back.
+                        confirmations.deleteByAccount(found.id());
+                    }
                     Optional<Account> account = accounts.linkGoogle(found, identity);
                     if (account.isEmpty()) {
                         status.setRollbackOnly();
@@ -237,7 +242,6 @@ public class SignIn {
                     Map<String, Object> details = Map.of("sealVersion", account.get().sealVersion());
                     audit.append(AUDIT_GOOGLE_LINKED, found.id(), details);
                     if (unconfirmed) {
-                        confirmations.deleteByAccount(found.id());
                         audit.append(SignUp.AUDIT_CONFIRMED, found.id(), details);
                     }
                     return account;

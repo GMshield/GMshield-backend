@@ -1223,8 +1223,7 @@
           },
           "language" : {
             "default" : "pt-BR",
-            "description" : "The interface's language, for the notice mailed when the sign-in reaches a password account at the same address. Optional, pt-BR when absent; a tag that is not offered is ignored",
-            "enum" : [ "pt-BR", "en" ],
+            "description" : "The interface's language (pt-BR or en), for the notice mailed when the sign-in reaches a password account at the same address. Optional and open: absent or any other tag means pt-BR, never a refusal",
             "example" : "pt-BR",
             "type" : "string"
           },
