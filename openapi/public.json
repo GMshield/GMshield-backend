@@ -2442,6 +2442,47 @@
         "required" : [ "height", "width" ],
         "type" : "object"
       },
+      "PasswordRecoveryCheck" : {
+        "properties" : {
+          "token" : {
+            "description" : "The token of the recovery link",
+            "type" : "string"
+          }
+        },
+        "required" : [ "token" ],
+        "type" : "object"
+      },
+      "PasswordRecoveryRequest" : {
+        "properties" : {
+          "email" : {
+            "description" : "The address of the account; at most 254 characters, compared without case",
+            "type" : "string"
+          },
+          "language" : {
+            "default" : "pt-BR",
+            "description" : "The interface's language: the mail is in it. Optional, pt-BR when absent",
+            "enum" : [ "pt-BR", "en" ],
+            "example" : "pt-BR",
+            "type" : "string"
+          }
+        },
+        "required" : [ "email" ],
+        "type" : "object"
+      },
+      "PasswordRecoveryReset" : {
+        "properties" : {
+          "password" : {
+            "description" : "The new password: 12 to 128 characters (code points, in NFC), not known from breaches; a refusal leaves the link usable",
+            "type" : "string"
+          },
+          "token" : {
+            "description" : "The token of the recovery link",
+            "type" : "string"
+          }
+        },
+        "required" : [ "password", "token" ],
+        "type" : "object"
+      },
       "PasswordSignInOutcome" : {
         "properties" : {
           "outcome" : {
@@ -4467,7 +4508,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.70.0"
+    "version" : "1.71.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
@@ -9016,6 +9057,109 @@
         },
         "summary" : "The signed-in account; session.required (401) without a session, session.renewal_required (401) when the token must be renewed first",
         "tags" : [ "session" ]
+      }
+    },
+    "/api/v1/password-recovery" : {
+      "post" : {
+        "operationId" : "requestPasswordRecovery",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/PasswordRecoveryRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "202" : {
+            "description" : "Answered; nothing is said about the address"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Ask for a password-recovery link: the same 202 whatever the address; an account with a password gets a link that works once for 30 minutes, an account that signs in only with Google a mail that says so",
+        "tags" : [ "password-recovery" ]
+      }
+    },
+    "/api/v1/password-recovery/check" : {
+      "post" : {
+        "operationId" : "checkPasswordRecovery",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/PasswordRecoveryCheck"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "204" : {
+            "description" : "The link can be used"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Check a recovery link without using it",
+        "tags" : [ "password-recovery" ]
+      }
+    },
+    "/api/v1/password-recovery/reset" : {
+      "post" : {
+        "operationId" : "resetPassword",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/PasswordRecoveryReset"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SessionGrant"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Set a new password with a recovery link: every session of the account ends, an unconfirmed account becomes active, and a new session starts; the link then stops working",
+        "tags" : [ "password-recovery" ]
       }
     },
     "/api/v1/proposals/{id}/approval" : {

@@ -11,9 +11,11 @@ import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.AccountStore;
 import io.github.gmshield.accounts.data.InMemoryAccountConfirmationStore;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
+import io.github.gmshield.accounts.data.InMemoryRecoveryStore;
 import io.github.gmshield.accounts.data.InMemorySessionStore;
 import io.github.gmshield.accounts.data.InMemorySignInAttemptStore;
 import io.github.gmshield.accounts.data.InMemorySignUpPendingStore;
+import io.github.gmshield.accounts.data.RecoveryStore;
 import io.github.gmshield.accounts.data.SessionStore;
 import io.github.gmshield.accounts.data.SignInAttemptStore;
 import io.github.gmshield.accounts.data.SignUpPendingStore;
@@ -126,6 +128,12 @@ class SignUpFlowTest {
         @Primary
         SignUpPendingStore inMemoryPendings(SignInFlowTest.MovableClock clock) {
             return new InMemorySignUpPendingStore(clock);
+        }
+
+        @Bean
+        @Primary
+        RecoveryStore inMemoryRecoveries(SignInFlowTest.MovableClock clock) {
+            return new InMemoryRecoveryStore(clock);
         }
 
         @Bean

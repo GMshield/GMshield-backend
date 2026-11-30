@@ -117,6 +117,21 @@ class JdbcAccountStore implements AccountStore {
     }
 
     @Override
+    public boolean updatePassword(AccountRow row, int expectedSealVersion) {
+        return jdbc.getObject().sql("update account set password_hash = :passwordHash, state = :state,"
+                        + " confirmed = :confirmed, seal_version = :sealVersion, seal = :seal, updated_at = now()"
+                        + " where id = :id and seal_version = :expected")
+                .param("passwordHash", row.passwordHash(), java.sql.Types.VARCHAR)
+                .param("state", row.state())
+                .param("confirmed", row.confirmed())
+                .param("sealVersion", row.sealVersion())
+                .param("seal", row.seal())
+                .param("id", row.id())
+                .param("expected", expectedSealVersion)
+                .update() == 1;
+    }
+
+    @Override
     public Optional<AccountRow> findById(UUID id) {
         return jdbc.getObject().sql(COLUMNS + "where id = :id").param("id", id).query(JdbcAccountStore::row).optional();
     }

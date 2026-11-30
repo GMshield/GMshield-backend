@@ -44,6 +44,9 @@ public final class AccountProblems {
     /** A confirmation link that is malformed, unknown, expired or used already: nothing changes. */
     public static final ApiProblem CONFIRMATION_INVALID =
             ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "confirmation_invalid", "Confirmation link invalid");
+    /** A recovery link that is malformed, unknown, expired, used, or older than the account's last change: nothing changes. */
+    public static final ApiProblem RECOVERY_INVALID =
+            ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "recovery_invalid", "Recovery link invalid");
     /** A pending sign-up that is malformed, unknown or expired, or whose account is gone: nothing is sent. */
     public static final ApiProblem PENDING_INVALID =
             ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "pending_invalid", "Pending sign-up invalid");

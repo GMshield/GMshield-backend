@@ -1,0 +1,11 @@
+Your GMshield account signs in with Google
+
+Hello, {username}!
+
+Someone, perhaps you, asked to recover the password of your GMshield account. This account has no password: it signs in with Google. To use it, choose "Continue with Google" on the sign-in page:
+
+{link}
+
+If this was not you, ignore this email: nothing changed in your account.
+
+GMshield

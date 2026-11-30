@@ -14,3 +14,5 @@ df5c5a6e2a25ce1f6c64c8728b09c3dc4ef188d9:src/integrationTest/java/io/github/gmsh
 df5c5a6e2a25ce1f6c64c8728b09c3dc4ef188d9:src/integrationTest/java/io/github/gmshield/accounts/SignUpIntegrationTest.java:generic-api-key:163
 df5c5a6e2a25ce1f6c64c8728b09c3dc4ef188d9:src/integrationTest/java/io/github/gmshield/accounts/SignUpIntegrationTest.java:generic-api-key:205
 df5c5a6e2a25ce1f6c64c8728b09c3dc4ef188d9:src/test/java/io/github/gmshield/accounts/web/SignUpFlowTest.java:generic-api-key:318
+# Story 8.3: the breached sample password of the recovery flow test (a public weak password from the 8.1 breach list), not a secret.
+a0266802be96b412f984598b3886ef7cdaebdacb:src/test/java/io/github/gmshield/accounts/web/PasswordRecoveryFlowTest.java:generic-api-key:314

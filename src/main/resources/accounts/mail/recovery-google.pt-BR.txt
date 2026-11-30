@@ -1,0 +1,11 @@
+Sua conta no GMshield entra com Google
+
+Olá, {username}!
+
+Alguém, talvez você, pediu para recuperar a senha da sua conta no GMshield. Essa conta não tem senha: ela entra com o Google. Para usá-la, escolha "Continuar com Google" na página de entrada:
+
+{link}
+
+Se não foi você, ignore este e-mail: nada mudou na sua conta.
+
+GMshield

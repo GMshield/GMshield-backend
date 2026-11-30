@@ -65,6 +65,13 @@ public record AccountRow(
                 username, usernameFingerprint, passwordHash, termsVersion, termsAcceptedAt, newSealVersion, newSeal);
     }
 
+    /** A copy with another password hash, state, confirmed flag, seal version and seal (Story 8.3: a recovery). */
+    public AccountRow withPassword(String newPasswordHash, String newState, boolean newConfirmed, int newSealVersion,
+                                   byte[] newSeal) {
+        return new AccountRow(id, tier, newState, newConfirmed, googleId, googleIdFingerprint, email, emailFingerprint,
+                username, usernameFingerprint, newPasswordHash, termsVersion, termsAcceptedAt, newSealVersion, newSeal);
+    }
+
     /**
      * A copy with a Google id and its fingerprint, another state, confirmed flag, password hash, seal version and seal
      * (Story 8.2 part B).

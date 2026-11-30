@@ -18,7 +18,7 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * Test mode's outbox (Story 8.1): the newest mail, to one address when {@code to} is given, with the path of its
- * confirmation link when it has one. Registered only under the {@code test-mode} profile and left out of both
+ * confirmation or recovery link when it has one. Registered only under the {@code test-mode} profile and left out of both
  * OpenAPI documents; 404 when no mail matches.
  */
 @Hidden
@@ -27,7 +27,7 @@ import org.springframework.web.bind.annotation.RestController;
 class TestModeMailController {
 
     static final String LATEST = "/api/v1/test-mode/mail/latest";
-    private static final Pattern LINK = Pattern.compile("/confirm\\?token=[A-Za-z0-9_-]{43}");
+    private static final Pattern LINK = Pattern.compile("/(?:confirm|reset-password)\\?token=[A-Za-z0-9_-]{43}");
 
     private final MailStandIn outbox;
 
