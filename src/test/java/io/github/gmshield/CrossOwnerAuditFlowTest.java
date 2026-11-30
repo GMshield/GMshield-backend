@@ -17,6 +17,7 @@ import io.github.gmshield.audit.data.AuditStore;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.conversations.data.ConversationTestStores;
 import io.github.gmshield.conversations.data.InMemoryConversationStore;
+import io.github.gmshield.conversations.data.InMemoryRuleCheckStore;
 import io.github.gmshield.conversations.data.InMemorySearchStore;
 import io.github.gmshield.conversations.data.InMemoryTurnReferenceStore;
 import io.github.gmshield.jobs.data.InMemoryJobStorage;
@@ -289,6 +290,9 @@ class CrossOwnerAuditFlowTest {
                     "campaign", "artifactId", "artifact").own("campaignId"),
             route("GET", "/api/v1/campaigns/{campaignId}/override-targets", "campaignId", "campaign")
                     .query("recordType=spell"),
+            // a rule artifact's check against the rules in play (Story 7.5 part A)
+            route("POST", "/api/v1/campaigns/{campaignId}/artifacts/{artifactId}/rule-checks", "campaignId",
+                    "campaign", "artifactId", "artifact").own("campaignId"),
             // the campaign's item encyclopedia (Story 7.2)
             route("GET", "/api/v1/campaigns/{campaignId}/items", "campaignId", "campaign").query("q=a"),
             // an artifact's relations, their removal and the records it can be related to (Story 5.5 part B)
@@ -473,6 +477,8 @@ class CrossOwnerAuditFlowTest {
     @Autowired
     private InMemorySearchStore searches;
     @Autowired
+    private InMemoryRuleCheckStore ruleChecks;
+    @Autowired
     private MutableClock clock;
     @Autowired
     private Vault vault;
@@ -532,7 +538,7 @@ class CrossOwnerAuditFlowTest {
             stores = new InMemoryCrossOwnerAuditStores(new InMemoryCrossOwnerAuditStores.Twins(accounts, jobs, stream,
                     library, deletions, scopes, knowledge, records, ontology, artifactVersions, artifactIndex,
                     artifactReferences, recordRelations, artifactShares, materials,
-                    uploads, index, conversations, references, searches, clock, vault), START);
+                    uploads, index, conversations, references, searches, ruleChecks, clock, vault), START);
         }
         stores.start();
     }

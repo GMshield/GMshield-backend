@@ -20,6 +20,7 @@ import io.github.gmshield.audit.data.AuditStore;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.conversations.data.ConversationTestStores;
 import io.github.gmshield.conversations.data.InMemoryConversationStore;
+import io.github.gmshield.conversations.data.InMemoryRuleCheckStore;
 import io.github.gmshield.conversations.data.InMemorySearchStore;
 import io.github.gmshield.conversations.data.InMemoryTurnReferenceStore;
 import io.github.gmshield.conversations.data.TurnReferenceRow;
@@ -229,6 +230,8 @@ class RecordsFlowTest {
     private PlatformTransactionManager transactions;
     @Autowired
     private InMemorySearchStore searchStore;
+    @Autowired
+    private InMemoryRuleCheckStore ruleCheckStore;
     @Autowired
     private InMemoryConversationStore conversationStore;
     @Autowired
@@ -3758,6 +3761,353 @@ class RecordsFlowTest {
     }
 
     /** The GM's sharing of the artifact with exactly these campaigns (Story 5.6 part A). */
+
+    // --- Story 7.5 part A: a rule artifact checked against the rules in play
+
+    private static final Map<String, Object> NO_OPPORTUNITY = Map.of("recordType", "rule", "name",
+            "Sem ataques de oportunidade", "fields", List.of(Map.of("name", "Alcance", "value", "Corpo a corpo")),
+            "content", "Não há ataques de oportunidade nesta mesa.");
+
+    /** A check of the rule artifact, started through the public API (202) and claimed as the worker. */
+    private record RuleCheck(UUID id, UUID jobId, JsonNode claim) {
+        String path(String action) {
+            return "/internal/v1/jobs/" + jobId + "/claims/" + claim.path("claimId").asString() + "/" + action;
+        }
+    }
+
+    private RuleCheck ruleChecked(Gm gm, String artifact) throws Exception {
+        HttpResponse<String> started = send("POST", artifactPath(gm, artifact) + "/rule-checks", gm.session(), null);
+        assertThat(started.statusCode()).as(started.body()).isEqualTo(202);
+        assertThat(started.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        assertThat(fieldNames(json(started))).containsExactly("id");
+        UUID id = UUID.fromString(json(started).path("id").asString());
+        UUID jobId = ruleCheckStore.checks.get(id).jobId();
+        endIngestion();
+        HttpResponse<String> claimed = worker("/internal/v1/jobs/" + jobId + "/claims",
+                "{\"providers\":[\"azure-openai\"]}".getBytes(StandardCharsets.UTF_8), "Content-Type",
+                "application/json");
+        assertThat(claimed.statusCode()).as(claimed.body()).isEqualTo(201);
+        assertThat(json(claimed).path("kind").asString()).isEqualTo("rule.check");
+        assertThat(json(claimed).path("model").path("provider").asString()).isEqualTo("azure-openai");
+        return new RuleCheck(id, jobId, json(claimed));
+    }
+
+    private HttpResponse<String> readRuleRecords(RuleCheck check, List<String> ids) throws Exception {
+        return worker(check.path("records"), JSON.writeValueAsBytes(Map.of("ids", ids)), "Content-Type",
+                "application/json", "X-Job-Grant", check.claim().path("grant").asString());
+    }
+
+    private HttpResponse<String> reportConflicts(RuleCheck check, List<Map<String, Object>> conflicts)
+            throws Exception {
+        return worker(check.path("outcome"), JSON.writeValueAsBytes(Map.of("outcome", "done", "result",
+                Map.of("conflicts", conflicts))), "Content-Type", "application/json", "X-Job-Grant",
+                check.claim().path("grant").asString());
+    }
+
+    private static Map<String, Object> conflict(String recordId, String sentence) {
+        return Map.of("recordId", recordId, "disagreement", sentence);
+    }
+
+    private static List<String> fieldNames(JsonNode node) {
+        List<String> names = new ArrayList<>();
+        node.propertyNames().forEach(names::add);
+        return names;
+    }
+
+    @Test
+    void aRuleArtifactIsCheckedAgainstTheRuleRecordsInScopeAndEachConflictKeepsItsRecordsReference()
+            throws Exception {
+        Gm gm = signUp();
+        Ingested book = accepted(gm, metadata("Livro.pdf", "system", gm.system().toString()),
+                List.of(record("rule", "Ataque de Oportunidade", 1, List.of(new Field("Gatilho", "Sair do alcance"))),
+                        record("rule", "Flanquear", 1, List.of()),
+                        record("spell", "Bola de Fogo", 1, List.of())));
+        String opportunity = recordOf(book.versionId(), "Ataque de Oportunidade");
+        String flanking = recordOf(book.versionId(), "Flanquear");
+        String fireball = recordOf(book.versionId(), "Bola de Fogo");
+        String house = artifact(gm, gm.campaign(), NO_OPPORTUNITY);
+        String otherRule = artifact(gm, gm.campaign(), Map.of("recordType", "rule", "name", "Críticos dobrados",
+                "fields", List.of()));
+        assertThat(ok(get(artifactPath(gm, house), gm.session())).path("ruleCheck").isNull()).isTrue();
+
+        RuleCheck check = ruleChecked(gm, house);
+        // Before the worker ends it, the check is pending at the version it read, with no conflict.
+        JsonNode pending = ok(get(artifactPath(gm, house), gm.session())).path("ruleCheck");
+        assertThat(pending.path("id").asString()).isEqualTo(check.id().toString());
+        assertThat(pending.path("state").asString()).isEqualTo("pending");
+        assertThat(pending.path("version").asInt()).isEqualTo(1);
+        assertThat(pending.path("conflicts")).isEmpty();
+        assertThat(pending.has("code")).isFalse();
+        // The input: the rule as data, every tier's sources with the campaign's other artifact and never itself.
+        JsonNode input = check.claim().path("input");
+        assertThat(input.path("rule").path("name").asString()).isEqualTo("Sem ataques de oportunidade");
+        assertThat(input.path("rule").path("content").asString())
+                .isEqualTo("Alcance: Corpo a corpo\n\nNão há ataques de oportunidade nesta mesa.");
+        assertThat(input.has("question")).isFalse();
+        assertThat(input.path("tokenKey").asString()).isNotEmpty();
+        assertThat(strings(input.path("recordTypes"))).contains("rule");
+        List<String> sources = new ArrayList<>();
+        input.path("tiers").forEach(tier -> tier.path("sources").forEach(source -> sources.add(source.asString())));
+        assertThat(sources).contains(book.versionId().toString(), otherRule).doesNotContain(house);
+        // The grant reads rule records only: a spell, the checked artifact or an unknown id refuses the read.
+        JsonNode read = ok(readRuleRecords(check, List.of(opportunity, otherRule))).path("records");
+        assertThat(read.get(0).path("type").asString()).isEqualTo("rule");
+        assertThat(read.get(0).path("tier").asString()).isEqualTo("system");
+        assertThat(read.get(1).path("tier").asString()).isEqualTo("campaign");
+        assertProblem(readRuleRecords(check, List.of(fireball)), 403, "job.records_refused");
+        assertThat(readRuleRecords(check, List.of(house)).statusCode()).isEqualTo(403);
+        assertThat(readRuleRecords(check, List.of(Ids.newId().toString())).statusCode()).isEqualTo(403);
+
+        // Matrix row "Conflict": the row names the record, its sentence and its source reference.
+        HttpResponse<String> reported = reportConflicts(check, List.of(conflict(opportunity,
+                "  A regra remove os ataques de oportunidade que o livro concede. ")));
+        assertThat(reported.statusCode()).as(reported.body()).isEqualTo(204);
+        JsonNode done = ok(get(artifactPath(gm, house), gm.session())).path("ruleCheck");
+        assertThat(done.path("state").asString()).isEqualTo("done");
+        assertThat(done.path("conflicts")).hasSize(1);
+        JsonNode row = done.path("conflicts").get(0);
+        assertThat(fieldNames(row)).containsExactlyInAnyOrder("number", "recordId", "recordType", "name",
+                "disagreement", "reference");
+        assertThat(row.path("number").asInt()).isEqualTo(1);
+        assertThat(row.path("recordId").asString()).isEqualTo(opportunity);
+        assertThat(row.path("recordType").asString()).isEqualTo("rule");
+        assertThat(row.path("name").asString()).isEqualTo("Ataque de Oportunidade");
+        assertThat(row.path("disagreement").asString())
+                .isEqualTo("A regra remove os ataques de oportunidade que o livro concede.");
+        JsonNode reference = row.path("reference");
+        assertThat(reference.path("kind").asString()).isEqualTo("record");
+        assertThat(reference.path("recordId").asString()).isEqualTo(opportunity);
+        assertThat(reference.path("materialName").asString()).isEqualTo("Livro.pdf");
+        assertThat(reference.path("tier").asString()).isEqualTo("system");
+        assertThat(reference.path("page").asInt()).isEqualTo(1);
+        assertThat(reference.path("removed").asBoolean()).isFalse();
+        assertThat(reference.path("fields").get(0).path("value").asString()).isEqualTo("Sair do alcance");
+        // Only the check was written: the rule is still version 1, and the record unchanged.
+        JsonNode rule = ok(get(artifactPath(gm, house), gm.session()));
+        assertThat(rule.path("version").asInt()).isEqualTo(1);
+        assertThat(rule.path("content").asString()).isEqualTo("Não há ataques de oportunidade nesta mesa.");
+        assertThat(ok(get("/api/v1/systems/" + gm.system() + "/records/" + opportunity, gm.session()))
+                .path("name").asString()).isEqualTo("Ataque de Oportunidade");
+        // The stored sentence and name are ciphertexts.
+        assertThat(ruleCheckStore.conflicts.values()).allSatisfy(stored -> {
+            assertThat(new String(stored.disagreement(), StandardCharsets.UTF_8)).doesNotContain("oportunidade");
+            assertThat(new String(stored.name(), StandardCharsets.UTF_8)).doesNotContain("Ataque");
+        });
+
+        // Matrix row "Edited since": the result stays, naming the version it checked.
+        ok(send("PATCH", artifactPath(gm, house), gm.session(), Map.of("version", 1, "recordType", "rule", "name",
+                "Sem ataques de oportunidade", "fields", List.of(), "content", "Nunca há ataques de oportunidade.")));
+        JsonNode edited = ok(get(artifactPath(gm, house), gm.session()));
+        assertThat(edited.path("version").asInt()).isEqualTo(2);
+        assertThat(edited.path("ruleCheck").path("version").asInt()).isEqualTo(1);
+        assertThat(edited.path("ruleCheck").path("conflicts")).hasSize(1);
+
+        // Matrix row "None": a check of version 2 that finds nothing replaces the first.
+        RuleCheck again = ruleChecked(gm, house);
+        assertThat(again.claim().path("input").path("rule").path("content").asString())
+                .isEqualTo("Nunca há ataques de oportunidade.");
+        assertThat(reportConflicts(again, List.of()).statusCode()).isEqualTo(204);
+        JsonNode none = ok(get(artifactPath(gm, house), gm.session())).path("ruleCheck");
+        assertThat(none.path("id").asString()).isEqualTo(again.id().toString());
+        assertThat(none.path("state").asString()).isEqualTo("done");
+        assertThat(none.path("version").asInt()).isEqualTo(2);
+        assertThat(none.path("conflicts")).isEmpty();
+        assertThat(ruleCheckStore.checks).doesNotContainKey(check.id());
+
+        // Matrix row "Overridden record": the record the artifact overrides is dropped, the other conflict kept.
+        ok(send("PUT", artifactPath(gm, house) + "/override", gm.session(), Map.of("recordId", opportunity)));
+        RuleCheck overriding = ruleChecked(gm, house);
+        assertThat(reportConflicts(overriding, List.of(conflict(opportunity, "Contradiz o livro."),
+                conflict(flanking, "Também contradiz."))).statusCode()).isEqualTo(204);
+        JsonNode kept = ok(get(artifactPath(gm, house), gm.session())).path("ruleCheck").path("conflicts");
+        assertThat(kept).extracting(one -> one.path("recordId").asString()).containsExactly(flanking);
+        assertThat(kept.get(0).path("number").asInt()).isEqualTo(1);
+        assertNoLineNames("Ataque de Oportunidade", "Contradiz o livro", "Sem ataques de oportunidade");
+    }
+
+    @Test
+    void aForgedOrMalformedResultStoresNothingAndAFailedCheckKeepsItsCode() throws Exception {
+        Gm gm = signUp();
+        Ingested book = accepted(gm, metadata("Livro.pdf", "system", gm.system().toString()),
+                List.of(record("rule", "Ataque de Oportunidade", 1, List.of()),
+                        record("spell", "Bola de Fogo", 1, List.of())));
+        String opportunity = recordOf(book.versionId(), "Ataque de Oportunidade");
+        String fireball = recordOf(book.versionId(), "Bola de Fogo");
+        Gm them = signUp();
+        Ingested theirs = accepted(them, metadata("Deles.pdf", "system", them.system().toString()),
+                List.of(record("rule", "Regra deles", 1, List.of())));
+        String foreign = recordOf(theirs.versionId(), "Regra deles");
+        String house = artifact(gm, gm.campaign(), NO_OPPORTUNITY);
+
+        // Matrix row "Forged id": an id the job could not read (unknown, another owner's, a spell, the rule itself)
+        // or a malformed result is refused whole, and the check stays pending with nothing stored.
+        RuleCheck check = ruleChecked(gm, house);
+        List<List<Map<String, Object>>> refused = List.of(
+                List.of(conflict(Ids.newId().toString(), "Forjado.")),
+                List.of(conflict(opportunity, "Ok."), conflict(foreign, "De outro dono.")),
+                List.of(conflict(fireball, "Uma magia.")),
+                List.of(conflict(house, "Ela mesma.")),
+                List.of(conflict(opportunity, "Duas\nlinhas.")),
+                List.of(conflict(opportunity, " ")),
+                List.of(conflict(opportunity, "x".repeat(301))),
+                List.of(conflict(opportunity, "Uma."), conflict(opportunity, "Outra.")),
+                List.of(conflict("x", "Id malformado.")));
+        for (List<Map<String, Object>> conflicts : refused) {
+            assertProblem(reportConflicts(check, conflicts), 400, "job.result_invalid");
+        }
+        assertProblem(worker(check.path("outcome"), "{\"outcome\":\"done\",\"result\":{}}"
+                .getBytes(StandardCharsets.UTF_8), "Content-Type", "application/json", "X-Job-Grant",
+                check.claim().path("grant").asString()), 400, "job.result_invalid");
+        assertThat(ok(get(artifactPath(gm, house), gm.session())).path("ruleCheck").path("state").asString())
+                .isEqualTo("pending");
+        assertThat(ruleCheckStore.conflicts).isEmpty();
+        // A sentence of exactly 300 code points is one.
+        assertThat(reportConflicts(check, List.of(conflict(opportunity, "é".repeat(300)))).statusCode())
+                .isEqualTo(204);
+
+        // Matrix row "Model fails": the check ends failed with the worker's code.
+        RuleCheck failing = ruleChecked(gm, house);
+        HttpResponse<String> failed = worker(failing.path("outcome"), ("{\"outcome\":\"failed\",\"code\":"
+                + "\"model.refused\",\"retry\":false}").getBytes(StandardCharsets.UTF_8), "Content-Type",
+                "application/json", "X-Job-Grant", failing.claim().path("grant").asString());
+        assertThat(failed.statusCode()).as(failed.body()).isEqualTo(204);
+        JsonNode ended = ok(get(artifactPath(gm, house), gm.session())).path("ruleCheck");
+        assertThat(ended.path("state").asString()).isEqualTo("failed");
+        assertThat(ended.path("code").asString()).isEqualTo("model.refused");
+        assertThat(ended.path("conflicts")).isEmpty();
+    }
+
+    @Test
+    void onlyTheOwnersOwnRuleArtifactIsCheckedAndAnotherTypeIsRefused() throws Exception {
+        Gm gm = signUp();
+        String house = artifact(gm, gm.campaign(), NO_OPPORTUNITY);
+        String sword = artifact(gm, gm.campaign(), KAEL);
+        // Matrix row "Not a rule": 400, nothing recorded, and no check on the item.
+        assertProblem(send("POST", artifactPath(gm, sword) + "/rule-checks", gm.session(), null), 400,
+                "rule_check.not_rule");
+        assertThat(ok(get(artifactPath(gm, sword), gm.session())).path("ruleCheck").isNull()).isTrue();
+        assertThat(ruleCheckStore.anyChecksOf(UUID.fromString(sword))).isEmpty();
+        // Another owner's artifact, another campaign's, a shared-in one, an unknown or a malformed id: not found.
+        Gm them = signUp();
+        String theirs = artifact(them, them.campaign(), NO_OPPORTUNITY);
+        UUID other = campaignOf(gm, "Outra mesa");
+        ok(share(gm, house, other));
+        for (String path : List.of("/api/v1/campaigns/" + gm.campaign() + "/artifacts/" + theirs,
+                "/api/v1/campaigns/" + them.campaign() + "/artifacts/" + house,
+                "/api/v1/campaigns/" + other + "/artifacts/" + house,
+                artifactPath(gm, Ids.newId().toString()), artifactPath(gm, "x"))) {
+            assertProblem(send("POST", path + "/rule-checks", gm.session(), null), 404, "request.not_found");
+        }
+        // Read from the campaign it is shared into, the artifact carries no check.
+        ruleChecked(gm, house);
+        assertThat(ok(get("/api/v1/campaigns/" + other + "/artifacts/" + house, gm.session())).path("ruleCheck")
+                .isNull()).isTrue();
+        assertThat(ok(get(artifactPath(gm, house), gm.session())).path("ruleCheck").path("state").asString())
+                .isEqualTo("pending");
+        // Edited into another type, it shows no check.
+        ok(send("PATCH", artifactPath(gm, house), gm.session(), Map.of("version", 1, "recordType", "note", "name",
+                "Sem ataques de oportunidade", "fields", List.of())));
+        assertThat(ok(get(artifactPath(gm, house), gm.session())).path("ruleCheck").isNull()).isTrue();
+        // A deleting artifact is not found.
+        assertThat(send("DELETE", artifactPath(gm, house), gm.session(), null).statusCode()).isEqualTo(202);
+        assertProblem(send("POST", artifactPath(gm, house) + "/rule-checks", gm.session(), null), 404,
+                "request.not_found");
+    }
+
+    /** A check of the rule artifact of the GM's campaign {@code campaign} started through the public API, unclaimed: its job. */
+    private UUID checkJob(Gm gm, UUID campaign, String artifact) throws Exception {
+        HttpResponse<String> started = send("POST", "/api/v1/campaigns/" + campaign + "/artifacts/" + artifact
+                + "/rule-checks", gm.session(), null);
+        assertThat(started.statusCode()).as(started.body()).isEqualTo(202);
+        return ruleCheckStore.checks.get(UUID.fromString(json(started).path("id").asString())).jobId();
+    }
+
+    @Test
+    void deletingTheArtifactItsCampaignOrItsSystemCancelsItsUnendedRuleCheckJob() throws Exception {
+        Gm gm = signUp();
+        // The artifact's own deletion.
+        String house = artifact(gm, gm.campaign(), NO_OPPORTUNITY);
+        UUID ownJob = checkJob(gm, gm.campaign(), house);
+        assertThat(jobs.rows.get(ownJob).state()).isEqualTo("offered");
+        assertThat(send("DELETE", artifactPath(gm, house), gm.session(), null).statusCode()).isEqualTo(202);
+        deletion.sweep();
+        assertThat(jobs.rows.get(ownJob).state()).isEqualTo("cancelled");
+
+        // A campaign's deletion.
+        UUID other = campaignOf(gm, "Outra mesa");
+        String there = artifact(gm, other, NO_OPPORTUNITY);
+        UUID campaignJob = checkJob(gm, other, there);
+        assertThat(send("DELETE", "/api/v1/campaigns/" + other, gm.session(), null).statusCode()).isEqualTo(202);
+        deletion.sweep();
+        assertThat(jobs.rows.get(campaignJob).state()).isEqualTo("cancelled");
+
+        // A system's deletion, with its campaign.
+        UUID system = createSystem(gm, "Passageiro");
+        HttpResponse<String> made = send("POST", "/api/v1/campaigns", gm.session(), Map.of("name", "Mesa nova",
+                "systemId", system.toString()));
+        assertThat(made.statusCode()).as(made.body()).isEqualTo(201);
+        UUID campaign = UUID.fromString(json(made).path("id").asString());
+        String rule = artifact(gm, campaign, NO_OPPORTUNITY);
+        UUID systemJob = checkJob(gm, campaign, rule);
+        assertThat(send("DELETE", "/api/v1/systems/" + system, gm.session(), null).statusCode()).isEqualTo(202);
+        deletion.sweep();
+        assertThat(jobs.rows.get(systemJob).state()).isEqualTo("cancelled");
+    }
+
+    @Test
+    void aDeletedRecordIsDroppedARemovedSourceReadsRemovedAnArtifactConflictKeepsItsFieldsAndALongRuleIsCut()
+            throws Exception {
+        Gm gm = signUp();
+        Ingested book = accepted(gm, metadata("Livro.pdf", "system", gm.system().toString()),
+                List.of(record("rule", "Ataque de Oportunidade", 1, List.of()),
+                        record("rule", "Flanquear", 1, List.of())));
+        String opportunity = recordOf(book.versionId(), "Ataque de Oportunidade");
+        String flanking = recordOf(book.versionId(), "Flanquear");
+        String house = artifact(gm, gm.campaign(), NO_OPPORTUNITY);
+        String otherRule = artifact(gm, gm.campaign(), Map.of("recordType", "rule", "name", "Críticos dobrados",
+                "fields", List.of(Map.of("name", "Dano", "value", "Dobrado")), "content", "Sempre."));
+
+        // (a) A record deleted between the claim and the report is dropped; the live one is conflict 1.
+        RuleCheck check = ruleChecked(gm, house);
+        assertThat(send("DELETE", "/api/v1/systems/" + gm.system() + "/records/" + opportunity, gm.session(), null)
+                .statusCode()).isEqualTo(204);
+        assertThat(reportConflicts(check, List.of(conflict(opportunity, "Apagado."), conflict(flanking,
+                "Contradiz o flanco."))).statusCode()).isEqualTo(204);
+        JsonNode done = ok(get(artifactPath(gm, house), gm.session())).path("ruleCheck");
+        assertThat(done.path("state").asString()).isEqualTo("done");
+        assertThat(done.path("conflicts")).extracting(one -> one.path("recordId").asString()).containsExactly(flanking);
+        assertThat(done.path("conflicts").get(0).path("number").asInt()).isEqualTo(1);
+
+        // (c) A conflict with the campaign's other rule artifact: an artifact's reference with its fields.
+        RuleCheck again = ruleChecked(gm, house);
+        assertThat(reportConflicts(again, List.of(conflict(otherRule, "Os críticos contradizem."),
+                conflict(flanking, "Contradiz o flanco."))).statusCode()).isEqualTo(204);
+        JsonNode conflicts = ok(get(artifactPath(gm, house), gm.session())).path("ruleCheck").path("conflicts");
+        JsonNode artifactRef = conflicts.get(0).path("reference");
+        assertThat(artifactRef.path("kind").asString()).isEqualTo("artifact");
+        assertThat(artifactRef.path("artifactId").asString()).isEqualTo(otherRule);
+        assertThat(artifactRef.path("artifactVersion").asInt()).isEqualTo(1);
+        assertThat(artifactRef.path("tier").asString()).isEqualTo("campaign");
+        assertThat(artifactRef.path("fields").get(0).path("value").asString()).isEqualTo("Dobrado");
+        assertThat(artifactRef.path("removed").asBoolean()).isFalse();
+
+        // (b) Once the record's material is deleted, its stored reference reads as removed.
+        HttpResponse<String> deleted = send("DELETE", "/api/v1/materials/" + book.materialId(), gm.session(), null);
+        assertThat(deleted.statusCode()).as(deleted.body()).isIn(202, 204);
+        JsonNode removed = ok(get(artifactPath(gm, house), gm.session())).path("ruleCheck").path("conflicts").get(1);
+        assertThat(removed.path("recordId").asString()).isEqualTo(flanking);
+        assertThat(removed.path("reference").path("removed").asBoolean()).isTrue();
+        assertThat(removed.path("name").asString()).isEqualTo("Flanquear");
+
+        // (d) A rule of 20,000 code points of content and an 8,000 one of field is sent cut to 24,000.
+        String longRule = artifact(gm, gm.campaign(), Map.of("recordType", "rule", "name", "Regra longa", "fields",
+                List.of(Map.of("name", "Nota", "value", "b".repeat(8_000))), "content", "é".repeat(20_000)));
+        RuleCheck cut = ruleChecked(gm, longRule);
+        String content = cut.claim().path("input").path("rule").path("content").asString();
+        assertThat(content.codePointCount(0, content.length())).isEqualTo(24_000);
+        assertThat(content).startsWith("Nota: bbb").endsWith("é");
+    }
+
     private HttpResponse<String> share(Gm gm, String artifact, UUID... campaigns) throws Exception {
         return send("PUT", artifactPath(gm, artifact) + "/sharing", gm.session(), Map.of("campaignIds",
                 Arrays.stream(campaigns).map(UUID::toString).toList()));

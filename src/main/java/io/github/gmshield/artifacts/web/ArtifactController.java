@@ -3,6 +3,7 @@ package io.github.gmshield.artifacts.web;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.github.gmshield.artifacts.service.ArtifactExports;
 import io.github.gmshield.artifacts.service.Artifacts;
+import io.github.gmshield.conversations.service.RuleChecks;
 import io.github.gmshield.conversations.service.TurnReference;
 import io.github.gmshield.knowledge.service.RecordRelations;
 import io.github.gmshield.library.service.Language;
@@ -122,6 +123,12 @@ import org.springframework.web.bind.annotation.RestController;
  * system tier on, naming their own campaign), an overriding artifact in its record's place, one alphabetical list a
  * page at a time with the total. The route lives here, beside the override targets, because {@code conversations},
  * which the spine names, may depend on neither {@code knowledge} nor {@code artifacts}.
+ *
+ * <p>Story 7.5 part A (contract 1.64.0): a {@code POST} on {@code .../rule-checks} checks a rule artifact of the campaign
+ * against the rule records of its scope (202, {@code {id}}): a job finds the rules near it and asks the model which ones
+ * it contradicts. An artifact that is not a rule is {@code rule_check.not_rule} (400); one shared into the campaign is
+ * not found there. Every artifact answer carries {@code ruleCheck}, its newest check (null for none, and in a read from
+ * another campaign), with its state, the version it checked and its conflicts, each with the record's source reference.
  */
 @RestController
 @Tag(name = "artifacts")
@@ -144,6 +151,8 @@ class ArtifactController {
     static final String SHIELD = ARTIFACT + "/shield";
     /** Story 7.2: the campaign's item encyclopedia. */
     static final String ITEMS = "/api/v1/campaigns/{campaignId}/items";
+    /** Story 7.5 part A: a rule artifact's checks against the rules in play. */
+    static final String RULE_CHECKS = ARTIFACT + "/rule-checks";
     /** A version's number: 1 to 999,999,999, no leading zero. */
     private static final Pattern NUMBER = Pattern.compile("[1-9][0-9]{0,8}");
     /** A UUID in its canonical text form; anything else is an id that exists nowhere. */
@@ -281,12 +290,76 @@ class ArtifactController {
         }
     }
 
+    @Schema(name = "RuleCheckConflict", requiredProperties = {"number", "recordId", "recordType", "name",
+        "disagreement", "reference"}, description = "A rule record of the campaign's scope that the checked rule"
+            + " contradicts (contract 1.64.0)")
+    record ConflictView(
+            @Schema(description = "The conflict's number, from 1, in the order the check found them", format = "int32",
+                    minimum = "1", example = "1") int number,
+            @Schema(description = "The record's id: an extracted record's (its page is /search/records/{recordId} in the"
+                    + " campaign) or an artifact's; the id setArtifactOverride takes", format = "uuid") String recordId,
+            @Schema(description = "The key of the record's type", pattern = "^[a-z][a-z0-9_]{0,31}$", example = "rule")
+            String recordType,
+            @Schema(description = "The record's name, as it was when the check ran", example = "Ataque de Oportunidade")
+            String name,
+            @Schema(description = "One sentence, on one line, saying what the rule and the record disagree on",
+                    maxLength = 300, example = "A regra remove os ataques de oportunidade que o livro concede.")
+            String disagreement,
+            @Schema(ref = "#/components/schemas/TurnSourceReference", description = "The record's source reference,"
+                    + " stored by value when the check ran; removed is worked out as of this answer")
+            ReferenceView reference) {
+
+        static ConflictView of(RuleChecks.Conflict conflict) {
+            return new ConflictView(conflict.number(), conflict.recordId().toString(), conflict.recordType(),
+                    conflict.name(), conflict.disagreement(), ReferenceView.of(conflict.reference()));
+        }
+
+        @Override
+        public String toString() {
+            return "ConflictView[number=" + number + ", recordId=" + recordId + "]";
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
+    @Schema(name = "RuleCheck", requiredProperties = {"id", "state", "version", "conflicts"},
+            description = "The newest check of a rule artifact against the rule records of its campaign's scope"
+            + " (contract 1.64.0)")
+    record RuleCheckView(
+            @Schema(description = "The check's id", format = "uuid") String id,
+            @Schema(description = "pending while the check runs; done with its conflicts; failed with a code",
+                    allowableValues = {"pending", "done", "failed"}) String state,
+            @Schema(description = "For failed only: why, a stable code (model.unavailable, model.refused, ...)")
+            String code,
+            @Schema(description = "The number of the artifact's version the check read; an older one than the"
+                    + " artifact's newest means it was edited since", format = "int32", minimum = "1", example = "3")
+            int version,
+            @ArraySchema(arraySchema = @Schema(description = "The rule records the rule contradicts, by number; empty"
+                    + " unless done, and empty when none does"),
+                    schema = @Schema(implementation = ConflictView.class)) List<ConflictView> conflicts) {
+
+        static RuleCheckView of(RuleChecks.Check check) {
+            return check == null ? null : new RuleCheckView(check.id().toString(), check.state(), check.code(),
+                    check.version(), check.conflicts().stream().map(ConflictView::of).toList());
+        }
+
+        @Override
+        public String toString() {
+            return "RuleCheckView[id=" + id + ", state=" + state + ", conflicts=" + conflicts.size() + "]";
+        }
+    }
+
+    @Schema(name = "RuleCheckStarted", requiredProperties = "id", description = "A rule check recorded (contract"
+            + " 1.64.0)")
+    record RuleCheckStartedView(@Schema(description = "The check's id", format = "uuid") String id) {
+    }
+
     @Schema(name = "Artifact", requiredProperties = {"id", "campaignId", "recordType", "name", "fields", "content",
         "version", "currentVersion", "createdAt", "conversationId", "references", "overrides", "related", "sharedWith",
-        "sharedFrom", "shieldId"},
+        "sharedFrom", "shieldId", "ruleCheck"},
             description = "An artifact with its newest version, or one of its versions when asked by number (contract"
             + " 1.42.0; currentVersion and versions from 1.44.0; conversationId and references from 1.48.0; overrides"
-            + " from 1.50.0; related from 1.51.0; sharedWith and sharedFrom from 1.52.0; shieldId from 1.57.0)")
+            + " from 1.50.0; related from 1.51.0; sharedWith and sharedFrom from 1.52.0; shieldId from 1.57.0;"
+            + " ruleCheck from 1.64.0)")
     record ArtifactView(
             @Schema(description = "The artifact's id", format = "uuid", example = ID_EXAMPLE) String id,
             @Schema(description = "Its campaign's id", format = "uuid", example = "0190a0b0-0000-7000-8000-000000000002")
@@ -338,7 +411,11 @@ class ArtifactController {
             @Schema(description = "The Shield of its campaign holding the artifact, a note written in that Shield"
                     + " (contract 1.57.0): its recordType is always note, and an edit or a restore to another type is"
                     + " request.note_type_fixed (409). Null for an artifact no Shield holds, and in a read from another"
-                    + " campaign (sharedFrom set)", types = {"string", "null"}, format = "uuid") String shieldId) {
+                    + " campaign (sharedFrom set)", types = {"string", "null"}, format = "uuid") String shieldId,
+            @Schema(description = "The artifact's newest rule check (contract 1.64.0): its state, the version it read"
+                    + " and its conflicts. Not versioned: every version shows the newest check. Null for none, and in a"
+                    + " read from another campaign (sharedFrom set)", types = {"object", "null"},
+                    implementation = RuleCheckView.class) RuleCheckView ruleCheck) {
 
         static ArtifactView of(Artifacts.Artifact artifact) {
             return new ArtifactView(artifact.id().toString(), artifact.campaignId().toString(), artifact.recordType(),
@@ -351,7 +428,8 @@ class ArtifactController {
                     artifact.related().stream().map(RelatedView::of).toList(),
                     artifact.sharedWith().stream().map(SharedWithView::of).toList(),
                     SharedFromView.of(artifact.sharedFrom()),
-                    artifact.shieldId() == null ? null : artifact.shieldId().toString());
+                    artifact.shieldId() == null ? null : artifact.shieldId().toString(),
+                    RuleCheckView.of(artifact.ruleCheck()));
         }
 
         @Override
@@ -989,6 +1067,35 @@ class ArtifactController {
             throw notFound();
         }
         return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+    }
+
+    @PostMapping(path = RULE_CHECKS, produces = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @Operation(operationId = "startRuleCheck", summary = "The GM checks one of the account's campaigns' rule artifacts"
+            + " against the rules in play (contract 1.64.0; 202, the check's id, no body sent): its newest version is"
+            + " checked, in the background, against the rule records of every tier of the campaign's scope (its stored"
+            + " settings), the campaign's and the shared artifacts included and the artifact itself left out. The"
+            + " artifact's ruleCheck is the newest check: pending until it ends, then done with its conflicts (a"
+            + " conflict with the record the artifact overrides is left out) or failed with a code. A new check"
+            + " replaces the artifact's earlier ones. Nothing of the rule or of any record changes, and an edit is"
+            + " never blocked. rule_check.not_rule (400) for an artifact whose newest version is not a rule;"
+            + NOT_FOUND + " an artifact shared into this campaign is not found here too; nothing is recorded then;"
+            + SESSION_SUMMARY,
+            parameters = @Parameter(name = SESSION, in = ParameterIn.HEADER, description = "The session token",
+                    schema = @Schema(type = "string")),
+            responses = @ApiResponse(responseCode = "202", description = "The check is recorded",
+                    content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                            schema = @Schema(implementation = RuleCheckStartedView.class))))
+    ResponseEntity<RuleCheckStartedView> startRuleCheck(
+            @Parameter(description = "The campaign's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("campaignId") String campaignId,
+            @Parameter(description = "The artifact's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("artifactId") String artifactId) {
+        UUID campaign = parse(campaignId).orElseThrow(ArtifactController::notFound);
+        UUID artifact = parse(artifactId).orElseThrow(ArtifactController::notFound);
+        UUID check = artifacts.checkRule(campaign, artifact).orElseThrow(ArtifactController::notFound);
+        return ResponseEntity.accepted().cacheControl(CacheControl.noStore())
+                .body(new RuleCheckStartedView(check.toString()));
     }
 
     @GetMapping(path = OVERRIDE_TARGETS, produces = MediaType.APPLICATION_JSON_VALUE)

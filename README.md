@@ -2200,6 +2200,34 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
   with a link to the campaign's overview. The fit itself is the worker's (its draft prompt and a second guidance
   search); no migration and no internal contract change. Deploy order: worker, backend, frontend.
 
+- **Check a rule against the rules in play (`conversations`, `artifacts`, Story 7.5 part A, public contract 1.64.0,
+  internal contract 1.29.0, migration V58).** `POST /api/v1/campaigns/{campaignId}/artifacts/{artifactId}/rule-checks`
+  answers 202 `{id}`: `Artifacts.checkRule` reads the owner's own artifact's newest version (another owner's, another
+  campaign's, a shared-in, deleting or unknown one is `request.not_found`; a version that is not of type `rule` is
+  `rule_check.not_rule`, 400) and `RuleChecks.create` records, in the same transaction, a `rule_check` row (the rule's
+  name and text, its fields as `name: value` lines then its content cut to 24,000 code points, one JSON ciphertext,
+  `Binding("rule_check", "content", checkId, owner)`), its version and its `rule.check` job (interactive lane, calls a
+  model). A new check replaces the artifact's earlier ones (their unended jobs cancelled first).
+  - `RuleCheckJobs` (kind `rule.check`): the input is `Scopes.ruleCheckInput`, the question input's shape with
+    `rule: {name, content}`, within the campaign's current scope (`Scopes.resolveSources` with its stored settings,
+    campaign and shared artifacts listed among the sources) without the checked artifact (`ResolvedScope.without`).
+    `POST …/records` serves only rule records of that scope (else `job.records_refused`). `completed` takes
+    `{conflicts: [{recordId, disagreement}]}` (at most 20, distinct ids, one line of 1 to 300 code points); a malformed
+    result, or an id that is not a rule of that scope, is `job.result_invalid` and nothing is stored; an id the GM deleted
+    since is dropped, and so is the record the artifact overrides (5.5, read through `CampaignOverrides` when the job
+    ends). The rest are `rule_check_conflict` rows, numbered: the record's id, type, tier and place by value, its name,
+    fields, sentence, material name and section path encrypted (`Binding("rule_check_conflict", "<field>:<n>",
+    checkId, owner)`). A failed job ends the check `failed` with its code.
+  - Every own-campaign artifact answer carries `ruleCheck` (`{id, state, code?, version, conflicts[{number, recordId,
+    recordType, name, disagreement, reference}]}`, the reference a `TurnSourceReference` with `removed` worked out as
+    an answer's), null for none and in a read from another campaign. The route is a row of the cross-owner audit.
+  - Only the check is written: the rule and every record stay as they are. Lines (`rule_check.created`,
+    `rule_check.done`, `rule_check.failed`, `rule_check.result_refused`, `rule_check.records_refused`,
+    `rule_check.not_pending`, `artifacts.rule_check_started`, `artifacts.rule_check_refused`,
+    `scope.rule_check_input`) carry ids, counts and codes. Rows go with the artifact and the campaign (`ON DELETE
+    CASCADE`); an artifact's, a campaign's or a system's deletion locks and cancels the unended `rule.check` jobs of the
+    artifacts going (`ArtifactsDeletion`, `SystemConversationsDeletion`). V58's comment gives the rollback. Deploy
+    order: backend, worker, frontend.
 - **The model setting (`limits`, Story 2.10, AD-18).** The one owner of the provider setting. `ModelSettings` reads
   the active provider (`GMSHIELD_MODEL_PROVIDER`: `azure-openai`, the default, `anthropic` or `openai`) and each
   provider's model id per tier (`GMSHIELD_MODEL_<AZURE_OPENAI|ANTHROPIC|OPENAI>_<FULL|LIGHTWEIGHT>`; Azure's are

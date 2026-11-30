@@ -2,7 +2,7 @@
   "components" : {
     "schemas" : {
       "Artifact" : {
-        "description" : "An artifact with its newest version, or one of its versions when asked by number (contract 1.42.0; currentVersion and versions from 1.44.0; conversationId and references from 1.48.0; overrides from 1.50.0; related from 1.51.0; sharedWith and sharedFrom from 1.52.0; shieldId from 1.57.0)",
+        "description" : "An artifact with its newest version, or one of its versions when asked by number (contract 1.42.0; currentVersion and versions from 1.44.0; conversationId and references from 1.48.0; overrides from 1.50.0; related from 1.51.0; sharedWith and sharedFrom from 1.52.0; shieldId from 1.57.0; ruleCheck from 1.64.0)",
         "properties" : {
           "campaignId" : {
             "description" : "Its campaign's id",
@@ -78,6 +78,14 @@
             },
             "type" : "array"
           },
+          "ruleCheck" : {
+            "anyOf" : [ {
+              "$ref" : "#/components/schemas/RuleCheck"
+            }, {
+              "type" : "null"
+            } ],
+            "description" : "The artifact's newest rule check (contract 1.64.0): its state, the version it read and its conflicts. Not versioned: every version shows the newest check. Null for none, and in a read from another campaign (sharedFrom set)"
+          },
           "sharedFrom" : {
             "anyOf" : [ {
               "$ref" : "#/components/schemas/ArtifactSharedFrom"
@@ -106,7 +114,7 @@
             "type" : "integer"
           }
         },
-        "required" : [ "campaignId", "content", "conversationId", "createdAt", "currentVersion", "fields", "id", "name", "overrides", "recordType", "references", "related", "sharedFrom", "sharedWith", "shieldId", "version" ],
+        "required" : [ "campaignId", "content", "conversationId", "createdAt", "currentVersion", "fields", "id", "name", "overrides", "recordType", "references", "related", "ruleCheck", "sharedFrom", "sharedWith", "shieldId", "version" ],
         "type" : "object"
       },
       "ArtifactEdit" : {
@@ -2972,6 +2980,93 @@
         "required" : [ "items", "total" ],
         "type" : "object"
       },
+      "RuleCheck" : {
+        "description" : "The newest check of a rule artifact against the rule records of its campaign's scope (contract 1.64.0)",
+        "properties" : {
+          "code" : {
+            "description" : "For failed only: why, a stable code (model.unavailable, model.refused, ...)",
+            "type" : "string"
+          },
+          "conflicts" : {
+            "description" : "The rule records the rule contradicts, by number; empty unless done, and empty when none does",
+            "items" : {
+              "$ref" : "#/components/schemas/RuleCheckConflict"
+            },
+            "type" : "array"
+          },
+          "id" : {
+            "description" : "The check's id",
+            "format" : "uuid",
+            "type" : "string"
+          },
+          "state" : {
+            "description" : "pending while the check runs; done with its conflicts; failed with a code",
+            "enum" : [ "pending", "done", "failed" ],
+            "type" : "string"
+          },
+          "version" : {
+            "description" : "The number of the artifact's version the check read; an older one than the artifact's newest means it was edited since",
+            "example" : 3,
+            "format" : "int32",
+            "minimum" : 1,
+            "type" : "integer"
+          }
+        },
+        "required" : [ "conflicts", "id", "state", "version" ],
+        "type" : "object"
+      },
+      "RuleCheckConflict" : {
+        "description" : "A rule record of the campaign's scope that the checked rule contradicts (contract 1.64.0)",
+        "properties" : {
+          "disagreement" : {
+            "description" : "One sentence, on one line, saying what the rule and the record disagree on",
+            "example" : "A regra remove os ataques de oportunidade que o livro concede.",
+            "maxLength" : 300,
+            "type" : "string"
+          },
+          "name" : {
+            "description" : "The record's name, as it was when the check ran",
+            "example" : "Ataque de Oportunidade",
+            "type" : "string"
+          },
+          "number" : {
+            "description" : "The conflict's number, from 1, in the order the check found them",
+            "example" : 1,
+            "format" : "int32",
+            "minimum" : 1,
+            "type" : "integer"
+          },
+          "recordId" : {
+            "description" : "The record's id: an extracted record's (its page is /search/records/{recordId} in the campaign) or an artifact's; the id setArtifactOverride takes",
+            "format" : "uuid",
+            "type" : "string"
+          },
+          "recordType" : {
+            "description" : "The key of the record's type",
+            "example" : "rule",
+            "pattern" : "^[a-z][a-z0-9_]{0,31}$",
+            "type" : "string"
+          },
+          "reference" : {
+            "$ref" : "#/components/schemas/TurnSourceReference",
+            "description" : "The record's source reference, stored by value when the check ran; removed is worked out as of this answer"
+          }
+        },
+        "required" : [ "disagreement", "name", "number", "recordId", "recordType", "reference" ],
+        "type" : "object"
+      },
+      "RuleCheckStarted" : {
+        "description" : "A rule check recorded (contract 1.64.0)",
+        "properties" : {
+          "id" : {
+            "description" : "The check's id",
+            "format" : "uuid",
+            "type" : "string"
+          }
+        },
+        "required" : [ "id" ],
+        "type" : "object"
+      },
       "SavedAnswer" : {
         "description" : "A saved answer (contract 1.32.0)",
         "properties" : {
@@ -4027,7 +4122,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.63.0"
+    "version" : "1.64.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
@@ -4965,6 +5060,61 @@
           }
         },
         "summary" : "The GM removes the relation between one of the account's campaigns' artifacts and a record (contract 1.51.0; 204, no body), whichever side made it: it shows on neither record any more. A record the artifact is not related to (unknown or malformed included) answers 204 too, so repeating it is safe. request.not_found (404) for a campaign that is not the account's, and for an artifact that is not this campaign's (unknown, another account's, another campaign's or malformed); none is told apart; session.required (401) without a session.",
+        "tags" : [ "artifacts" ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/artifacts/{artifactId}/rule-checks" : {
+      "post" : {
+        "operationId" : "startRuleCheck",
+        "parameters" : [ {
+          "description" : "The session token",
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The campaign's id",
+          "in" : "path",
+          "name" : "campaignId",
+          "required" : true,
+          "schema" : {
+            "format" : "uuid",
+            "type" : "string"
+          }
+        }, {
+          "description" : "The artifact's id",
+          "in" : "path",
+          "name" : "artifactId",
+          "required" : true,
+          "schema" : {
+            "format" : "uuid",
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "202" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RuleCheckStarted"
+                }
+              }
+            },
+            "description" : "The check is recorded"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "The GM checks one of the account's campaigns' rule artifacts against the rules in play (contract 1.64.0; 202, the check's id, no body sent): its newest version is checked, in the background, against the rule records of every tier of the campaign's scope (its stored settings), the campaign's and the shared artifacts included and the artifact itself left out. The artifact's ruleCheck is the newest check: pending until it ends, then done with its conflicts (a conflict with the record the artifact overrides is left out) or failed with a code. A new check replaces the artifact's earlier ones. Nothing of the rule or of any record changes, and an edit is never blocked. rule_check.not_rule (400) for an artifact whose newest version is not a rule; request.not_found (404) for a campaign that is not the account's, and for an artifact that is not this campaign's (unknown, another account's, another campaign's or malformed); none is told apart; an artifact shared into this campaign is not found here too; nothing is recorded then; session.required (401) without a session.",
         "tags" : [ "artifacts" ]
       }
     },

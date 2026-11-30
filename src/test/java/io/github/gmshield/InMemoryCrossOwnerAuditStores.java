@@ -6,6 +6,7 @@ import io.github.gmshield.artifacts.data.InMemoryArtifactReferenceStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactShareStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactVersionStore;
 import io.github.gmshield.conversations.data.InMemoryConversationStore;
+import io.github.gmshield.conversations.data.InMemoryRuleCheckStore;
 import io.github.gmshield.conversations.data.InMemorySearchStore;
 import io.github.gmshield.conversations.data.InMemoryTurnReferenceStore;
 import io.github.gmshield.jobs.data.InMemoryJobStorage;
@@ -51,7 +52,8 @@ final class InMemoryCrossOwnerAuditStores implements CrossOwnerAuditStores {
                  InMemoryArtifactShareStore artifactShares, InMemoryMaterialStore materials,
                  InMemoryUploadStorage uploads, InMemoryIndexStore index,
                  InMemoryConversationStore conversations, InMemoryTurnReferenceStore references,
-                 InMemorySearchStore searches, MutableClock clock, Vault vault) {
+                 InMemorySearchStore searches, InMemoryRuleCheckStore ruleChecks, MutableClock clock,
+                 Vault vault) {
     }
 
     private final Twins twins;
@@ -119,7 +121,8 @@ final class InMemoryCrossOwnerAuditStores implements CrossOwnerAuditStores {
      * removal (Story 5.1 part B), artifact reference (Story 5.4 part A), record relation (Story 5.5 part A), artifact
      * share (Story 5.6 part A); material, material version, material system, ingestion step, version file, page layer,
      * page outcome, passage, outline, page view, upload, index change, index removal; conversation and its deleting
-     * marks, turn, event batch, turn reference, search, search result; job and job output. Every owner's rows.
+     * marks, turn, event batch, turn reference, search, search result, rule check and rule check conflict (Story 7.5
+     * part A); job and job output. Every owner's rows.
      */
     @Override
     public Map<String, Map<Object, Object>> tables(Collection<UUID> owners) {
@@ -165,6 +168,8 @@ final class InMemoryCrossOwnerAuditStores implements CrossOwnerAuditStores {
         tables.put("turn reference", copy(twins.references().rows));
         tables.put("search", copy(twins.searches().searches));
         tables.put("search result", copy(twins.searches().results));
+        tables.put("rule check", copy(twins.ruleChecks().checks));
+        tables.put("rule check conflict", copy(twins.ruleChecks().conflicts));
         tables.put("job", copy(twins.jobs().rows));
         tables.put("job output", copy(twins.jobs().outputs));
         return tables;
