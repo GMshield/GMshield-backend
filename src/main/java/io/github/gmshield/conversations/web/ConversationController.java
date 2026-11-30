@@ -346,7 +346,7 @@ class ConversationController {
     }
 
     @Schema(name = "StoredTurn", requiredProperties = {"id", "question", "language", "createdAt", "events",
-        "bookmarked", "kind"},
+        "bookmarked", "kind", "partySet"},
             description = "A turn of a conversation with its stored events (contract 1.29.0). A turn whose"
             + " answer is still being written has no done or error event yet: its stream continues after the last"
             + " sequence")
@@ -364,14 +364,17 @@ class ConversationController {
             @JsonInclude(JsonInclude.Include.NON_NULL)
             @Schema(description = "Where the draft's save confirmation stands (contract 1.48.0). Present only on a"
                     + " draft that is done and neither stopped nor silent (the one kind of turn offered for saving);"
-                    + " absent on every other turn") SavingView saving) {
+                    + " absent on every other turn") SavingView saving,
+            @Schema(description = "Whether the campaign's party (its size or its level) was set when the turn was"
+                    + " asked (contract 1.63.0), read from the party frozen with the turn; false for a turn asked"
+                    + " before contract 1.61.0. A draft without it was not fitted to the party") boolean partySet) {
 
         static StoredTurnView of(Conversations.StoredTurn turn) {
             return new StoredTurnView(turn.id(), turn.question(), turn.language(), turn.createdAt().toString(),
                     turn.events().stream().map(event -> new StoredEventView(event.sequence(), event.type(),
                             JSON.convertValue(event.data(), OBJECT))).toList(), turn.bookmarked(),
                     turn.kind().word(), turn.saving() == null ? null : new SavingView(turn.saving().state().word(),
-                            turn.saving().artifactId()));
+                            turn.saving().artifactId()), turn.partySet());
         }
 
         @Override

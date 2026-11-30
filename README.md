@@ -2193,6 +2193,12 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     neither `knowledge` nor `artifacts`. Log line `knowledge.items_listed` (ids and counts: `filtered`, `offset`,
     `limit`, `found`, `ownArtifacts`, `sharedArtifacts`, `overridden`, `shown`, `total`). No migration, no internal
     contract or worker change. Deploy order: backend, then frontend.
+- **Loot and encounters that fit the party (`conversations`, Story 7.3, public contract 1.63.0).** Each `StoredTurn`
+  adds the required `partySet`: whether the party frozen with the turn (`turn.party_size`, `turn.party_level`, Story
+  7.1) holds a size or a level, read from whether either column is set (nothing is decrypted); a turn from before V57
+  reads false. The frontend shows, under a draft turn without it, that loot and encounters were not fitted to the party,
+  with a link to the campaign's overview. The fit itself is the worker's (its draft prompt and a second guidance
+  search); no migration and no internal contract change. Deploy order: worker, backend, frontend.
 
 - **The model setting (`limits`, Story 2.10, AD-18).** The one owner of the provider setting. `ModelSettings` reads
   the active provider (`GMSHIELD_MODEL_PROVIDER`: `azure-openai`, the default, `anthropic` or `openai`) and each

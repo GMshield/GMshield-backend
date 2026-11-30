@@ -355,10 +355,11 @@ public class Conversations {
     /**
      * A stored turn (Story 3.10): its question and language, when it was asked, and its stored events in order, each
      * with its data as the stream sends it ({@code done}'s built now from its references); from Story 5.3 part A, its
-     * kind; from Story 5.4 part A, its save state (null unless it is an offered draft).
+     * kind; from Story 5.4 part A, its save state (null unless it is an offered draft); from Story 7.3, whether the
+     * party frozen with it holds a size or a level ({@code partySet}: false for a turn asked before Story 7.1).
      */
     public record StoredTurn(UUID id, String question, String language, Instant createdAt, List<StoredEvent> events,
-                             boolean bookmarked, TurnKind kind, Saving saving) {
+                             boolean bookmarked, TurnKind kind, Saving saving, boolean partySet) {
         public StoredTurn {
             events = List.copyOf(events);
         }
@@ -733,7 +734,8 @@ public class Conversations {
         return new StoredTurn(row.id(), vault.decryptText(question(row.id(), row.ownerId()), row.question()),
                 row.language(), row.createdAt(), stored, row.bookmarkedAt() != null,
                 TurnKind.of(row.kind()).orElse(TurnKind.QUESTION),
-                offered(row, events, references) ? saving(row, gone) : null);
+                offered(row, events, references) ? saving(row, gone) : null,
+                row.partySize() != null || row.partyLevel() != null);
     }
 
     /**
