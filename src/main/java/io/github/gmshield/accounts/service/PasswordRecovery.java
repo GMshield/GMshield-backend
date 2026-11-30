@@ -11,6 +11,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
@@ -143,7 +144,7 @@ public class PasswordRecovery {
         // Hashed only once the link looked usable, so a dead link never pays the Argon2 cost.
         String passwordHash = vault.hashPassword(checked);
         byte[] hash = linkHash(token);
-        Optional<Account> reset = OwnerContext.callAs(accountId, () -> new TransactionTemplate(transactions.getObject())
+        Optional<Account> reset = Objects.requireNonNull(OwnerContext.callAs(accountId, () -> new TransactionTemplate(transactions.getObject())
                 .execute(status -> {
                     // Of two resets at once one only gets the link (GETDEL), and a change that came meanwhile (a new
                     // seal version) makes the compare-and-set fail. Redis is not part of the transaction: a reset that
@@ -167,8 +168,8 @@ public class PasswordRecovery {
                     }
                     audit.append(AUDIT_PASSWORD_RESET, accountId, details);
                     return Optional.of(account);
-                }));
-        if (reset == null || reset.isEmpty()) {
+                })), "a reset decides");
+        if (reset.isEmpty()) {
             throw new ApiException(AccountProblems.RECOVERY_INVALID);
         }
         int ended = sessions.endAll(accountId, SESSION_END_REASON);
