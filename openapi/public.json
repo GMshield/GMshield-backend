@@ -939,6 +939,20 @@
         "required" : [ "attemptToken", "termsAccepted", "username" ],
         "type" : "object"
       },
+      "ConfirmSignUp" : {
+        "properties" : {
+          "password" : {
+            "description" : "The password chosen at sign-up; a wrong one is request.password_wrong and the link stays usable",
+            "type" : "string"
+          },
+          "token" : {
+            "description" : "The token of the confirmation link",
+            "type" : "string"
+          }
+        },
+        "required" : [ "password", "token" ],
+        "type" : "object"
+      },
       "ContractVersion" : {
         "properties" : {
           "version" : {
@@ -3760,6 +3774,47 @@
         "required" : [ "attemptToken", "authorizationUrl", "expiresInSeconds" ],
         "type" : "object"
       },
+      "SignUpAvailability" : {
+        "properties" : {
+          "open" : {
+            "description" : "Whether password sign-up is open: when false, the sign-up and the confirmation answer request.sign_up_closed (404)",
+            "example" : true,
+            "type" : "boolean"
+          }
+        },
+        "required" : [ "open" ],
+        "type" : "object"
+      },
+      "SignUpRequest" : {
+        "properties" : {
+          "email" : {
+            "description" : "The email address the confirmation link goes to; at most 254 characters",
+            "type" : "string"
+          },
+          "language" : {
+            "default" : "pt-BR",
+            "description" : "The interface's language: the mail and the new account's first system and campaign are in it. Optional, pt-BR when absent",
+            "enum" : [ "pt-BR", "en" ],
+            "example" : "pt-BR",
+            "type" : "string"
+          },
+          "password" : {
+            "description" : "12 to 128 characters (code points, in NFC), not known from breaches",
+            "type" : "string"
+          },
+          "termsAccepted" : {
+            "description" : "The visitor accepted the terms of use and the privacy notice",
+            "type" : "boolean"
+          },
+          "username" : {
+            "description" : "3 to 24 characters: letters a to z in upper or lower case, digits, \"_\", \".\" and \"-\"; unique whatever the case, shown as typed",
+            "example" : "mestre_ana",
+            "type" : "string"
+          }
+        },
+        "required" : [ "email", "password", "termsAccepted", "username" ],
+        "type" : "object"
+      },
       "StoredTurn" : {
         "description" : "A turn of a conversation with its stored events (contract 1.29.0). A turn whose answer is still being written has no done or error event yet: its stream continues after the last sequence",
         "properties" : {
@@ -4338,7 +4393,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.67.0"
+    "version" : "1.68.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
@@ -9585,6 +9640,104 @@
         },
         "summary" : "Google's redirect, relayed with the attempt token: a session, or the username step next",
         "tags" : [ "sign-in" ]
+      }
+    },
+    "/api/v1/sign-up" : {
+      "get" : {
+        "operationId" : "getSignUpAvailability",
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SignUpAvailability"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Whether password sign-up is open",
+        "tags" : [ "sign-up" ]
+      },
+      "post" : {
+        "operationId" : "signUp",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/SignUpRequest"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "202" : {
+            "description" : "The mail is sent; the answer is the same whatever the address"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Sign up with a password: the same 202 whatever the address, and a mail to it (a confirmation link, or a notice that the address has an account)",
+        "tags" : [ "sign-up" ]
+      }
+    },
+    "/api/v1/sign-up/confirm" : {
+      "post" : {
+        "operationId" : "confirmSignUp",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/ConfirmSignUp"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/SessionGrant"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Confirm the address with the link and the password chosen at sign-up: the account becomes active and a session starts; the link then stops working",
+        "tags" : [ "sign-up" ]
       }
     },
     "/api/v1/systems" : {

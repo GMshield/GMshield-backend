@@ -3,7 +3,10 @@ package io.github.gmshield.accounts.service;
 import io.github.gmshield.shared.service.ApiProblem;
 import java.util.Map;
 
-/** The problems of sign-in and sessions. None carries content: the params are the username's limits only. */
+/**
+ * The problems of sign-up, sign-in and sessions. None carries content: the params are the username's and the
+ * password's limits only.
+ */
 public final class AccountProblems {
 
     public static final String CATEGORY_SESSION = "session";
@@ -21,6 +24,31 @@ public final class AccountProblems {
                     .withParams(Map.<String, Object>of("min", Usernames.MIN_LENGTH, "max", Usernames.MAX_LENGTH));
     public static final ApiProblem TERMS_REQUIRED =
             ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "terms_required", "Terms not accepted");
+    /** Password sign-up is not open (the switch is off): the sign-up and confirmation routes do not exist yet. */
+    public static final ApiProblem SIGN_UP_CLOSED =
+            ApiProblem.of(404, ApiProblem.CATEGORY_REQUEST, "sign_up_closed", "Sign-up closed");
+    public static final ApiProblem EMAIL_INVALID =
+            ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "email_invalid", "Email address invalid");
+    public static final ApiProblem PASSWORD_TOO_SHORT =
+            ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "password_too_short", "Password too short")
+                    .withParams(Map.<String, Object>of("min", PasswordRules.MIN_LENGTH));
+    public static final ApiProblem PASSWORD_TOO_LONG =
+            ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "password_too_long", "Password too long")
+                    .withParams(Map.<String, Object>of("max", PasswordRules.MAX_LENGTH));
+    /** The password is on the list of passwords known from breaches. */
+    public static final ApiProblem PASSWORD_BREACHED =
+            ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "password_breached", "Password known from breaches");
+    /** The password typed to confirm an address is not the one chosen at sign-up; the link stays usable. */
+    public static final ApiProblem PASSWORD_WRONG =
+            ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "password_wrong", "Password wrong");
+    /** A confirmation link that is malformed, unknown, expired or used already: nothing changes. */
+    public static final ApiProblem CONFIRMATION_INVALID =
+            ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "confirmation_invalid", "Confirmation link invalid");
+    /** The account's address is not confirmed yet: it cannot sign in. */
+    public static final ApiProblem ACCOUNT_UNCONFIRMED =
+            ApiProblem.of(403, ApiProblem.CATEGORY_REQUEST, "account_unconfirmed", "Account not confirmed");
+    /** The mail could not be sent (Gmail refused or did not answer); nothing about the address is said. */
+    public static final ApiProblem MAIL_UNAVAILABLE = ApiProblem.forStatus(503);
     /** No session, an unknown, ended, stale or reused one, or an account that is no longer active. */
     public static final ApiProblem SESSION_REQUIRED =
             ApiProblem.of(401, CATEGORY_SESSION, "required", "Session required");

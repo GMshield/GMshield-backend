@@ -40,6 +40,8 @@ class CrossOwnerRouteGuardTest extends HttpTestSupport {
             "/api/v1/sign-in/google", "a sign-in starts before any session",
             "/api/v1/sign-in/google/callback", "a sign-in goes on before any session",
             "/api/v1/sign-in/complete", "a sign-in ends by making the session",
+            "/api/v1/sign-up", "a password sign-up comes before any account (Story 8.1)",
+            "/api/v1/sign-up/confirm", "a confirmation link makes the account's first session (Story 8.1)",
             "/api/v1/session", "the session itself, checked by its own controller",
             "/api/v1/session/renewal", "the session itself, checked by its own controller",
             "/api/v1/me", "the session's own account, checked by its own controller",

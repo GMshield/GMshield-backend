@@ -52,6 +52,18 @@ gmshield:
     client-id: ${GMSHIELD_GOOGLE_CLIENT_ID}
     client-secret: ${GMSHIELD_GOOGLE_CLIENT_SECRET}
   public-url: ${GMSHIELD_PUBLIC_URL}
+  # Password sign-up (accounts module, Story 8.1): off unless GMSHIELD_PASSWORD_SIGN_UP=true, which StartupSettings
+  # accepts only beside the Gmail app password of the sender address (entered by hand in the server's backend.env).
+  # When off, the sign-up and confirmation routes answer request.sign_up_closed (404). Test mode turns it on.
+  sign-up:
+    password: ${GMSHIELD_PASSWORD_SIGN_UP:false}
+  # The mails of accounts (Story 8.1): Gmail's SMTP with STARTTLS, from the one sender address. Test mode replaces
+  # them with an in-memory outbox (accounts.service.MailStandIn) and reads none of these.
+  mail:
+    host: smtp.gmail.com
+    port: 587
+    from: resenhasecretarpg@gmail.com
+    app-password: ${GMSHIELD_MAIL_APP_PASSWORD:}
   # The frontend's service credential (Story 1.10): every /api/v1 call carries Authorization: Bearer <it>
   # (shared.web.ServiceCredentialFilter). A secret, written by GMshield-pipeline deploy/data-credentials.sh into
   # backend.env and frontend.env. Test mode uses the fixed value in application-test-mode.yaml.
@@ -132,6 +144,10 @@ management:
         include: health
       discovery:
         enabled: false
+  # The backend builds its own mail sender (accounts.service.MailConfiguration); its health never depends on Gmail.
+  health:
+    mail:
+      enabled: false
   endpoint:
     health:
       access: read-only

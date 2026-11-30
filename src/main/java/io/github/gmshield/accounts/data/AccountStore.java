@@ -1,20 +1,49 @@
 package io.github.gmshield.accounts.data;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 
 /** The table {@code account}. Lookups are exact, by id or by fingerprint: there is no text search. */
 public interface AccountStore {
 
-    /** What an insert met: the row was stored, its username was taken, or its id or Google id exists already. */
-    enum Insert { INSERTED, USERNAME_TAKEN, IDENTITY_EXISTS }
+    /**
+     * What an insert met: the row was stored, its username was taken, its id or Google id exists already, or (a
+     * password account, Story 8.1) another password account has its email address.
+     */
+    enum Insert { INSERTED, USERNAME_TAKEN, IDENTITY_EXISTS, EMAIL_TAKEN }
 
-    /** Stores a new row unless a unique key (id, Google id, username fingerprint) is taken; never throws for that. */
+    /** What a compare-and-set of the credentials met: done, the username held by another row, or a stale seal version. */
+    enum Update { UPDATED, USERNAME_TAKEN, STALE }
+
+    /**
+     * Stores a new row unless a unique key (id, Google id, username fingerprint, a password account's email
+     * fingerprint) is taken; never throws for that.
+     */
     Insert insert(AccountRow row);
 
     Optional<AccountRow> findById(UUID id);
 
     Optional<AccountRow> findByGoogleIdFingerprint(byte[] fingerprint);
+
+    /** The rows with this email fingerprint: at most one password account, and any Google accounts. */
+    List<AccountRow> findByEmailFingerprint(byte[] fingerprint);
+
+    /** Whether an account has this username fingerprint. */
+    boolean usernameTaken(byte[] usernameFingerprint);
+
+    /**
+     * Replaces the state, the confirmed flag and the seal of the row whose seal version is still
+     * {@code expectedSealVersion}. False when another change came first.
+     */
+    boolean updateState(AccountRow row, int expectedSealVersion);
+
+    /**
+     * Replaces the username, its fingerprint, the password hash and the seal of the row whose seal version is still
+     * {@code expectedSealVersion} (Story 8.1). {@code USERNAME_TAKEN} when another row holds the username fingerprint:
+     * on PostgreSQL a unique violation met at the same time leaves the transaction failed, so the caller ends it.
+     */
+    Update updateCredentials(AccountRow row, int expectedSealVersion);
 
     /**
      * Replaces the email address and the seal of the row whose seal version is still {@code expectedSealVersion}.
