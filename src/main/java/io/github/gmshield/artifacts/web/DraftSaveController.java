@@ -27,7 +27,8 @@ import org.springframework.web.bind.annotation.RestController;
  * of a conversation being deleted is {@code request.not_found} (404); one that is not offered for saving is
  * {@code conversation.turn_not_saveable} (409), and one saved already {@code conversation.turn_saved} (409). A value
  * outside its limits is {@code request.invalid} (400) naming its field, as a new artifact's. Nothing is stored on a
- * refusal. Every answer is {@code no-store}.
+ * refusal. Every answer is {@code no-store}. Story 7.5 part B (contract 1.65.0): the body may name a rule check made
+ * before the save and a record the new artifact overrides, as {@link ArtifactController} says for a new artifact.
  */
 @RestController
 @Tag(name = "artifacts")
@@ -52,11 +53,16 @@ class DraftSaveController {
                     pattern = "^[a-z][a-z0-9_]{0,31}$", example = "encounter") String recordType,
             @Schema(description = "The artifact's content, as Markdown: the draft's text as the GM left it, at most"
                     + " 20,000 code points after trimming. Absent or null: the draft's text as stored. The turn's own"
-                    + " text never changes", types = {"string", "null"}, maxLength = 20000) String content) {
+                    + " text never changes", types = {"string", "null"}, maxLength = 20000) String content,
+            @Schema(description = ArtifactController.RULE_CHECK_ID, types = {"string", "null"}, format = "uuid")
+            String ruleCheckId,
+            @Schema(description = ArtifactController.OVERRIDES, types = {"string", "null"}, format = "uuid")
+            String overrides) {
 
         @Override
         public String toString() {
-            return "SavedDraft[recordType=" + recordType + "]";
+            return "SavedDraft[recordType=" + recordType + ", ruleCheck=" + (ruleCheckId != null) + ", overrides="
+                    + (overrides != null) + "]";
         }
     }
 
@@ -75,7 +81,10 @@ class DraftSaveController {
             + " saving (an answer, or a draft still running, stopped, failed or silent); conversation.turn_saved (409)"
             + " for a draft saved already (as from another tab); request.not_found (404) for a turn that is not the"
             + " account's (unknown, another account's or malformed) or of a conversation being deleted; nothing is"
-            + " stored then. session.required (401) without a session.",
+            + " stored then. From contract 1.65.0 the body may name a check of the rule made before the save"
+            + " (ruleCheckId, linked or ignored, never refused) and a record the artifact overrides (overrides,"
+            + " refused as setArtifactOverride refuses it: artifact.override_target (400) or artifact.override_taken"
+            + " (409), and then nothing is stored). session.required (401) without a session.",
             parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER,
                     description = "The session token", schema = @Schema(type = "string")))
     ResponseEntity<ArtifactController.ArtifactView> saveDraft(
@@ -89,7 +98,8 @@ class DraftSaveController {
             throw new ApiException(ApiProblem.forStatus(400));
         }
         Artifacts.Artifact saved = artifacts.saveDraft(UUID.fromString(turnId), body.name(), body.recordType(),
-                body.content()).orElseThrow(() -> new ApiException(ApiProblem.forStatus(404)));
+                body.content(), ArtifactController.atSaveOf(body.ruleCheckId(), body.overrides()))
+                .orElseThrow(() -> new ApiException(ApiProblem.forStatus(404)));
         return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
                 .body(ArtifactController.ArtifactView.of(saved));
     }

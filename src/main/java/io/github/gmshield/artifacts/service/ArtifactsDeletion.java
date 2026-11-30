@@ -5,6 +5,7 @@ import io.github.gmshield.artifacts.data.ArtifactReferenceStore;
 import io.github.gmshield.artifacts.data.ArtifactShareStore;
 import io.github.gmshield.artifacts.data.ArtifactVersionRow;
 import io.github.gmshield.artifacts.data.ArtifactVersionStore;
+import io.github.gmshield.conversations.service.RuleChecks;
 import io.github.gmshield.jobs.service.Jobs;
 import io.github.gmshield.knowledge.service.ArtifactRecords;
 import io.github.gmshield.library.service.SystemDeletion;
@@ -13,6 +14,7 @@ import io.github.gmshield.shared.service.OwnerContext;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -57,6 +59,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * their latest claim lapse. Its removal takes every note the Shield holds, deleting ones included, as it takes one
  * artifact: one {@code index.artifact_removal} job each, then their rows; nothing is shared into a Shield, so no share
  * into anything goes but the notes' own.
+ *
+ * <p>Story 7.5 part A: every prepare also locks the {@code rule.check} jobs of the artifacts going
+ * ({@link RuleChecks#jobsOf}) with their index jobs, cancels the unended ones and counts their lapse, so no check runs
+ * on after its artifact; the check rows go with the artifacts' identities (V58's cascade).
  */
 @Service
 class ArtifactsDeletion implements SystemDeletionHandler {
@@ -73,12 +79,13 @@ class ArtifactsDeletion implements SystemDeletionHandler {
     private final ArtifactIndexing indexing;
     private final ArtifactIndexRemovals removals;
     private final Jobs jobs;
+    private final ObjectProvider<RuleChecks> ruleChecks;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final Clock clock;
 
     ArtifactsDeletion(ArtifactRecords records, ArtifactVersionStore versions, ArtifactReferenceStore references,
                       ArtifactShareStore shares, ArtifactIndexStore index, ArtifactIndexing indexing,
-                      ArtifactIndexRemovals removals, Jobs jobs,
+                      ArtifactIndexRemovals removals, Jobs jobs, ObjectProvider<RuleChecks> ruleChecks,
                       ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock) {
         this.records = records;
         this.versions = versions;
@@ -88,6 +95,7 @@ class ArtifactsDeletion implements SystemDeletionHandler {
         this.indexing = indexing;
         this.removals = removals;
         this.jobs = jobs;
+        this.ruleChecks = ruleChecks;
         this.transactions = transactions;
         this.clock = clock.getIfAvailable(Clock::systemUTC);
     }
@@ -121,8 +129,15 @@ class ArtifactsDeletion implements SystemDeletionHandler {
         }
         List<UUID> ids = going(going);
         int marked = going.ofOneShield() ? markNotesDeleting(ids) : 0;
-        Optional<Instant> lapse = jobs.claimLapse(indexing.jobsOf(ids));
+        // Story 7.5 part A: the artifacts' rule checks' jobs too, locked and cancelled (their rows go with the artifacts).
+        List<UUID> checkJobs = ruleChecks.getObject().jobsOf(ids);
+        List<UUID> locked = new ArrayList<>(indexing.jobsOf(ids));
+        locked.addAll(checkJobs);
+        Optional<Instant> lapse = jobs.claimLapse(locked);
         int cancelled = indexing.cancel(ids);
+        for (UUID jobId : jobs.unended(checkJobs)) {
+            cancelled += jobs.cancel(jobId) ? 1 : 0;
+        }
         going.about(log.atInfo().addKeyValue("ownerId", owner)).addKeyValue("artifacts", ids.size())
                 .addKeyValue("marked", marked).addKeyValue("cancelled", cancelled).log("artifacts.deletion_prepared");
         return lapse;

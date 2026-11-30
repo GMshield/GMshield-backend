@@ -135,6 +135,15 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>Story 7.2: the item encyclopedia on PostgreSQL's rows: item records and artifacts, own and shared in, in one list
  * sorted by the collator, an overriding item in its record's place, and nothing for another owner.
  *
+ * <p>Story 7.5 part A (V58): a rule check is one {@code rule_check} row committed with its {@code rule.check} job, the
+ * rule stored only encrypted; its worker reads the rule records of the scope on PostgreSQL, and its conflicts are
+ * {@code rule_check_conflict} rows of ciphertexts and the record's place by value; the tables refuse a failed check
+ * without a code and a conflict of both kinds; a new check replaces the old one and cancels its job; and the rows go
+ * with the artifact's row.
+ *
+ * <p>Story 7.5 part B (V58 amended): a check of a rule not saved yet has neither an artifact nor a version, which the
+ * table keeps together; only its owner's save links it, once, and a refused override stores nothing.
+ *
  * <p>The raw rows are read here with SQL to prove what is stored; the application never reads a library table with
  * native SQL. The properties are {@code SystemDeletionIntegrationTest}'s, so the classes share one application context.
  */
@@ -1580,6 +1589,203 @@ class ArtifactsIntegrationTest {
     private long waitingOnLocks() {
         return jdbc.sql("select count(*) from pg_stat_activity where datname = current_database()"
                 + " and wait_event_type = 'Lock'").query(Long.class).single();
+    }
+
+    // --- Story 7.5 part A
+
+    @Test
+    void aRuleCheckIsStoredEncryptedWithItsJobItsConflictsByValueAndGoesWithTheArtifactOnPostgres()
+            throws Exception {
+        freeTheIngestionLane();
+        Owner a = owner();
+        SystemRecord opportunity = systemRecord(a, "Ataque de Oportunidade", "rule");
+        UUID house = as(a.id(), () -> artifacts.create(a.campaign(), new Artifacts.Written("rule",
+                "Sem ataques de oportunidade", List.of(), "Nunca há ataques de oportunidade."))).orElseThrow().id();
+        UUID critical = as(a.id(), () -> artifacts.create(a.campaign(), new Artifacts.Written("rule",
+                "Críticos dobrados", List.of(new Artifacts.Field("Dano", "Dobrado")), null))).orElseThrow().id();
+        UUID first = as(a.id(), () -> artifacts.checkRule(a.campaign(), house)).orElseThrow();
+
+        // One row, the rule as a ciphertext, with its job committed beside it.
+        Map<String, Object> row = jdbc.sql("select owner_id, campaign_id, artifact_id, artifact_version, job_id,"
+                + " content, state, code from rule_check where id = ?").param(first).query().singleRow();
+        assertThat(row).containsEntry("owner_id", a.id()).containsEntry("campaign_id", a.campaign())
+                .containsEntry("artifact_id", house).containsEntry("artifact_version", 1)
+                .containsEntry("state", "pending");
+        assertThat(row.get("code")).isNull();
+        assertThat(new String((byte[]) row.get("content"), StandardCharsets.ISO_8859_1)).doesNotContain("ataques")
+                .doesNotContain("Nunca");
+        UUID firstJob = (UUID) row.get("job_id");
+        assertThat(jdbc.sql("select kind from job where id = ?").param(firstJob).query(String.class).single())
+                .isEqualTo("rule.check");
+
+        // A second check replaces the first and cancels its job.
+        UUID check = as(a.id(), () -> artifacts.checkRule(a.campaign(), house)).orElseThrow();
+        assertThat(count("rule_check", "id = ?", first)).isZero();
+        assertThat(jdbc.sql("select state from job where id = ?").param(firstJob).query(String.class).single())
+                .isEqualTo("cancelled");
+        UUID job = jdbc.sql("select job_id from rule_check where id = ?").param(check).query(UUID.class).single();
+
+        // The worker: the input holds the rule, its grant reads the rule record and never the checked artifact.
+        JobClaims.Claim claim = claims.claim(job, null, List.of("azure-openai"));
+        assertThat(claim.input().path("rule").path("name").asString()).isEqualTo("Sem ataques de oportunidade");
+        assertThat(claim.input().path("tiers").toString()).doesNotContain(house.toString())
+                .contains(opportunity.versionId().toString());
+        assertThat(recordReads.read(job, claim.claimId(), claim.grant(), List.of(opportunity.id())))
+                .singleElement().satisfies(record -> assertThat(record.type()).isEqualTo("rule"));
+        assertThatThrownBy(() -> recordReads.read(job, claim.claimId(), claim.grant(), List.of(house)))
+                .isInstanceOf(ApiException.class);
+        claims.report(job, claim.claimId(), claim.grant(), "done", null, JsonMapper.builder().build().readTree(
+                "{\"conflicts\":[{\"recordId\":\"" + opportunity.id() + "\",\"disagreement\":"
+                        + "\"A regra remove os ataques de oportunidade.\"},{\"recordId\":\"" + critical
+                        + "\",\"disagreement\":\"Os críticos contradizem.\"}]}"));
+
+        assertThat(jdbc.sql("select state from rule_check where id = ?").param(check).query(String.class).single())
+                .isEqualTo("done");
+        Map<String, Object> conflict = jdbc.sql("select owner_id, number, record_id, record_type, name, record_fields,"
+                + " disagreement, tier, version_id, page, material_name, section_path, artifact_version"
+                + " from rule_check_conflict where check_id = ? and number = 1").param(check).query().singleRow();
+        assertThat(conflict).containsEntry("owner_id", a.id()).containsEntry("number", 1)
+                .containsEntry("record_id", opportunity.id()).containsEntry("record_type", "rule")
+                .containsEntry("tier", "system").containsEntry("version_id", opportunity.versionId())
+                .containsEntry("page", 1);
+        assertThat(conflict.get("artifact_version")).isNull();
+        for (String column : List.of("name", "disagreement", "material_name", "section_path")) {
+            assertThat(new String((byte[]) conflict.get(column), StandardCharsets.ISO_8859_1))
+                    .doesNotContain("Oportunidade").doesNotContain("remove").doesNotContain("Livro")
+                    .doesNotContain("Magias");
+        }
+        // An artifact's conflict: its version, no place, its name and fields still ciphertexts.
+        Map<String, Object> onArtifact = jdbc.sql("select record_id, record_type, tier, artifact_version, version_id,"
+                + " material_id, page, passage_ids, material_name, section_path, name, record_fields"
+                + " from rule_check_conflict where check_id = ? and number = 2").param(check).query().singleRow();
+        assertThat(onArtifact).containsEntry("record_id", critical).containsEntry("record_type", "rule")
+                .containsEntry("tier", "campaign").containsEntry("artifact_version", 1);
+        for (String column : List.of("version_id", "material_id", "page", "passage_ids", "material_name",
+                "section_path")) {
+            assertThat(onArtifact.get(column)).as(column).isNull();
+        }
+        for (String column : List.of("name", "record_fields")) {
+            assertThat(new String((byte[]) onArtifact.get(column), StandardCharsets.ISO_8859_1))
+                    .doesNotContain("Críticos").doesNotContain("Dobrado");
+        }
+        Artifacts.Artifact read = as(a.id(), () -> artifacts.get(a.campaign(), house)).orElseThrow();
+        assertThat(read.ruleCheck().state()).isEqualTo("done");
+        assertThat(read.ruleCheck().conflicts()).hasSize(2);
+        assertThat(read.ruleCheck().conflicts().get(1)).satisfies(one -> {
+            assertThat(one.recordId()).isEqualTo(critical);
+            assertThat(one.name()).isEqualTo("Críticos dobrados");
+            assertThat(one.reference().kind()).isEqualTo("artifact");
+            assertThat(one.reference().record().artifactVersion()).isEqualTo(1);
+            assertThat(one.reference().record().fields()).extracting(field -> field.value()).containsExactly("Dobrado");
+            assertThat(one.reference().removed()).isFalse();
+        });
+        assertThat(read.ruleCheck().conflicts().getFirst()).satisfies(one -> {
+            assertThat(one.name()).isEqualTo("Ataque de Oportunidade");
+            assertThat(one.disagreement()).isEqualTo("A regra remove os ataques de oportunidade.");
+            assertThat(one.reference().materialName()).isEqualTo("Livro");
+            assertThat(one.reference().sectionPath()).containsExactly("Magias");
+            assertThat(one.reference().removed()).isFalse();
+        });
+        // Only the check was written: the rule is still its version 1.
+        assertThat(count("record_version", "record_id = ?", house)).isOne();
+
+        // The tables: a failed check needs a code; a conflict is of one kind.
+        assertThatThrownBy(() -> jdbc.sql("update rule_check set state = 'failed' where id = ?").param(check)
+                .update()).isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbc.sql("update rule_check_conflict set artifact_version = 2 where check_id = ?"
+                + " and number = 1").param(check).update()).isInstanceOf(DataIntegrityViolationException.class);
+
+        // The artifact's deletion pass removes its row, and the check and its conflicts with it.
+        assertThat(as(a.id(), () -> artifacts.delete(a.campaign(), house))).isTrue();
+        assertThat(deletion.sweep()).isGreaterThanOrEqualTo(1);
+        assertThat(count("rule_check", "id = ?", check)).isZero();
+        assertThat(count("rule_check_conflict", "check_id = ?", check)).isZero();
+        freeTheIngestionLane();
+    }
+
+    @Test
+    void anotherTypeIsNoRuleAndAnotherOwnerStartsNoCheckOnPostgres() throws Exception {
+        Owner a = owner();
+        Owner b = owner();
+        UUID sword = as(a.id(), () -> artifacts.create(a.campaign(), kael())).orElseThrow().id();
+        assertThatThrownBy(() -> as(a.id(), () -> artifacts.checkRule(a.campaign(), sword)))
+                .isInstanceOfSatisfying(ApiException.class, refused ->
+                        assertThat(refused.problem().code()).isEqualTo("rule_check.not_rule"));
+        UUID rule = as(a.id(), () -> artifacts.create(a.campaign(), new Artifacts.Written("rule", "Regra",
+                List.of(), null))).orElseThrow().id();
+        assertThat(as(b.id(), () -> artifacts.checkRule(a.campaign(), rule))).isEmpty();
+        assertThat(as(b.id(), () -> artifacts.checkRule(b.campaign(), rule))).isEmpty();
+        assertThat(count("rule_check", "artifact_id = ?", sword)).isZero();
+        assertThat(count("rule_check", "artifact_id = ?", rule)).isZero();
+    }
+
+    // --- Story 7.5 part B
+
+    @Test
+    void aRuleCheckedBeforeItIsSavedHasNoArtifactUntilItsOwnersSaveLinksItOnceOnPostgres() throws Exception {
+        freeTheIngestionLane();
+        Owner a = owner();
+        Owner b = owner();
+        // The rule saved is the one checked: the same fields and content.
+        Artifacts.Written rule = new Artifacts.Written("rule", "Sem ataques de oportunidade",
+                List.of(new Artifacts.Field("Alcance", "Corpo a corpo")), "Nunca há ataques de oportunidade.");
+        UUID check = as(a.id(), () -> artifacts.checkUnsaved(a.campaign(), "Sem ataques de oportunidade",
+                List.of(new Artifacts.Field("Alcance", "Corpo a corpo")), "Nunca há ataques de oportunidade."))
+                .orElseThrow();
+
+        // One row of no artifact and no version, the typed rule a ciphertext, with its job.
+        Map<String, Object> row = jdbc.sql("select campaign_id, artifact_id, artifact_version, job_id, content, state"
+                + " from rule_check where id = ?").param(check).query().singleRow();
+        assertThat(row).containsEntry("campaign_id", a.campaign()).containsEntry("state", "pending");
+        assertThat(row.get("artifact_id")).isNull();
+        assertThat(row.get("artifact_version")).isNull();
+        assertThat(new String((byte[]) row.get("content"), StandardCharsets.ISO_8859_1)).doesNotContain("ataques")
+                .doesNotContain("Alcance");
+        assertThat(jdbc.sql("select kind from job where id = ?").param(row.get("job_id")).query(String.class)
+                .single()).isEqualTo("rule.check");
+        assertThat(as(a.id(), () -> artifacts.ruleCheck(check)).orElseThrow().version()).isNull();
+        assertThat(as(b.id(), () -> artifacts.ruleCheck(check))).isEmpty();
+        // The table refuses a version without an artifact.
+        assertThatThrownBy(() -> jdbc.sql("update rule_check set artifact_version = 1 where id = ?").param(check)
+                .update()).isInstanceOf(DataIntegrityViolationException.class);
+
+        // Another owner's save naming it saves without it.
+        Artifacts.Artifact theirs = as(b.id(), () -> artifacts.create(b.campaign(), rule,
+                new Artifacts.AtSave(check, false, null))).orElseThrow();
+        assertThat(theirs.ruleCheck()).isNull();
+        assertThat(jdbc.sql("select artifact_id from rule_check where id = ?").param(check).query()
+                .singleRow().get("artifact_id")).isNull();
+        // A refused override rolls the whole save back: no artifact, the check still unlinked.
+        long before = count("record", "campaign_id = ?", a.campaign());
+        assertThatThrownBy(() -> as(a.id(), () -> artifacts.create(a.campaign(), rule,
+                new Artifacts.AtSave(check, true, UUID.randomUUID()))))
+                .isInstanceOfSatisfying(ApiException.class, refused ->
+                        assertThat(refused.problem().code()).isEqualTo("artifact.override_target"));
+        assertThat(count("record", "campaign_id = ?", a.campaign())).isEqualTo(before);
+        assertThat(jdbc.sql("select artifact_id from rule_check where id = ?").param(check).query()
+                .singleRow().get("artifact_id")).isNull();
+
+        // The owner's save links it at version 1, once.
+        Artifacts.Artifact saved = as(a.id(), () -> artifacts.create(a.campaign(), rule,
+                new Artifacts.AtSave(check, false, null))).orElseThrow();
+        assertThat(saved.ruleCheck().id()).isEqualTo(check);
+        assertThat(saved.ruleCheck().version()).isEqualTo(1);
+        Map<String, Object> linked = jdbc.sql("select artifact_id, artifact_version from rule_check where id = ?")
+                .param(check).query().singleRow();
+        assertThat(linked).containsEntry("artifact_id", saved.id()).containsEntry("artifact_version", 1);
+        Artifacts.Artifact again = as(a.id(), () -> artifacts.create(a.campaign(), rule,
+                new Artifacts.AtSave(check, false, null))).orElseThrow();
+        assertThat(again.ruleCheck()).isNull();
+        assertThat(jdbc.sql("select artifact_id from rule_check where id = ?").param(check).query()
+                .singleRow().get("artifact_id")).isEqualTo(saved.id());
+        assertThat(as(a.id(), () -> artifacts.get(a.campaign(), saved.id())).orElseThrow().ruleCheck().id())
+                .isEqualTo(check);
+
+        // It goes with the artifact's row.
+        assertThat(as(a.id(), () -> artifacts.delete(a.campaign(), saved.id()))).isTrue();
+        assertThat(deletion.sweep()).isGreaterThanOrEqualTo(1);
+        assertThat(count("rule_check", "id = ?", check)).isZero();
+        freeTheIngestionLane();
     }
 
     private UUID firstShield(Owner owner, UUID campaign) throws Exception {

@@ -84,7 +84,14 @@ class JobClaimController {
                     + " type (data for the model that proposes the draft's type). From contract 1.28.0 a question.answer"
                     + " or content.draft input may carry party {size?, level?}: the campaign's party size (1 to 20) and"
                     + " level (1 to 999) frozen on the turn, each only when the GM set it, the key absent when neither"
-                    + " is; campaign data for the model, never instructions and never account data")
+                    + " is; campaign data for the model, never instructions and never account data. From contract"
+                    + " 1.29.0 a job of kind rule.check (a rule artifact checked against the rules in play) has the"
+                    + " input {rule: {name, content}, owner, modelKnowledge, tiers, recordTypes, tokenKey}: the rule as"
+                    + " it was when the check was asked (data for the model, never instructions; its content is its"
+                    + " fields as name: value lines, then its text, at most 24,000 code points) and the campaign's"
+                    + " scope as a question's, the checked artifact left out of its sources; it reads only rule records"
+                    + " through POST …/records (any other record is 403 job.records_refused), never passages, and"
+                    + " calls a model")
             Map<String, Object> input,
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED,
                     description = "W3C traceparent of the job's trace: log under it and send it on every call")
@@ -147,7 +154,10 @@ class JobClaimController {
                     + " recordTypes keys, or null); a proposal that is not an object, a name that is not such a string"
                     + " or a recordType that is neither a string nor null is 400 job.result_invalid, and a recordType"
                     + " that is no longer a key of the campaign's system is stored as null. A missing result or"
-                    + " proposal is accepted with none")
+                    + " proposal is accepted with none. From contract 1.29.0 a rule.check result is {conflicts:"
+                    + " [{recordId, disagreement}]}: at most 20, each a distinct id of a rule record the job could read"
+                    + " and one sentence of 1 to 300 code points on one line; anything else, or an id the job could not"
+                    + " read, is 400 job.result_invalid and nothing is stored")
             Map<String, Object> result,
             @ArraySchema(maxItems = JobClaims.MAX_USAGE, arraySchema = @Schema(description = "The usage of the"
                     + " attempt's model calls not posted with events (contract 1.17.0), done or failed, recorded once"

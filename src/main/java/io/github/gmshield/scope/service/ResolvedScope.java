@@ -59,6 +59,23 @@ public final class ResolvedScope {
     }
 
     /**
+     * This scope without the artifact {@code artifactId} (Story 7.5 part A: a rule check never checks a rule against
+     * itself): the same sources, pending passages and record types, and the same artifacts but that one, whether it is
+     * the campaign's or shared into it. The same scope when it holds no such artifact.
+     */
+    public ResolvedScope without(UUID artifactId) {
+        if (!artifacts.contains(artifactId) && !shared.contains(artifactId)) {
+            return this;
+        }
+        Set<UUID> ownLeft = new LinkedHashSet<>(artifacts);
+        ownLeft.remove(artifactId);
+        Set<UUID> sharedLeft = new LinkedHashSet<>(shared);
+        sharedLeft.remove(artifactId);
+        return new ResolvedScope(ownerId, campaignId, settings, sources, pending, materialOf, recordTypes, ownLeft,
+                sharedLeft);
+    }
+
+    /**
      * The ids of the campaign's artifacts (Story 5.1 part B), campaign-tier sources of a question only; none when the
      * campaign tier is off.
      */

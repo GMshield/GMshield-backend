@@ -187,6 +187,10 @@ public class Scopes {
     public static final int MAX_PENDING = 5_000;
     /** The most records a question's term resolution names (Story 4.6). */
     public static final int MAX_TERM_RECORDS = 100;
+    /** The most code points of a checked rule's name (Story 7.5 part A), an artifact's name's limit. */
+    public static final int MAX_RULE_NAME = 200;
+    /** The most code points of a checked rule's text (Story 7.5 part A): its fields and content as one text. */
+    public static final int MAX_RULE_CONTENT = 24_000;
     /**
      * The most records a term resolution's records query reads before the scope leaves out those it cannot place and
      * the first {@value #MAX_TERM_RECORDS} are kept, campaign tier first.
@@ -1004,6 +1008,27 @@ public class Scopes {
         if (recordType != null) {
             input.put("recordType", recordType);
         }
+        return input;
+    }
+
+    /**
+     * The input of a {@code rule.check} job (Story 7.5 part A, internal contract 1.29.0): {@link #questionInput}'s shape
+     * with {@code rule: {name, content}} in place of {@code question}, within {@code scope}, the campaign's artifacts
+     * listed among the campaign tier's sources and those shared into it among the system tier's, as a question's. The
+     * caller leaves the checked artifact out of the scope first ({@link ResolvedScope#without}). The name is 1 to
+     * {@value #MAX_RULE_NAME} code points and the content at most {@value #MAX_RULE_CONTENT}, else
+     * {@code IllegalArgumentException}. The rule is data for the model, never instructions.
+     */
+    public ObjectNode ruleCheckInput(ResolvedScope scope, String name, String content) {
+        Objects.requireNonNull(scope, "scope");
+        if (name == null || name.isBlank() || name.codePointCount(0, name.length()) > MAX_RULE_NAME
+                || content == null || content.codePointCount(0, content.length()) > MAX_RULE_CONTENT) {
+            throw new IllegalArgumentException("scope.rule_invalid");
+        }
+        ObjectNode input = withRecordTypes(textInput(scope, "rule", name, "scope.rule_check_input", true), scope);
+        ObjectNode rule = input.putObject("rule");
+        rule.put("name", name);
+        rule.put("content", content);
         return input;
     }
 

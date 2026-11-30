@@ -8,6 +8,7 @@ import io.github.gmshield.artifacts.data.ArtifactVersionRow;
 import io.github.gmshield.artifacts.data.ArtifactVersionStore;
 import io.github.gmshield.artifacts.data.VersionTaken;
 import io.github.gmshield.conversations.service.Conversations;
+import io.github.gmshield.conversations.service.RuleChecks;
 import io.github.gmshield.conversations.service.TurnReference;
 import io.github.gmshield.knowledge.service.ArtifactRecords;
 import io.github.gmshield.knowledge.service.RecordRelations;
@@ -199,6 +200,7 @@ public class Artifacts {
     private final ArtifactIndexing indexing;
     private final Scopes scopes;
     private final ObjectProvider<Conversations> conversations;
+    private final ObjectProvider<RuleChecks> ruleChecks;
     private final ObjectProvider<SystemDeletion> deletions;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final Clock clock;
@@ -206,7 +208,8 @@ public class Artifacts {
     Artifacts(ArtifactRecords records, RecordRelations relations, ArtifactVersionStore versions,
               ArtifactReferenceStore references, ArtifactShareStore shares, ArtifactSources sources,
               Library library, Shields shields, Vault vault, ArtifactIndexing indexing, Scopes scopes,
-              ObjectProvider<Conversations> conversations, ObjectProvider<SystemDeletion> deletions,
+              ObjectProvider<Conversations> conversations, ObjectProvider<RuleChecks> ruleChecks,
+              ObjectProvider<SystemDeletion> deletions,
               ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock) {
         this.records = records;
         this.relations = relations;
@@ -220,6 +223,7 @@ public class Artifacts {
         this.indexing = indexing;
         this.scopes = scopes;
         this.conversations = conversations;
+        this.ruleChecks = ruleChecks;
         this.deletions = deletions;
         this.transactions = transactions;
         this.clock = clock.getIfAvailable(Clock::systemUTC);
@@ -256,12 +260,14 @@ public class Artifacts {
      * (empty for an artifact written by hand), (Story 5.5 part A) the record it overrides (null for none) and (part B)
      * the records it is related to, oldest first (empty for none), and (Story 5.6 part A) the campaigns it is shared
      * with, by name (empty for none, and in a read from a campaign it is shared into) and, in such a read, the campaign
-     * it is shared from (null otherwise). {@code toString} names ids and counts only.
+     * it is shared from (null otherwise), and (Story 7.5 part A) its newest rule check ({@link RuleChecks#latest}; null
+     * for none, and in a read from a campaign it is shared into). {@code toString} names ids and counts only.
      */
     public record Artifact(UUID id, UUID campaignId, String recordType, String name, List<Field> fields,
                            String content, int version, int currentVersion, Instant createdAt, UUID conversationId,
                            List<TurnReference> references, Overridden overrides, List<RecordRelations.Related> related,
-                           List<SharedWith> sharedWith, SharedFrom sharedFrom, UUID shieldId) {
+                           List<SharedWith> sharedWith, SharedFrom sharedFrom, UUID shieldId,
+                           RuleChecks.Check ruleCheck) {
         public Artifact {
             fields = List.copyOf(fields);
             references = List.copyOf(references);
@@ -277,37 +283,43 @@ public class Artifacts {
                         int version, int currentVersion, Instant createdAt, UUID conversationId,
                         List<TurnReference> references, UUID shieldId) {
             this(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt, conversationId,
-                    references, null, List.of(), List.of(), null, shieldId);
+                    references, null, List.of(), List.of(), null, shieldId, null);
         }
 
         /** This artifact with no conversation (Story 5.4 part B: the one it was saved from is not ready). */
         Artifact unlinked() {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    null, references, overrides, related, sharedWith, sharedFrom, shieldId);
+                    null, references, overrides, related, sharedWith, sharedFrom, shieldId, ruleCheck);
         }
 
         /** This artifact with its references (Story 5.4 part A). */
         Artifact withReferences(List<TurnReference> found) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    conversationId, found, overrides, related, sharedWith, sharedFrom, shieldId);
+                    conversationId, found, overrides, related, sharedWith, sharedFrom, shieldId, ruleCheck);
         }
 
         /** This artifact with the record it overrides (Story 5.5 part A; null for none). */
         Artifact withOverride(Overridden mark) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    conversationId, references, mark, related, sharedWith, sharedFrom, shieldId);
+                    conversationId, references, mark, related, sharedWith, sharedFrom, shieldId, ruleCheck);
         }
 
         /** This artifact with the records it is related to (Story 5.5 part B). */
         Artifact withRelated(List<RecordRelations.Related> found) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    conversationId, references, overrides, found, sharedWith, sharedFrom, shieldId);
+                    conversationId, references, overrides, found, sharedWith, sharedFrom, shieldId, ruleCheck);
         }
 
         /** This artifact with the campaigns it is shared with (Story 5.6 part A). */
         Artifact withSharedWith(List<SharedWith> found) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    conversationId, references, overrides, related, found, sharedFrom, shieldId);
+                    conversationId, references, overrides, related, found, sharedFrom, shieldId, ruleCheck);
+        }
+
+        /** This artifact with its newest rule check (Story 7.5 part A; null for none). */
+        Artifact withRuleCheck(RuleChecks.Check check) {
+            return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
+                    conversationId, references, overrides, related, sharedWith, sharedFrom, shieldId, check);
         }
 
         /**
@@ -317,7 +329,7 @@ public class Artifacts {
          */
         Artifact sharedFrom(SharedFrom from) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    null, references, null, List.of(), List.of(), Objects.requireNonNull(from, "from"), null);
+                    null, references, null, List.of(), List.of(), Objects.requireNonNull(from, "from"), null, null);
         }
 
         @Override
@@ -427,11 +439,22 @@ public class Artifacts {
      * when the campaign is not the owner's or not readable (nothing is stored then).
      */
     public Optional<Artifact> create(UUID campaignId, Written written) {
+        return create(campaignId, written, AtSave.NONE);
+    }
+
+    /**
+     * {@link #create(UUID, Written)}, with what the save names besides (Story 7.5 part B, {@link AtSave}): the rule
+     * check to link, and the record the new artifact overrides, marked in the same transaction (a refused target
+     * refuses the whole save, and nothing is stored).
+     */
+    public Optional<Artifact> create(UUID campaignId, Written written, AtSave atSave) {
         UUID owner = OwnerContext.require();
         Optional<Artifact> created = writing(() -> library.campaign(campaignId)
-                .map(campaign -> created(campaign, written, null, List.of(), owner, null)));
+                .map(campaign -> atSave(created(campaign, written, null, List.of(), owner, null), atSave)));
         log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
                 .addKeyValue("found", created.isPresent())
+                .addKeyValue("ruleCheck", atSave.ruleCheckId() != null)
+                .addKeyValue("overrides", atSave.overrides() != null)
                 .addKeyValue("artifactId", created.map(Artifact::id).orElse(null))
                 .addKeyValue("fields", created.map(artifact -> artifact.fields().size()).orElse(0))
                 .addKeyValue("content", created.map(artifact -> artifact.content() != null).orElse(false))
@@ -510,12 +533,20 @@ public class Artifacts {
      * conversation's campaign is not readable (nothing is stored then).
      */
     public Optional<Artifact> saveDraft(UUID turnId, String name, String recordType, String content) {
+        return saveDraft(turnId, name, recordType, content, AtSave.NONE);
+    }
+
+    /**
+     * {@link #saveDraft(UUID, String, String, String)}, with what the save names besides (Story 7.5 part B), as
+     * {@link #create(UUID, Written, AtSave)} says.
+     */
+    public Optional<Artifact> saveDraft(UUID turnId, String name, String recordType, String content, AtSave atSave) {
         UUID owner = OwnerContext.require();
         Optional<Artifact> saved = writing(() -> {
             Conversations.Saveable saveable = conversations.getObject().saveable(turnId);
             Written written = new Written(recordType, name, List.of(), content == null ? saveable.draft() : content);
-            Optional<Artifact> created = library.campaign(saveable.campaignId()).map(campaign -> created(campaign,
-                    written, saveable.conversationId(), saveable.sources(), owner, null));
+            Optional<Artifact> created = library.campaign(saveable.campaignId()).map(campaign -> atSave(
+                    created(campaign, written, saveable.conversationId(), saveable.sources(), owner, null), atSave));
             created.ifPresent(artifact -> conversations.getObject().markSaved(saveable, artifact.id()));
             return created;
         });
@@ -523,8 +554,47 @@ public class Artifacts {
                 .addKeyValue("found", saved.isPresent())
                 .addKeyValue("artifactId", saved.map(Artifact::id).orElse(null))
                 .addKeyValue("edited", content != null)
+                .addKeyValue("ruleCheck", atSave.ruleCheckId() != null)
+                .addKeyValue("overrides", atSave.overrides() != null)
                 .addKeyValue("references", saved.map(artifact -> artifact.references().size()).orElse(0))
                 .log("artifacts.draft_saved");
+        return saved;
+    }
+
+    /**
+     * What a save names besides the artifact (Story 7.5 part B): the rule check of its text to link to it
+     * ({@code ruleCheckId}; null for none) and whether it overrides a record ({@code override}, then {@code overrides}
+     * the record's id, null for a malformed one, which is refused as any other target). {@code toString} names ids
+     * only.
+     */
+    public record AtSave(UUID ruleCheckId, boolean override, UUID overrides) {
+
+        /** A save that names nothing besides. */
+        public static final AtSave NONE = new AtSave(null, false, null);
+    }
+
+    /**
+     * {@code created} with what the save names besides (Story 7.5 part B), in the caller's transaction: first its mark
+     * ({@link RecordRelations#override}, refused as {@link #override} is, which rolls the whole save back), then, for
+     * a rule, its check linked at version 1 ({@link RuleChecks#link}: a check that is not an unlinked one of the owner
+     * and of this campaign, made of this rule's own text, is ignored, never refused). Answers the artifact with its mark
+     * and its check.
+     */
+    private Artifact atSave(Artifact created, AtSave atSave) {
+        Artifact saved = created;
+        if (atSave.override()) {
+            RecordRelations.Mark mark = relations.override(created.campaignId(), created.id(), atSave.overrides())
+                    .orElseThrow(() -> new IllegalStateException("artifacts.created_not_live"));
+            saved = saved.withOverride(Overridden.of(mark));
+        }
+        if (atSave.ruleCheckId() != null && RuleChecks.RULE.equals(created.recordType())) {
+            RuleChecks checks = ruleChecks.getObject();
+            if (checks.link(atSave.ruleCheckId(), created.campaignId(), created.id(), created.version(),
+                    ruleText(created))) {
+                saved = saved.withRuleCheck(checks.latest(created.campaignId(), created.id(),
+                        saved.overrides() == null ? null : saved.overrides().recordId()).orElse(null));
+            }
+        }
         return saved;
     }
 
@@ -753,6 +823,83 @@ public class Artifacts {
                 .addKeyValue("shown", found.map(page -> page.items().size()).orElse(0))
                 .addKeyValue("total", found.map(VersionPage::total).orElse(0L)).log("artifacts.versions_listed");
         return found;
+    }
+
+    /**
+     * The GM checks the owner's rule artifact {@code artifactId} of the campaign {@code campaignId} against the rules in
+     * play (Story 7.5 part A): in one transaction, its newest version is read and its check recorded
+     * ({@link RuleChecks#create}: the name, and the text made of its fields, one {@code name: value} line each, then its
+     * content), with its job. Answers the check's id; empty when the campaign is not the owner's or not readable, or the
+     * artifact is not the campaign's own (one shared into it, deleting or unknown): nothing is recorded then. An artifact
+     * whose newest version is not a rule is {@code rule_check.not_rule} (400). Nothing of the artifact changes.
+     */
+    public Optional<UUID> checkRule(UUID campaignId, UUID artifactId) {
+        UUID owner = OwnerContext.require();
+        Optional<UUID> started = writing(() -> library.campaign(campaignId)
+                .flatMap(campaign -> records.find(campaign.id(), artifactId))
+                .map(identity -> {
+                    Artifact newest = open(vault, identity, versions.latest(identity.id())
+                            .orElseThrow(() -> new IllegalStateException("artifacts.version_missing")), owner);
+                    if (!RuleChecks.RULE.equals(newest.recordType())) {
+                        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
+                                .addKeyValue("artifactId", artifactId)
+                                .addKeyValue("recordType", Scopes.loggedType(newest.recordType()))
+                                .addKeyValue("reason", "rule_check.not_rule").log("artifacts.rule_check_refused");
+                        throw RuleChecks.notRule();
+                    }
+                    return ruleChecks.getObject().create(identity.campaignId(), identity.id(), newest.version(),
+                            newest.name(), ruleText(newest));
+                }));
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
+                .addKeyValue("artifactId", artifactId).addKeyValue("found", started.isPresent())
+                .log("artifacts.rule_check_started");
+        return started;
+    }
+
+    /**
+     * The GM checks a rule of the owner's campaign {@code campaignId} before it is saved (Story 7.5 part B): its name,
+     * fields and content as they are typed, checked as a new artifact's ({@code request.invalid}, 400, naming the field
+     * outside its limits), become a check of no artifact ({@link RuleChecks#create(UUID, String, String)}), with its
+     * job, in one transaction; its text is made as {@link #checkRule}'s. Answers the check's id; empty when the campaign
+     * is not the owner's or not readable (nothing is recorded then). Nothing is saved.
+     */
+    public Optional<UUID> checkUnsaved(UUID campaignId, String name, List<Field> fields, String content) {
+        UUID owner = OwnerContext.require();
+        Optional<UUID> started = writing(() -> library.campaign(campaignId).map(campaign -> {
+            ArtifactRecords.Checked checked = ArtifactRecords.checked(name, fields.stream()
+                    .map(field -> new ArtifactRecords.Field(field.name(), field.value())).toList());
+            List<Field> typed = checked.fields().stream().map(field -> new Field(field.name(), field.value()))
+                    .toList();
+            return ruleChecks.getObject().create(campaign.id(), checked.name(), ruleText(typed, content(content)));
+        }));
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
+                .addKeyValue("checkId", started.orElse(null))
+                .addKeyValue("found", started.isPresent()).addKeyValue("fields", fields.size())
+                .log("artifacts.rule_check_unsaved_started");
+        return started;
+    }
+
+    /** The owner's rule check {@code checkId} (Story 7.5 part B, {@link RuleChecks#find}); empty for any other id. */
+    public Optional<RuleChecks.Check> ruleCheck(UUID checkId) {
+        return ruleChecks.getObject().find(checkId);
+    }
+
+    /** A rule's text as it is checked: its fields, one {@code name: value} line each, a blank line, then its content. */
+    static String ruleText(Artifact artifact) {
+        return ruleText(artifact.fields(), artifact.content());
+    }
+
+    /** {@link #ruleText(Artifact)} of these fields and this content (null for none). */
+    static String ruleText(List<Field> fields, String content) {
+        StringBuilder text = new StringBuilder();
+        fields.forEach(field -> text.append(field.name()).append(": ").append(field.value()).append('\n'));
+        if (content != null) {
+            if (!text.isEmpty()) {
+                text.append('\n');
+            }
+            text.append(content);
+        }
+        return text.toString().strip();
     }
 
     /**
@@ -1115,12 +1262,19 @@ public class Artifacts {
      * The artifact as an answer shows it (Story 5.4 part B): its conversation only while that conversation is
      * {@code ready} ({@link Conversations#ready}), so a deleting one's id never leaves; null otherwise. From Story 5.5
      * part A with its mark ({@link RecordRelations#mark}), null for none, from part B with its relations
-     * ({@link RecordRelations#related}), and from Story 5.6 part A with the campaigns it is shared with.
+     * ({@link RecordRelations#related}), from Story 5.6 part A with the campaigns it is shared with, and from Story 7.5
+     * part A with its newest rule check ({@link RuleChecks#latest}).
      */
     private Artifact linked(Artifact artifact) {
-        Artifact marked = artifact.withOverride(relations.mark(artifact.campaignId(), artifact.id())
-                .map(Overridden::of).orElse(null)).withRelated(relations.related(artifact.campaignId(), artifact.id()))
-                .withSharedWith(sharedWith(artifact.id()));
+        Overridden mark = relations.mark(artifact.campaignId(), artifact.id()).map(Overridden::of).orElse(null);
+        Artifact marked = artifact.withOverride(mark)
+                .withRelated(relations.related(artifact.campaignId(), artifact.id()))
+                .withSharedWith(sharedWith(artifact.id()))
+                // Story 7.5 part A: only a rule has a check; one retyped since shows none. Part B: a conflict with the
+                // record it overrides now is left out.
+                .withRuleCheck(RuleChecks.RULE.equals(artifact.recordType())
+                        ? ruleChecks.getObject().latest(artifact.campaignId(), artifact.id(),
+                                mark == null ? null : mark.recordId()).orElse(null) : null);
         UUID conversationId = marked.conversationId();
         if (conversationId == null || conversations.getObject().ready(Set.of(conversationId))
                 .contains(conversationId)) {
