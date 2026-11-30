@@ -1221,6 +1221,13 @@
             "description" : "The error parameter of Google's redirect, when Google refused",
             "type" : "string"
           },
+          "language" : {
+            "default" : "pt-BR",
+            "description" : "The interface's language, for the notice mailed when the sign-in reaches a password account at the same address. Optional, pt-BR when absent; a tag that is not offered is ignored",
+            "enum" : [ "pt-BR", "en" ],
+            "example" : "pt-BR",
+            "type" : "string"
+          },
           "state" : {
             "description" : "The state parameter of Google's redirect",
             "type" : "string"
@@ -9706,7 +9713,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "Google's redirect, relayed with the attempt token: a session, or the username step next",
+        "summary" : "Google's redirect, relayed with the attempt token: a session, or the username step next. An unknown Google id whose verified address belongs to a password account reaches that account (linked, with a notice mailed) when Google hosts the address (Gmail or Workspace), else request.address_in_use; a blocked one there is request.account_blocked",
         "tags" : [ "sign-in" ]
       }
     },

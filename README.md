@@ -194,10 +194,23 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     unconfirmed, is `request.confirmation_invalid` (400).
   - `V60__password_accounts.sql`: `google_id` and `google_id_fingerprint` nullable (both or neither), `password_hash`,
     an account has one or both, a partial unique index on `email_fingerprint` where `google_id is null` (one password
-    account per address; a Google account may share it until Story 8.2), a plain index on `email_fingerprint` for the
+    account per address; a Google account may share it, and Story 8.2 part B links a later Google sign-in instead), a plain index on `email_fingerprint` for the
     lookup by address, and `account_confirmation`. The seal seals no
     Google id as an empty fingerprint and appends `password_hash` only when there is one, so the Google accounts'
     seals verify unchanged.
+  - Mail (`Mailer`): Gmail's SMTP at `smtp.gmail.com:587` with STARTTLS required, from `resenhasecretarpg@gmail.com`,
+    authenticated with `GMSHIELD_MAIL_APP_PASSWORD`, plain text in the request's language (templates in
+    `src/main/resources/accounts/mail/<name>.<pt-BR|en>.txt`, links at `GMSHIELD_PUBLIC_URL`). The sender is built by
+    `MailConfiguration` and is no bean, and `management.health.mail.enabled` is false, so health never reaches Gmail.
+    Test mode: `MailStandIn` keeps the newest 200 mails in memory, read through `GET
+    /api/v1/test-mode/mail/latest?to=<address>` (`{kind, to, subject, text, link}`, `link` the path
+    `/confirm?token=…`), which exists only under the test-mode profile and is left out of both OpenAPI documents.
+  - The switch must stay off in production until Story 8.5's limits exist: without them a visitor can flood an
+    inbox, hold usernames with unconfirmed accounts, spend the server's Argon2 time, and, knowing an address that is
+    still pending, sign up to it again and again so each new link and password replaces the last and its owner never
+    confirms. `GMSHIELD_PASSWORD_SIGN_UP` set but empty is off.
+  - Not here: password sign-in and Google linking (8.2), recovery (8.3), rate counters
+    (8.5), a stored language (8.4), and removing stale unconfirmed accounts.
 - **Sign in with a password (`accounts`, Story 8.2 part A, public contract 1.70.0).** Only while
   `GMSHIELD_PASSWORD_SIGN_UP` is on; otherwise `request.sign_up_closed` (404), checked first. `POST
   /api/v1/sign-in/password` (`{login, password, language?}`, `no-store`, under the service credential) is
@@ -221,19 +234,45 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     limits.
   - A Google sign-in that reaches an unconfirmed account is refused with `request.account_unconfirmed` (403), which
     Story 8.2 shows.
-  - Mail (`Mailer`): Gmail's SMTP at `smtp.gmail.com:587` with STARTTLS required, from `resenhasecretarpg@gmail.com`,
-    authenticated with `GMSHIELD_MAIL_APP_PASSWORD`, plain text in the request's language (templates in
-    `src/main/resources/accounts/mail/<name>.<pt-BR|en>.txt`, links at `GMSHIELD_PUBLIC_URL`). The sender is built by
-    `MailConfiguration` and is no bean, and `management.health.mail.enabled` is false, so health never reaches Gmail.
-    Test mode: `MailStandIn` keeps the newest 200 mails in memory, read through `GET
-    /api/v1/test-mode/mail/latest?to=<address>` (`{kind, to, subject, text, link}`, `link` the path
-    `/confirm?token=…`), which exists only under the test-mode profile and is left out of both OpenAPI documents.
-  - The switch must stay off in production until Story 8.5's limits exist: without them a visitor can flood an
-    inbox, hold usernames with unconfirmed accounts, spend the server's Argon2 time, and, knowing an address that is
-    still pending, sign up to it again and again so each new link and password replaces the last and its owner never
-    confirms. `GMSHIELD_PASSWORD_SIGN_UP` set but empty is off.
-  - Not here: password sign-in and Google linking (8.2), recovery (8.3), rate counters
-    (8.5), a stored language (8.4), and removing stale unconfirmed accounts.
+- **Google sign-in reaches the password account at the same address (`accounts`, Story 8.2 part B, public contract
+  1.70.0).** So one person has one account (FR-2). In `POST /api/v1/sign-in/google/callback`, a known Google id is
+  looked up first, as before. Otherwise the callback reads the rows at the email fingerprint of Google's verified
+  address and keeps the one with a password hash and no Google id whose decrypted address equals Google's, ignoring
+  case (`Accounts.passwordAccountAt`). With none (no account, or only accounts with another Google id), the username
+  step follows as before. Otherwise, by that account's state and by whether Google hosts the address:
+  - Google proves who owns an address only when it hosts it: a Gmail address (`@gmail.com`, ignoring case), or a
+    verified address whose ID token carries the Workspace claim `hd` (`GoogleIdentity.googleHosted`). The test-mode
+    stand-in treats Gmail addresses as hosted, and a code ending in `.hd` (`stand-in.<sub>.<email>.hd`) as Workspace.
+  - `blocked`: `request.account_blocked` (403), and nothing changes, so a new Google account cannot get around a block;
+    `deleting`: `request.sign_in_refused` (400).
+  - `active` or `unconfirmed` at an address Google does not host: `request.address_in_use` (409). Nothing is linked,
+    created or changed, and the attempt is used up (no username step follows).
+  - `active`, hosted: as that account and in one transaction, `Accounts.linkGoogle` sets the Google id and its
+    fingerprint at the next seal version (a compare-and-set, `AccountStore.updateGoogle`) and `account.google_linked`
+    (`{sealVersion}`) is audited. The account keeps its password, username and library; its other sessions must renew
+    (`session.renewal_required`), as after an address change.
+  - `unconfirmed`, hosted (Q1: Google wins): the same transaction also makes it `active` and confirmed, removes its
+    password hash and its confirmation link, and audits `account.confirmed` as well. It keeps its username and starter
+    library; the earlier signer's password and link stop working (a password can come later through recovery, Story
+    8.3).
+  - Another change first (a stale seal version) or the Google id taken meanwhile (`GOOGLE_ID_TAKEN`, also on the
+    unique index's violation): `request.sign_in_expired` (400), nothing written; a new attempt then finds the account.
+  - After the commit, in this order: the line `sign_in.google_linked`; the notice to the account's address, in the
+    callback's optional `language` (pt-BR when absent; a tag not offered is ignored, never refused), kind
+    `google_linked`: "Sua conta agora também entra com Google" / "Your account now also signs in with Google"
+    (`google-linked.<language>.txt`) for an active account, or "Sua conta agora entra com Google" / "Your account now
+    signs in with Google" (`google-took-unconfirmed.<language>.txt`: Google only, a password through recovery) for an
+    unconfirmed one. Both ask the owner to reply when it was not them. A notice that cannot be sent undoes nothing: the
+    line `sign_in.google_linked_notice_failed` carries the account id and the problem code only. Then the address
+    Google spelled replaces the stored one when it differs (as for a returning Google account), and a session starts
+    (`signed_in`).
+  - The "account exists" mail of sign-up tells an account with both a Google id and a password that it signs in with
+    Google or its password (`account-exists-both.<language>.txt`).
+  - Lines `sign_in.google_linked` and `account.google_linked` (`accountId`, `outcome` `linked` or
+    `unconfirmed_taken`), `account.google_link_refused` and `sign_in.refused` (`reason`, `address_not_hosted` among
+    them) carry ids and codes only; no address, Google id or token reaches a line or an audit entry. A linked account
+    has both a Google id and a password hash, which V60 already allows and seals (the hash appended after the
+    Google-id fingerprint).
 - **Sessions that rotate and end (`accounts`, Story 1.10).** The accounts module's own Redis store;
   Spring Session is not used. Redis holds only ids, times, flags and token hashes:
   - `gmshield:session:<session id>`: the account id, the seal version the current token was issued

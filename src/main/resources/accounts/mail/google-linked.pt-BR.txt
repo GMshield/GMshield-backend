@@ -1,0 +1,11 @@
+Sua conta agora também entra com Google
+
+Olá, {username}!
+
+Alguém, talvez você, entrou no GMshield com uma conta Google deste endereço. Sua conta agora também entra com o Google: na página de entrada, escolha "Continuar com Google".
+
+{link}
+
+Se não foi você, responda a este e-mail para nos avisar.
+
+GMshield

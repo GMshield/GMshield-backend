@@ -55,7 +55,15 @@ class SignInController {
             @Schema(description = "The attempt token of the visitor's cookie") String attemptToken,
             @Schema(description = "The state parameter of Google's redirect") String state,
             @Schema(description = "The code parameter of Google's redirect") String code,
-            @Schema(description = "The error parameter of Google's redirect, when Google refused") String error) {
+            @Schema(description = "The error parameter of Google's redirect, when Google refused") String error,
+            @Schema(description = "The interface's language, for the notice mailed when the sign-in reaches a password"
+                    + " account at the same address. Optional, pt-BR when absent; a tag that is not offered is ignored",
+                    allowableValues = {"pt-BR", "en"}, defaultValue = "pt-BR", example = "pt-BR") String language) {
+
+        @Override
+        public String toString() {
+            return "GoogleCallback[hidden]";
+        }
     }
 
     @Schema(name = "SessionGrant", requiredProperties = {"sessionToken", "expiresInSeconds", "renewAfterSeconds"})
@@ -138,9 +146,15 @@ class SignInController {
 
     @PostMapping(path = CALLBACK, consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "finishGoogleSignIn",
-            summary = "Google's redirect, relayed with the attempt token: a session, or the username step next")
+            summary = "Google's redirect, relayed with the attempt token: a session, or the username step next. An unknown"
+                    + " Google id whose verified address belongs to a password account reaches that account (linked, with a"
+                    + " notice mailed) when Google hosts the address (Gmail or Workspace), else request.address_in_use; a blocked one there is"
+                    + " request.account_blocked")
     ResponseEntity<SignInOutcome> callback(@RequestBody GoogleCallback request) {
-        SignIn.Outcome outcome = signIn.callback(request.attemptToken(), request.state(), request.code(), request.error());
+        // An unknown or missing language is never a refusal here: it only chooses the notice's language.
+        Language language = Language.fromTag(request.language()).orElse(Language.DEFAULT);
+        SignIn.Outcome outcome = signIn.callback(request.attemptToken(), request.state(), request.code(), request.error(),
+                language);
         SignInOutcome body = outcome.session()
                 .map(grant -> new SignInOutcome("signed_in", SessionGrant.of(grant)))
                 .orElseGet(() -> new SignInOutcome("username_required", null));

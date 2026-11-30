@@ -31,7 +31,8 @@ import tools.jackson.databind.json.JsonMapper;
  * <p>The ID token comes straight from Google's token endpoint over TLS, so its signature is not checked
  * (OIDC Core 3.1.3.7, item 6). Its claims are: {@code iss} is Google, {@code aud} is this client (and
  * {@code azp} too when there are several audiences), {@code exp} is not past, {@code nonce} is this
- * attempt's, and {@code email_verified} is true. Anything else is refused.
+ * attempt's, and {@code email_verified} is true. Anything else is refused. The Workspace claim {@code hd}, or a Gmail
+ * address, marks the address as hosted by Google (Story 8.2 part B).
  */
 final class GoogleOidcClient implements GoogleSignIn {
 
@@ -165,7 +166,9 @@ final class GoogleOidcClient implements GoogleSignIn {
                 || email.indexOf('@') < 1) {
             throw refused("identity");
         }
-        return new GoogleIdentity(subject, email);
+        // Google proves who owns the address only when it hosts it: Gmail, or Workspace (hd, with email_verified checked above).
+        boolean workspace = claims.path("hd").isString() && !claims.path("hd").asString().isBlank();
+        return new GoogleIdentity(subject, email, workspace || GoogleIdentity.gmail(email));
     }
 
     private boolean audienceIsThisClient(JsonNode claims) {

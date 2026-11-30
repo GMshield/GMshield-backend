@@ -103,6 +103,21 @@ class SignUpPartsTest {
                 .contains("entra com o Google").contains("https://gmshield.example/\n");
         assertThat(mails.accountExists("ana@example.test", password, Language.EN).text())
                 .contains("signs in with a password").doesNotContain("token");
+        Account both = new Account(UUID.randomUUID(), "ordinary", "active", true, "sub", "ana@example.test", "ana", 3, true);
+        assertThat(mails.accountExists("ana@example.test", both, Language.EN).text())
+                .contains("signs in with Google or with its password");
+        assertThat(mails.accountExists("ana@example.test", both, Language.PT_BR).text())
+                .contains("entra com o Google ou com a senha dela");
+        // The Google-link notices (Story 8.2 part B): "also" for an active account, Google only for a taken one.
+        assertThat(mails.googleLinked("ana@example.test", both, false, Language.EN).subject())
+                .isEqualTo("Your account now also signs in with Google");
+        OutgoingMail taken = mails.googleLinked("ana@example.test", google, true, Language.EN);
+        assertThat(taken.kind()).isEqualTo("google_linked");
+        assertThat(taken.subject()).isEqualTo("Your account now signs in with Google");
+        assertThat(taken.text()).contains("signs in only with Google").contains("password recovery")
+                .contains("reply to this email").doesNotContain("{");
+        assertThat(mails.googleLinked("ana@example.test", google, true, Language.PT_BR).text())
+                .startsWith("Olá, ana!").contains("https://gmshield.example/\n");
         // Test mode without a public URL: the link is a path.
         assertThat(new AccountMails("").confirmation("a@example.test", "ana", token, Language.EN).text())
                 .contains("\n/confirm?token=" + token + "\n");

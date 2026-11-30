@@ -1,0 +1,11 @@
+Your account now signs in with Google
+
+Hello, {username}!
+
+Someone, perhaps you, signed in to GMshield with a Google account at this address. The account signed up with this address had not been confirmed yet, so it now belongs to that Google account: it is confirmed and signs in only with Google, and the password chosen at sign-up no longer works. On the sign-in page, choose "Continue with Google". A password can be set later through password recovery.
+
+{link}
+
+If this was not you, reply to this email to let us know.
+
+GMshield

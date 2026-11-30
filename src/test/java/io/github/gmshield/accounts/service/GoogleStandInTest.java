@@ -27,6 +27,17 @@ class GoogleStandInTest {
     }
 
     @Test
+    void aGmailAddressIsHostedAndAWorkspaceCodeEndsInHd() {
+        assertThat(standIn.exchange("stand-in.42.renata@example.test", "v", "n").googleHosted()).isFalse();
+        assertThat(standIn.exchange("stand-in.42.Renata@Gmail.com", "v", "n").googleHosted()).isTrue();
+
+        GoogleIdentity workspace = standIn.exchange("stand-in.42.renata@example.test.hd", "v", "n");
+        assertThat(workspace.email()).isEqualTo("renata@example.test");
+        assertThat(workspace.googleHosted()).isTrue();
+        assertThatThrownBy(() -> standIn.exchange("stand-in.42.hd", "v", "n")).hasMessage("request.sign_in_refused");
+    }
+
+    @Test
     void anyOtherCodeIsRefused() {
         for (String code : new String[] {"", "stand-in.", "stand-in.1.", "stand-in.1.no-at", "stand-in..a@b", "4/0AQ-real-code",
                 "stand-in.1.a@b@c", "stand-in.a b.x@y"}) {

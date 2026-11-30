@@ -65,6 +65,16 @@ public record AccountRow(
                 username, usernameFingerprint, passwordHash, termsVersion, termsAcceptedAt, newSealVersion, newSeal);
     }
 
+    /**
+     * A copy with a Google id and its fingerprint, another state, confirmed flag, password hash, seal version and seal
+     * (Story 8.2 part B).
+     */
+    public AccountRow withGoogle(byte[] newGoogleId, byte[] newGoogleIdFingerprint, String newState, boolean newConfirmed,
+                                 String newPasswordHash, int newSealVersion, byte[] newSeal) {
+        return new AccountRow(id, tier, newState, newConfirmed, newGoogleId, newGoogleIdFingerprint, email, emailFingerprint,
+                username, usernameFingerprint, newPasswordHash, termsVersion, termsAcceptedAt, newSealVersion, newSeal);
+    }
+
     private static int length(byte[] bytes) {
         return bytes == null ? 0 : bytes.length;
     }

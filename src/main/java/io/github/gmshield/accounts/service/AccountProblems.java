@@ -59,6 +59,12 @@ public final class AccountProblems {
     /** The account is blocked: a password sign-in with the right password, or a Google sign-in, is refused. */
     public static final ApiProblem ACCOUNT_BLOCKED =
             ApiProblem.of(403, ApiProblem.CATEGORY_REQUEST, "account_blocked", "Account blocked");
+    /**
+     * A Google sign-in (Story 8.2 part B) at an address Google does not host (neither Gmail nor Workspace), where an
+     * active or unconfirmed password account is: nothing is linked or created, and the attempt is over.
+     */
+    public static final ApiProblem ADDRESS_IN_USE =
+            ApiProblem.of(409, ApiProblem.CATEGORY_REQUEST, "address_in_use", "Address in use");
     /** The mail could not be sent (Gmail refused or did not answer); nothing about the address is said. */
     public static final ApiProblem MAIL_UNAVAILABLE = ApiProblem.forStatus(503);
     /** No session, an unknown, ended, stale or reused one, or an account that is no longer active. */

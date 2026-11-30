@@ -48,6 +48,13 @@ class JdbcAccountConfirmationStore implements AccountConfirmationStore {
                 .optional();
     }
 
+    @Override
+    public void deleteByAccount(UUID accountId) {
+        jdbc.getObject().sql("delete from account_confirmation where account_id = :accountId")
+                .param("accountId", accountId)
+                .update();
+    }
+
     private static AccountConfirmation row(java.sql.ResultSet rs, int rowNumber) throws java.sql.SQLException {
         return new AccountConfirmation(rs.getObject("account_id", UUID.class), rs.getBytes("token_hash"),
                 rs.getObject("expires_at", OffsetDateTime.class).toInstant());

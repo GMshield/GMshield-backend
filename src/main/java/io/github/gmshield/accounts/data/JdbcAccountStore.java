@@ -175,6 +175,40 @@ class JdbcAccountStore implements AccountStore {
                 .update() == 1;
     }
 
+    @Override
+    public GoogleUpdate updateGoogle(AccountRow row, int expectedSealVersion) {
+        int updated;
+        try {
+            updated = jdbc.getObject().sql("update account set google_id = :googleId,"
+                            + " google_id_fingerprint = :googleIdFingerprint, state = :state, confirmed = :confirmed,"
+                            + " password_hash = :passwordHash, seal_version = :sealVersion, seal = :seal, updated_at = now()"
+                            + " where id = :id and seal_version = :expected and not exists (select 1 from account other"
+                            + " where other.google_id_fingerprint = :googleIdFingerprint and other.id <> :id)")
+                    .param("googleId", row.googleId(), java.sql.Types.BINARY)
+                    .param("googleIdFingerprint", row.googleIdFingerprint(), java.sql.Types.BINARY)
+                    .param("state", row.state())
+                    .param("confirmed", row.confirmed())
+                    .param("passwordHash", row.passwordHash(), java.sql.Types.VARCHAR)
+                    .param("sealVersion", row.sealVersion())
+                    .param("seal", row.seal())
+                    .param("id", row.id())
+                    .param("expected", expectedSealVersion)
+                    .update();
+        } catch (DuplicateKeyException raced) {
+            // Another transaction took the Google id at the same moment; this transaction is failed and must end.
+            return GoogleUpdate.GOOGLE_ID_TAKEN;
+        }
+        if (updated == 1) {
+            return GoogleUpdate.UPDATED;
+        }
+        boolean held = Boolean.TRUE.equals(jdbc.getObject()
+                .sql("select exists (select 1 from account where google_id_fingerprint = :fingerprint and id <> :id)")
+                .param("fingerprint", row.googleIdFingerprint(), java.sql.Types.BINARY)
+                .param("id", row.id())
+                .query(Boolean.class).single());
+        return held ? GoogleUpdate.GOOGLE_ID_TAKEN : GoogleUpdate.STALE;
+    }
+
     private static AccountRow row(ResultSet rs, int rowNumber) throws SQLException {
         return new AccountRow(rs.getObject("id", UUID.class), rs.getString("tier"), rs.getString("state"),
                 rs.getBoolean("confirmed"), rs.getBytes("google_id"), rs.getBytes("google_id_fingerprint"),

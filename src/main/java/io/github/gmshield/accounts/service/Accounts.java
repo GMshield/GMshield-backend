@@ -87,6 +87,64 @@ public class Accounts {
         return Optional.of(open(found.get()));
     }
 
+    /**
+     * The password account at an address Google verified (Story 8.2 part B), its seal checked, in any state, which the
+     * caller judges: among the rows at the address's fingerprint, the one with a password hash and no Google id whose
+     * decrypted address equals {@code email} ignoring case. Empty when there is none (no account, or only accounts with
+     * a Google id).
+     */
+    Optional<Account> passwordAccountAt(String email) {
+        String wanted = email.toLowerCase(Locale.ROOT);
+        return store.findByEmailFingerprint(emailFingerprint(email)).stream()
+                .filter(row -> row.passwordHash() != null && row.googleIdFingerprint() == null)
+                .map(this::open)
+                .filter(account -> account.email().toLowerCase(Locale.ROOT).equals(wanted))
+                .findFirst();
+    }
+
+    /**
+     * Links a Google identity to the password account {@code passwordAccount} (Story 8.2 part B), if that account is
+     * still at its seal version, still has a password hash and no Google id, and is {@code active} or
+     * {@code unconfirmed}. The account gets the Google id and its fingerprint at the next seal version, so its other
+     * sessions end. An active account keeps its state and password; an unconfirmed one becomes {@code active} and
+     * confirmed and loses its password hash (Google wins over whoever signed the address up), and the caller removes its
+     * link. Empty when another change came first or another account holds the Google id; the caller's transaction must
+     * then end (on PostgreSQL a unique violation leaves it failed).
+     */
+    Optional<Account> linkGoogle(Account passwordAccount, GoogleIdentity identity) {
+        Optional<AccountRow> found = store.findById(passwordAccount.id());
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        AccountRow current = found.get();
+        Account checked = open(current);
+        boolean unconfirmed = Account.STATE_UNCONFIRMED.equals(checked.state());
+        if (checked.sealVersion() != passwordAccount.sealVersion() || current.googleIdFingerprint() != null
+                || current.passwordHash() == null || !(unconfirmed || checked.active())) {
+            log.atInfo().addKeyValue("accountId", current.id()).addKeyValue("reason", "account_changed")
+                    .log("account.google_link_refused");
+            return Optional.empty();
+        }
+        int sealVersion = checked.sealVersion() + 1;
+        boolean confirmed = unconfirmed || current.confirmed();
+        String passwordHash = unconfirmed ? null : current.passwordHash();
+        byte[] googleIdFingerprint = googleIdFingerprint(identity.subject());
+        AccountRow changed = current.withGoogle(encryptGoogleId(current.id(), identity.subject()), googleIdFingerprint,
+                Account.STATE_ACTIVE, confirmed, passwordHash, sealVersion,
+                seal(current.id(), current.tier(), Account.STATE_ACTIVE, googleIdFingerprint, current.usernameFingerprint(),
+                        current.emailFingerprint(), confirmed, sealVersion, passwordHash));
+        AccountStore.GoogleUpdate outcome = store.updateGoogle(changed, checked.sealVersion());
+        if (outcome != AccountStore.GoogleUpdate.UPDATED) {
+            log.atInfo().addKeyValue("accountId", current.id())
+                    .addKeyValue("reason", outcome == AccountStore.GoogleUpdate.STALE ? "account_changed" : "google_id_taken")
+                    .log("account.google_link_refused");
+            return Optional.empty();
+        }
+        log.atInfo().addKeyValue("accountId", current.id()).addKeyValue("sealVersion", sealVersion)
+                .addKeyValue("outcome", unconfirmed ? "unconfirmed_taken" : "linked").log("account.google_linked");
+        return Optional.of(open(changed));
+    }
+
     /** Whether the username is taken, whatever its case. */
     boolean usernameTaken(String username) {
         return store.usernameTaken(usernameFingerprint(username));
@@ -281,7 +339,8 @@ public class Accounts {
         String googleId = row.googleId() == null ? null : vault.decryptText(binding(FIELD_GOOGLE_ID, row.id()), row.googleId());
         String email = vault.decryptText(binding(FIELD_EMAIL, row.id()), row.email());
         String username = vault.decryptText(binding(FIELD_USERNAME, row.id()), row.username());
-        return new Account(row.id(), row.tier(), row.state(), row.confirmed(), googleId, email, username, row.sealVersion());
+        return new Account(row.id(), row.tier(), row.state(), row.confirmed(), googleId, email, username, row.sealVersion(),
+                row.passwordHash() != null);
     }
 
     private byte[] seal(UUID id, String tier, String state, byte[] googleIdFingerprint, byte[] usernameFingerprint,

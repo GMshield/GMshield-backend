@@ -124,6 +124,22 @@ public class InMemoryAccountStore implements AccountStore {
         return true;
     }
 
+    @Override
+    public synchronized GoogleUpdate updateGoogle(AccountRow row, int expectedSealVersion) {
+        if (rows.values().stream().anyMatch(other -> !other.id().equals(row.id()) && other.googleIdFingerprint() != null
+                && Arrays.equals(other.googleIdFingerprint(), row.googleIdFingerprint()))) {
+            return GoogleUpdate.GOOGLE_ID_TAKEN;
+        }
+        AccountRow current = rows.get(row.id());
+        if (current == null || current.sealVersion() != expectedSealVersion) {
+            return GoogleUpdate.STALE;
+        }
+        rows.put(row.id(), current.withGoogle(row.googleId(), row.googleIdFingerprint(), row.state(), row.confirmed(),
+                row.passwordHash(), row.sealVersion(), row.seal()));
+        RollbackUndo.onRollback(() -> rows.put(row.id(), current));
+        return GoogleUpdate.UPDATED;
+    }
+
     /** Replaces a stored row as it is, the way a direct database edit would. */
     public void put(AccountRow row) {
         rows.put(row.id(), row);
