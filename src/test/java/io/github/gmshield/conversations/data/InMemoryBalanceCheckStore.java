@@ -45,6 +45,23 @@ public class InMemoryBalanceCheckStore implements BalanceCheckStore {
     }
 
     @Override
+    public Optional<BalanceCheckRow> checkById(UUID id) {
+        return owned(checks).filter(row -> row.id().equals(id)).findFirst();
+    }
+
+    @Override
+    public synchronized boolean link(UUID id, UUID campaignId, UUID artifactId, int version) {
+        Optional<BalanceCheckRow> found = owned(checks).filter(row -> row.id().equals(id) && row.unlinked()
+                && row.campaignId().equals(campaignId)).findFirst();
+        found.ifPresent(before -> {
+            ownerFor(before.ownerId());
+            checks.put(id, before.linked(artifactId, version));
+            RollbackUndo.onRollback(() -> checks.put(id, before));
+        });
+        return found.isPresent();
+    }
+
+    @Override
     public Optional<BalanceCheckRow> checkOfJob(UUID jobId) {
         return owned(checks).filter(row -> row.jobId().equals(jobId)).findFirst();
     }

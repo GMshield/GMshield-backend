@@ -570,6 +570,7 @@ public class Artifacts {
                 .addKeyValue("artifactId", saved.map(Artifact::id).orElse(null))
                 .addKeyValue("edited", content != null)
                 .addKeyValue("ruleCheck", atSave.ruleCheckId() != null)
+                .addKeyValue("balanceCheck", atSave.balanceCheckId() != null)
                 .addKeyValue("overrides", atSave.overrides() != null)
                 .addKeyValue("references", saved.map(artifact -> artifact.references().size()).orElse(0))
                 .log("artifacts.draft_saved");
@@ -579,21 +580,28 @@ public class Artifacts {
     /**
      * What a save names besides the artifact (Story 7.5 part B): the rule check of its text to link to it
      * ({@code ruleCheckId}; null for none) and whether it overrides a record ({@code override}, then {@code overrides}
-     * the record's id, null for a malformed one, which is refused as any other target). {@code toString} names ids
-     * only.
+     * the record's id, null for a malformed one, which is refused as any other target), and from Story 7.6 part B the
+     * balance check of its content to link to it ({@code balanceCheckId}; null for none; a draft's save only).
+     * {@code toString} names ids only.
      */
-    public record AtSave(UUID ruleCheckId, boolean override, UUID overrides) {
+    public record AtSave(UUID ruleCheckId, boolean override, UUID overrides, UUID balanceCheckId) {
 
         /** A save that names nothing besides. */
-        public static final AtSave NONE = new AtSave(null, false, null);
+        public static final AtSave NONE = new AtSave(null, false, null, null);
+
+        /** A save that names no balance check (the hand-written form never does). */
+        public AtSave(UUID ruleCheckId, boolean override, UUID overrides) {
+            this(ruleCheckId, override, overrides, null);
+        }
     }
 
     /**
      * {@code created} with what the save names besides (Story 7.5 part B), in the caller's transaction: first its mark
      * ({@link RecordRelations#override}, refused as {@link #override} is, which rolls the whole save back), then, for
      * a rule, its check linked at version 1 ({@link RuleChecks#link}: a check that is not an unlinked one of the owner
-     * and of this campaign, made of this rule's own text, is ignored, never refused). Answers the artifact with its mark
-     * and its check.
+     * and of this campaign, made of this rule's own text, is ignored, never refused), and (Story 7.6 part B), for an
+     * offered type, its balance check linked the same way ({@link BalanceChecks#link}: it must be of the saved type and
+     * text too). Answers the artifact with its mark and its checks.
      */
     private Artifact atSave(Artifact created, AtSave atSave) {
         Artifact saved = created;
@@ -608,6 +616,14 @@ public class Artifacts {
                     ruleText(created))) {
                 saved = saved.withRuleCheck(checks.latest(created.campaignId(), created.id(),
                         saved.overrides() == null ? null : saved.overrides().recordId()).orElse(null));
+            }
+        }
+        if (atSave.balanceCheckId() != null && balanceOffered(created.recordType())) {
+            BalanceChecks checks = balanceChecks.getObject();
+            if (checks.link(atSave.balanceCheckId(), created.campaignId(), created.id(), created.version(),
+                    created.recordType(), ruleText(created))) {
+                saved = saved.withBalanceCheck(checks.latest(created.campaignId(), created.id(), created.recordType())
+                        .orElse(null));
             }
         }
         return saved;
@@ -897,6 +913,49 @@ public class Artifacts {
     /** The owner's rule check {@code checkId} (Story 7.5 part B, {@link RuleChecks#find}); empty for any other id. */
     public Optional<RuleChecks.Check> ruleCheck(UUID checkId) {
         return ruleChecks.getObject().find(checkId);
+    }
+
+    /**
+     * The GM's finished draft is checked for balance before it is saved (Story 7.6 part B): its name, type, fields and
+     * content as the save confirmation has them, the name and fields checked as a new artifact's
+     * ({@code request.invalid}, 400, naming the field outside its limits) and the type as one of the campaign's system's
+     * ({@code request.invalid} naming {@code recordType}), become a check of no artifact
+     * ({@link BalanceChecks#create(UUID, String, String, String)}), with its job, in one transaction; its text is made
+     * as {@link #checkBalance}'s. A type that is not offered ({@link #balanceOffered}) is
+     * {@code balance_check.not_offered} (400). Answers the check's id; empty when the campaign is not the owner's or not
+     * readable. Nothing is recorded on a refusal, and nothing is saved.
+     */
+    public Optional<UUID> checkUnsavedBalance(UUID campaignId, String name, String recordType, List<Field> fields,
+                                              String content) {
+        UUID owner = OwnerContext.require();
+        Optional<UUID> started = writing(() -> library.campaign(campaignId).map(campaign -> {
+            if (!balanceOffered(recordType)) {
+                log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
+                        .addKeyValue("recordType", Scopes.loggedType(recordType))
+                        .addKeyValue("reason", "balance_check.not_offered")
+                        .log("artifacts.balance_check_refused");
+                throw BalanceChecks.notOffered();
+            }
+            String type = records.checkedType(campaign.system().id(), recordType);
+            ArtifactRecords.Checked checked = ArtifactRecords.checked(name, fields.stream()
+                    .map(field -> new ArtifactRecords.Field(field.name(), field.value())).toList());
+            List<Field> typed = checked.fields().stream().map(field -> new Field(field.name(), field.value()))
+                    .toList();
+            return balanceChecks.getObject().create(campaign.id(), type, checked.name(),
+                    ruleText(typed, content(content)));
+        }));
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
+                .addKeyValue("checkId", started.orElse(null))
+                .addKeyValue("found", started.isPresent()).addKeyValue("fields", fields.size())
+                .log("artifacts.balance_check_unsaved_started");
+        return started;
+    }
+
+    /**
+     * The owner's balance check {@code checkId} (Story 7.6 part B, {@link BalanceChecks#find}); empty for any other id.
+     */
+    public Optional<BalanceChecks.Check> balanceCheck(UUID checkId) {
+        return balanceChecks.getObject().find(checkId);
     }
 
     /**

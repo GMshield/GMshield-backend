@@ -29,6 +29,8 @@ import org.springframework.web.bind.annotation.RestController;
  * outside its limits is {@code request.invalid} (400) naming its field, as a new artifact's. Nothing is stored on a
  * refusal. Every answer is {@code no-store}. Story 7.5 part B (contract 1.65.0): the body may name a rule check made
  * before the save and a record the new artifact overrides, as {@link ArtifactController} says for a new artifact.
+ * Story 7.6 part B (contract 1.67.0): it may also name a balance check of the draft made before the save
+ * ({@code balanceCheckId}), linked or ignored as {@link ArtifactController} says.
  */
 @RestController
 @Tag(name = "artifacts")
@@ -57,12 +59,14 @@ class DraftSaveController {
             @Schema(description = ArtifactController.RULE_CHECK_ID, types = {"string", "null"}, format = "uuid")
             String ruleCheckId,
             @Schema(description = ArtifactController.OVERRIDES, types = {"string", "null"}, format = "uuid")
-            String overrides) {
+            String overrides,
+            @Schema(description = ArtifactController.BALANCE_CHECK_ID, types = {"string", "null"}, format = "uuid")
+            String balanceCheckId) {
 
         @Override
         public String toString() {
             return "SavedDraft[recordType=" + recordType + ", ruleCheck=" + (ruleCheckId != null) + ", overrides="
-                    + (overrides != null) + "]";
+                    + (overrides != null) + ", balanceCheck=" + (balanceCheckId != null) + "]";
         }
     }
 
@@ -84,7 +88,9 @@ class DraftSaveController {
             + " stored then. From contract 1.65.0 the body may name a check of the rule made before the save"
             + " (ruleCheckId, linked or ignored, never refused) and a record the artifact overrides (overrides,"
             + " refused as setArtifactOverride refuses it: artifact.override_target (400) or artifact.override_taken"
-            + " (409), and then nothing is stored). session.required (401) without a session.",
+            + " (409), and then nothing is stored). From contract 1.67.0 it may name a balance check of the draft"
+            + " made before the save (balanceCheckId, linked when it is of the saved type and text, else ignored, never"
+            + " refused). session.required (401) without a session.",
             parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER,
                     description = "The session token", schema = @Schema(type = "string")))
     ResponseEntity<ArtifactController.ArtifactView> saveDraft(
@@ -98,7 +104,8 @@ class DraftSaveController {
             throw new ApiException(ApiProblem.forStatus(400));
         }
         Artifacts.Artifact saved = artifacts.saveDraft(UUID.fromString(turnId), body.name(), body.recordType(),
-                body.content(), ArtifactController.atSaveOf(body.ruleCheckId(), body.overrides()))
+                body.content(), ArtifactController.atSaveOf(body.ruleCheckId(), body.overrides(),
+                        body.balanceCheckId()))
                 .orElseThrow(() -> new ApiException(ApiProblem.forStatus(404)));
         return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
                 .body(ArtifactController.ArtifactView.of(saved));

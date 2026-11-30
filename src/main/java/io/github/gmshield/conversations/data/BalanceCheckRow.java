@@ -44,6 +44,12 @@ public record BalanceCheckRow(UUID id, UUID ownerId, UUID campaignId, UUID artif
         return artifactId == null;
     }
 
+    /** The row linked to the artifact {@code newArtifactId} at its version {@code version} (part B). */
+    public BalanceCheckRow linked(UUID newArtifactId, int version) {
+        return new BalanceCheckRow(id, ownerId, campaignId, newArtifactId, version, recordType, jobId, content, state,
+                code, outcome, level, createdAt);
+    }
+
     /** The row ended in this state, with this code, outcome and level ciphertext. */
     public BalanceCheckRow ended(String newState, String newCode, String newOutcome, byte[] newLevel) {
         return new BalanceCheckRow(id, ownerId, campaignId, artifactId, artifactVersion, recordType, jobId, content,

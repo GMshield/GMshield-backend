@@ -2,6 +2,7 @@ package io.github.gmshield.conversations.data;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
+import jakarta.persistence.LockModeType;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -32,6 +33,30 @@ class JpaBalanceCheckStore implements BalanceCheckStore {
         EntityManager em = em();
         em.persist(new BalanceCheckEntity(row));
         em.flush();
+    }
+
+    @Override
+    public Optional<BalanceCheckRow> checkById(UUID id) {
+        return entity(id).map(BalanceCheckEntity::row);
+    }
+
+    @Override
+    public boolean link(UUID id, UUID campaignId, UUID artifactId, int version) {
+        EntityManager em = em();
+        // The row locked, then read again under the lock: an instance loaded earlier in this transaction is refreshed,
+        // so a job's end or a link committed meanwhile is seen, never overwritten.
+        Optional<BalanceCheckEntity> found = em.createQuery(BY_ID, BalanceCheckEntity.class).setParameter("id", id)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList().stream().findFirst()
+                .map(entity -> {
+                    em.refresh(entity, LockModeType.PESSIMISTIC_WRITE);
+                    return entity;
+                })
+                .filter(entity -> entity.unlinkedOf(campaignId));
+        found.ifPresent(entity -> {
+            entity.link(artifactId, version);
+            em.flush();
+        });
+        return found.isPresent();
     }
 
     @Override

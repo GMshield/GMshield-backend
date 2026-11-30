@@ -1956,6 +1956,75 @@ class ArtifactsIntegrationTest {
         freeTheIngestionLane();
     }
 
+    // --- Story 7.6 part B
+
+    @Test
+    void aDraftsBalanceCheckHasNoArtifactUntilItsOwnersSaveOfTheSameTypeAndTextLinksItOnceOnPostgres()
+            throws Exception {
+        freeTheIngestionLane();
+        Owner a = owner();
+        Owner b = owner();
+        String text = "Uma espada longa +3 que causa 2d6 de dano de fogo.";
+        Artifacts.Written sword = new Artifacts.Written("item", "Espada Flamejante", List.of(), text);
+        UUID check = as(a.id(), () -> artifacts.checkUnsavedBalance(a.campaign(), "Espada Flamejante", "item",
+                List.of(), text)).orElseThrow();
+
+        // One row of no artifact and no version, of the typed type, the content a ciphertext, with its job.
+        Map<String, Object> row = jdbc.sql("select campaign_id, artifact_id, artifact_version, record_type, job_id,"
+                + " content, state from balance_check where id = ?").param(check).query().singleRow();
+        assertThat(row).containsEntry("campaign_id", a.campaign()).containsEntry("state", "pending")
+                .containsEntry("record_type", "item");
+        assertThat(row.get("artifact_id")).isNull();
+        assertThat(row.get("artifact_version")).isNull();
+        assertThat(new String((byte[]) row.get("content"), StandardCharsets.ISO_8859_1)).doesNotContain("espada")
+                .doesNotContain("Flamejante");
+        assertThat(jdbc.sql("select kind from job where id = ?").param(row.get("job_id")).query(String.class)
+                .single()).isEqualTo("balance.check");
+        assertThat(as(a.id(), () -> artifacts.balanceCheck(check)).orElseThrow().version()).isNull();
+        assertThat(as(b.id(), () -> artifacts.balanceCheck(check))).isEmpty();
+        // A type that is not offered records nothing.
+        long checks = count("balance_check", "campaign_id = ?", a.campaign());
+        assertThatThrownBy(() -> as(a.id(), () -> artifacts.checkUnsavedBalance(a.campaign(), "Nota", "note",
+                List.of(), text))).isInstanceOfSatisfying(ApiException.class, refused ->
+                assertThat(refused.problem().code()).isEqualTo("balance_check.not_offered"));
+        assertThat(count("balance_check", "campaign_id = ?", a.campaign())).isEqualTo(checks);
+        // The table refuses a version without an artifact.
+        assertThatThrownBy(() -> jdbc.sql("update balance_check set artifact_version = 1 where id = ?").param(check)
+                .update()).isInstanceOf(DataIntegrityViolationException.class);
+
+        // Another owner's save, a save of another type or of another text: saved without it.
+        assertThat(as(b.id(), () -> artifacts.create(b.campaign(), sword,
+                new Artifacts.AtSave(null, false, null, check))).orElseThrow().balanceCheck()).isNull();
+        assertThat(as(a.id(), () -> artifacts.create(a.campaign(), new Artifacts.Written("spell", "Espada", List.of(),
+                text), new Artifacts.AtSave(null, false, null, check))).orElseThrow().balanceCheck()).isNull();
+        assertThat(as(a.id(), () -> artifacts.create(a.campaign(), new Artifacts.Written("item", "Espada", List.of(),
+                "Outra."), new Artifacts.AtSave(null, false, null, check))).orElseThrow().balanceCheck()).isNull();
+        assertThat(jdbc.sql("select artifact_id from balance_check where id = ?").param(check).query()
+                .singleRow().get("artifact_id")).isNull();
+
+        // The owner's save of the same type and text links it at version 1, once.
+        Artifacts.Artifact saved = as(a.id(), () -> artifacts.create(a.campaign(), sword,
+                new Artifacts.AtSave(null, false, null, check))).orElseThrow();
+        assertThat(saved.balanceCheck().id()).isEqualTo(check);
+        assertThat(saved.balanceCheck().version()).isEqualTo(1);
+        assertThat(saved.balanceCheck().state()).isEqualTo("pending");
+        Map<String, Object> linked = jdbc.sql("select artifact_id, artifact_version from balance_check where id = ?")
+                .param(check).query().singleRow();
+        assertThat(linked).containsEntry("artifact_id", saved.id()).containsEntry("artifact_version", 1);
+        assertThat(as(a.id(), () -> artifacts.create(a.campaign(), sword,
+                new Artifacts.AtSave(null, false, null, check))).orElseThrow().balanceCheck()).isNull();
+        assertThat(jdbc.sql("select artifact_id from balance_check where id = ?").param(check).query()
+                .singleRow().get("artifact_id")).isEqualTo(saved.id());
+        assertThat(as(a.id(), () -> artifacts.get(a.campaign(), saved.id())).orElseThrow().balanceCheck().id())
+                .isEqualTo(check);
+
+        // It goes with the artifact's row.
+        assertThat(as(a.id(), () -> artifacts.delete(a.campaign(), saved.id()))).isTrue();
+        assertThat(deletion.sweep()).isGreaterThanOrEqualTo(1);
+        assertThat(count("balance_check", "id = ?", check)).isZero();
+        freeTheIngestionLane();
+    }
+
     private UUID firstShield(Owner owner, UUID campaign) throws Exception {
         return as(owner.id(), () -> shieldsOf.shields(campaign, null, 0, 1)).orElseThrow().items().getFirst().id();
     }

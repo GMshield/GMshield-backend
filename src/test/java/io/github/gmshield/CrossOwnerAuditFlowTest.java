@@ -138,6 +138,9 @@ class CrossOwnerAuditFlowTest {
             + "\"fields\":[{\"name\":\"Nota\",\"value\":\"Tomado\"}],\"content\":\"Tomado\"}";
     /** A rule typed before it is saved (Story 7.5 part B): valid, so only the campaign's owner decides the answer. */
     private static final String TYPED_RULE = "{\"name\":\"Sem ataques\",\"fields\":[],\"content\":\"Nunca.\"}";
+    /** A draft's item checked before it is saved (Story 7.6 part B): valid, so only the campaign's owner decides. */
+    private static final String TYPED_ITEM = "{\"name\":\"Espada\",\"recordType\":\"item\",\"fields\":[],"
+            + "\"content\":\"Fire Bolt causa 1d10 de dano de fogo.\"}";
     /** An artifact's edit (Story 5.2): valid, on the version the world holds, so only the owner decides the answer. */
     private static final String ARTIFACT_EDIT = "{\"version\":{artifactVersion},\"recordType\":\"item\","
             + "\"name\":\"Tomado\",\"fields\":[{\"name\":\"Nota\",\"value\":\"Tomado\"}],\"content\":\"Tomado\"}";
@@ -302,6 +305,10 @@ class CrossOwnerAuditFlowTest {
             // a rule checked before it is saved, and that check read by its id (Story 7.5 part B)
             route("POST", "/api/v1/campaigns/{campaignId}/rule-checks", "campaignId", "campaign").json(TYPED_RULE),
             route("GET", "/api/v1/rule-checks/{checkId}", "checkId", "ruleCheck"),
+            // a draft's balance checked before it is saved, and that check read by its id (Story 7.6 part B)
+            route("POST", "/api/v1/campaigns/{campaignId}/balance-checks", "campaignId", "campaign")
+                    .json(TYPED_ITEM),
+            route("GET", "/api/v1/balance-checks/{checkId}", "checkId", "balanceCheck"),
             // the campaign's item encyclopedia (Story 7.2)
             route("GET", "/api/v1/campaigns/{campaignId}/items", "campaignId", "campaign").query("q=a"),
             // an artifact's relations, their removal and the records it can be related to (Story 5.5 part B)
@@ -489,6 +496,8 @@ class CrossOwnerAuditFlowTest {
     private InMemoryRuleCheckStore ruleChecks;
     @Autowired
     private InMemoryBalanceCheckStore balanceChecks;
+    /** The passage each GM's finished drafts cite (Story 7.6 part B). */
+    private final Map<UUID, UUID> drafted = new HashMap<>();
     @Autowired
     private MutableClock clock;
     @Autowired
@@ -807,6 +816,55 @@ class CrossOwnerAuditFlowTest {
     }
 
     /**
+     * Story 7.6 part B: a draft's save that names another account's balance check saves as one naming a random id does,
+     * with no check, and A's check stays unlinked; a later save of B naming B's own check of the same content links it.
+     */
+    @Test
+    void anotherAccountsBalanceCheckIdIsIgnoredByADraftsSaveAsARandomIdIs() throws Exception {
+        Gm a = signUp();
+        Gm b = signUp();
+        HttpResponse<String> theirs = send(a, "POST", "/api/v1/campaigns/" + a.campaign() + "/balance-checks",
+                TYPED_ITEM);
+        assertThat(theirs.statusCode()).as(theirs.body()).isEqualTo(202);
+        String check = json(theirs).path("id").asString();
+        String body = "{\"name\":\"Espada\",\"recordType\":\"item\",\"balanceCheckId\":\"%s\"}";
+        HttpResponse<String> foreign = send(b, "POST", "/api/v1/turns/" + finishedDraft(b) + "/artifact",
+                body.formatted(check));
+        HttpResponse<String> random = send(b, "POST", "/api/v1/turns/" + finishedDraft(b) + "/artifact",
+                body.formatted(UUID.randomUUID()));
+        assertThat(foreign.statusCode()).as(foreign.body()).isEqualTo(random.statusCode()).isEqualTo(201);
+        assertThat(json(foreign).path("balanceCheck").isNull()).isTrue();
+        assertThat(json(random).path("balanceCheck").isNull()).isTrue();
+        assertThat(foreign.body()).doesNotContain(check);
+        assertThat(balanceChecks.checks.get(UUID.fromString(check)).artifactId()).isNull();
+        HttpResponse<String> read = get(a, "/api/v1/balance-checks/" + check);
+        assertThat(read.statusCode()).as(read.body()).isEqualTo(200);
+        assertThat(json(read).path("version").isNull()).isTrue();
+        assertThat(get(b, "/api/v1/balance-checks/" + check).statusCode()).isEqualTo(404);
+        // A later save naming B's own check of the same content links it.
+        HttpResponse<String> own = send(b, "POST", "/api/v1/campaigns/" + b.campaign() + "/balance-checks",
+                TYPED_ITEM);
+        String mine = json(own).path("id").asString();
+        HttpResponse<String> linked = send(b, "POST", "/api/v1/turns/" + finishedDraft(b) + "/artifact",
+                body.formatted(mine));
+        assertThat(linked.statusCode()).as(linked.body()).isEqualTo(201);
+        assertThat(json(linked).path("balanceCheck").path("id").asString()).isEqualTo(mine);
+    }
+
+    /**
+     * A finished draft of {@code gm}'s campaign whose text is {@code TYPED_ITEM}'s content, citing a passage of that GM's
+     * own book (ingested on the first call); its turn.
+     */
+    private UUID finishedDraft(Gm gm) throws Exception {
+        if (!drafted.containsKey(gm.id())) {
+            Uploaded book = ingested(gm, metadata("Livro.pdf", "campaign", gm.campaign().toString()));
+            drafted.put(gm.id(), stores.passage(book.versionId()));
+        }
+        return answered(ask(gm, "{\"question\":\"Uma espada para o guerreiro\",\"kind\":\"draft\"}"),
+                drafted.get(gm.id()), null);
+    }
+
+    /**
      * Story 5.1 part B: another account's artifact is never a source of B's answer. B's answer job reads A's artifact id
      * exactly as it reads a random id (refused, naming nothing) while it reads B's own, B's question input lists only
      * B's own artifact, and A's index job's input is read under A's claim only: B's claim gets what a random job gets.
@@ -1052,6 +1110,11 @@ class CrossOwnerAuditFlowTest {
                 TYPED_RULE);
         assertThat(ruleChecked.statusCode()).as(ruleChecked.body()).isEqualTo(202);
         items.put("ruleCheck", json(ruleChecked).path("id").asString());
+        // Story 7.6 part B: a balance check of a draft not saved yet.
+        HttpResponse<String> balanceChecked = send(gm, "POST", "/api/v1/campaigns/" + gm.campaign()
+                + "/balance-checks", TYPED_ITEM);
+        assertThat(balanceChecked.statusCode()).as(balanceChecked.body()).isEqualTo(202);
+        items.put("balanceCheck", json(balanceChecked).path("id").asString());
         HttpResponse<String> waiting = ask(gm, "{\"question\":\"Quem leva a coroa?\",\"area\":\"rules\"}");
         items.put("waitingTurn", json(waiting).path("id").asString());
         items.put("rulesConversation", json(waiting).path("conversationId").asString());

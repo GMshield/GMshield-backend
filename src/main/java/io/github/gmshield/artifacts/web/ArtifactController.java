@@ -146,6 +146,13 @@ import org.springframework.web.bind.annotation.RestController;
  * whether each of its values is within, above or below their range. Another type is {@code balance_check.not_offered}
  * (400); an artifact shared into the campaign is not found there. Every artifact answer carries {@code balanceCheck},
  * its newest check (null for none, for a type not offered, and in a read from another campaign).
+ *
+ * <p>Story 7.6 part B (contract 1.67.0): a {@code POST} on {@code /api/v1/campaigns/{campaignId}/balance-checks} checks
+ * a finished draft's content of an offered type before it is saved (202, {@code {id}}; another type is
+ * {@code balance_check.not_offered}, 400), and {@code GET /api/v1/balance-checks/{checkId}} reads that check
+ * ({@code no-store}). A saved draft's body ({@link DraftSaveController}) may name it ({@code balanceCheckId}), which
+ * becomes the new artifact's {@code balanceCheck} when it is an unlinked check of the account in the same campaign, of
+ * the saved type and text; any other id is ignored. A new artifact's body written by hand does not take it.
  */
 @RestController
 @Tag(name = "artifacts")
@@ -175,6 +182,9 @@ class ArtifactController {
     static final String RULE_CHECK = "/api/v1/rule-checks/{checkId}";
     /** Story 7.6 part A: an artifact's balance checks against the content of the same level. */
     static final String BALANCE_CHECKS = ARTIFACT + "/balance-checks";
+    /** Story 7.6 part B: a balance check of a draft not saved yet, and one balance check read by its id. */
+    static final String UNSAVED_BALANCE_CHECKS = "/api/v1/campaigns/{campaignId}/balance-checks";
+    static final String BALANCE_CHECK = "/api/v1/balance-checks/{checkId}";
     /** A version's number: 1 to 999,999,999, no leading zero. */
     private static final Pattern NUMBER = Pattern.compile("[1-9][0-9]{0,8}");
     /** A UUID in its canonical text form; anything else is an id that exists nowhere. */
@@ -191,6 +201,13 @@ class ArtifactController {
             + " it is an unlinked check of the account in the same campaign, pending or ended. Any other id (another"
             + " account's, another campaign's, linked already, unknown or malformed) is ignored, never refused. Absent"
             + " or null for none";
+    /** Story 7.6 part B: a saved draft's balance check id. */
+    static final String BALANCE_CHECK_ID = "A balance check of this draft's content made before the save (contract"
+            + " 1.67.0, createUnsavedBalanceCheck): for an offered type, it becomes the new artifact's balanceCheck,"
+            + " linked at version 1, when it is an unlinked check of the account in the same campaign, of the saved"
+            + " type and of the saved text, pending or ended. Any other id (another account's, another campaign's,"
+            + " of another type or text, linked already, unknown or malformed) is ignored, never refused. Absent or"
+            + " null for none";
     /** Story 7.5 part B: the save body's record to override. */
     static final String OVERRIDES = "A record the new artifact overrides (contract 1.65.0), marked in the same"
             + " transaction as setArtifactOverride marks it: artifact.override_target (400) or artifact.override_taken"
@@ -445,7 +462,8 @@ class ArtifactController {
             @Schema(description = "For failed only: why, a stable code (model.unavailable, model.refused, ...)")
             String code,
             @Schema(description = "The number of the artifact's version the check read; an older one than the"
-                    + " artifact's newest means it was edited since", types = {"integer", "null"}, format = "int32",
+                    + " artifact's newest means it was edited since. From contract 1.67.0, null for a check of a draft"
+                    + " not saved yet (its save makes it 1)", types = {"integer", "null"}, format = "int32",
                     minimum = "1", example = "3") @JsonInclude(JsonInclude.Include.ALWAYS) Integer version,
             @Schema(description = "For done only: verdict (records and values), too_few (fewer than three records of"
                     + " the same level in scope: the records found, no value) or no_level (the sources give no level or"
@@ -727,7 +745,7 @@ class ArtifactController {
 
         /** What the save names besides (Story 7.5 part B). */
         Artifacts.AtSave atSave() {
-            return atSaveOf(ruleCheckId, overrides);
+            return atSaveOf(ruleCheckId, overrides, null);
         }
 
         /** What the GM wrote, or {@code request.invalid} for a body without a type, a name or fields. */
@@ -772,10 +790,45 @@ class ArtifactController {
         }
     }
 
-    /** What a save names besides (Story 7.5 part B): a malformed check id is ignored, a malformed record refused. */
-    static Artifacts.AtSave atSaveOf(String ruleCheckId, String overrides) {
+    /**
+     * What a save names besides (Story 7.5 part B; Story 7.6 part B: a draft's balance check, null for the hand-written
+     * form): a malformed check id is ignored, a malformed record refused.
+     */
+    static Artifacts.AtSave atSaveOf(String ruleCheckId, String overrides, String balanceCheckId) {
         return new Artifacts.AtSave(parse(ruleCheckId).orElse(null), overrides != null,
-                parse(overrides).orElse(null));
+                parse(overrides).orElse(null), parse(balanceCheckId).orElse(null));
+    }
+
+    @Schema(name = "NewBalanceCheck", requiredProperties = {"name", "recordType", "fields"},
+            description = "A finished draft's content as its save confirmation has it, to check its balance before it"
+            + " is saved (contract 1.67.0)")
+    record NewBalanceCheck(
+            @Schema(description = "The content's name: 1 to 200 code points after trimming", minLength = 1,
+                    maxLength = 200, example = "Espada Flamejante") String name,
+            @Schema(description = "The key of one of the campaign's system's record types for which a balance check"
+                    + " is offered: item, spell, creature or an approved type",
+                    pattern = "^[a-z][a-z0-9_]{0,31}$", example = "item") String recordType,
+            @ArraySchema(arraySchema = @Schema(description = "The content's fields in order, at most 64; empty for"
+                    + " none"), maxItems = 64, schema = @Schema(implementation = FieldBody.class))
+            List<FieldBody> fields,
+            @Schema(description = "The content's free text: at most 20,000 code points after trimming; absent, null"
+                    + " or blank for none", types = {"string", "null"}, maxLength = 20000,
+                    example = "Uma espada longa +3 que causa 2d6 de dano de fogo.") String content) {
+
+        @Override
+        public String toString() {
+            return "NewBalanceCheck[recordType=" + recordType + ", fields=" + (fields == null ? 0 : fields.size())
+                    + "]";
+        }
+
+        /** The typed fields, or {@code request.invalid} for a body without a name, a type or fields. */
+        List<Artifacts.Field> typed() {
+            if (name == null || recordType == null || fields == null) {
+                throw invalid();
+            }
+            return fields.stream().map(field -> field == null ? new Artifacts.Field(null, null)
+                    : new Artifacts.Field(field.name(), field.value())).toList();
+        }
     }
 
     @Schema(name = "NewRuleCheck", requiredProperties = {"name", "fields"},
@@ -1301,6 +1354,54 @@ class ArtifactController {
         UUID check = artifacts.checkBalance(campaign, artifact).orElseThrow(ArtifactController::notFound);
         return ResponseEntity.accepted().cacheControl(CacheControl.noStore())
                 .body(new BalanceCheckStartedView(check.toString()));
+    }
+
+    @PostMapping(path = UNSAVED_BALANCE_CHECKS, consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @Operation(operationId = "createUnsavedBalanceCheck", summary = "A finished draft of one of the account's"
+            + " campaigns is checked for balance before it is saved (contract 1.67.0; 202, the check's id): its name,"
+            + " type, fields and content as its save confirmation has them, checked as a new artifact's, are compared"
+            + " in the background with the records of that type in every tier of the campaign's scope (its stored"
+            + " settings), the campaign's and the shared artifacts included, as startBalanceCheck compares a saved"
+            + " artifact. Read it with getBalanceCheck; a draft's save that names it (saveDraftAsArtifact's"
+            + " balanceCheckId) makes it the new artifact's balanceCheck. Nothing is saved."
+            + " balance_check.not_offered (400) for a type that is not an item, a spell, a creature or an approved"
+            + " type;" + LIMITS + " request.invalid (400) without a field for a malformed body;" + NOT_FOUND
+            + " nothing is recorded then;" + SESSION_SUMMARY,
+            parameters = @Parameter(name = SESSION, in = ParameterIn.HEADER, description = "The session token",
+                    schema = @Schema(type = "string")),
+            responses = @ApiResponse(responseCode = "202", description = "The check is recorded",
+                    content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                            schema = @Schema(implementation = BalanceCheckStartedView.class))))
+    ResponseEntity<BalanceCheckStartedView> createUnsavedBalanceCheck(
+            @Parameter(description = "The campaign's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("campaignId") String campaignId,
+            @RequestBody NewBalanceCheck body) {
+        UUID campaign = parse(campaignId).orElseThrow(ArtifactController::notFound);
+        if (body == null) {
+            throw invalid();
+        }
+        List<Artifacts.Field> typed = body.typed();
+        UUID check = artifacts.checkUnsavedBalance(campaign, body.name(), body.recordType(), typed, body.content())
+                .orElseThrow(ArtifactController::notFound);
+        return ResponseEntity.accepted().cacheControl(CacheControl.noStore())
+                .body(new BalanceCheckStartedView(check.toString()));
+    }
+
+    @GetMapping(path = BALANCE_CHECK, produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "getBalanceCheck", summary = "One balance check of the account (contract 1.67.0), as an"
+            + " artifact's balanceCheck reads it: pending while it runs, then done with its outcome or failed with a"
+            + " code; its version is null until a save links it. request.not_found (404) for a check that is not the"
+            + " account's (unknown, another account's or malformed);" + SESSION_SUMMARY,
+            parameters = @Parameter(name = SESSION, in = ParameterIn.HEADER, description = "The session token",
+                    schema = @Schema(type = "string")))
+    ResponseEntity<BalanceCheckView> getBalanceCheck(
+            @Parameter(description = "The check's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("checkId") String checkId) {
+        UUID check = parse(checkId).orElseThrow(ArtifactController::notFound);
+        BalanceChecks.Check found = artifacts.balanceCheck(check).orElseThrow(ArtifactController::notFound);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(BalanceCheckView.of(found));
     }
 
     @PostMapping(path = UNSAVED_RULE_CHECKS, consumes = MediaType.APPLICATION_JSON_VALUE,

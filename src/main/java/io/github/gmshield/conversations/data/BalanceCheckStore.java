@@ -14,6 +14,16 @@ public interface BalanceCheckStore {
 
     void insertCheck(BalanceCheckRow row);
 
+    /** The current owner's check with this id (part B); empty for an unknown check or another owner's. */
+    Optional<BalanceCheckRow> checkById(UUID id);
+
+    /**
+     * Links the current owner's check {@code id} to the artifact {@code artifactId} at {@code version} (part B), only
+     * when it is of the campaign {@code campaignId} and linked to no artifact yet, the row locked first; false (nothing
+     * changes) otherwise, and for an unknown check or another owner's.
+     */
+    boolean link(UUID id, UUID campaignId, UUID artifactId, int version);
+
     /** The current owner's check run by this job. */
     Optional<BalanceCheckRow> checkOfJob(UUID jobId);
 

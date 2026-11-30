@@ -42,7 +42,8 @@ import tools.jackson.databind.node.ObjectNode;
 
 /**
  * The GM's balance checks of an artifact against the records of its own type and of the same level or tier in its
- * campaign's scope (Story 7.6 part A, FR-54). Everything here acts for the owner of the work ({@link OwnerContext}); the
+ * campaign's scope (Story 7.6 part A, FR-54), and from part B of a finished draft before it is saved. Everything here
+ * acts for the owner of the work ({@link OwnerContext}); the
  * {@code artifacts} module, which holds the artifact and decides which types are offered, calls it, and this module
  * never depends on that one.
  *
@@ -52,7 +53,13 @@ import tools.jackson.databind.node.ObjectNode;
  *       text, one JSON object encrypted (binding {@value #ENTITY}/{@value #FIELD_CONTENT}), the text cut to
  *       {@value Scopes#MAX_RULE_CONTENT} code points, state {@code pending}, and its {@value BalanceCheckJobs#KIND} job
  *       on the interactive lane. The artifact's earlier checks are replaced: their unended jobs are cancelled first,
- *       then their records, values and rows are deleted.</li>
+ *       then their records, values and rows are deleted. Part B: the unlinked overload records the check of content
+ *       not saved yet (a finished draft's, as its save confirmation shows it), of no artifact and no version, checked
+ *       against the campaign's whole scope.</li>
+ *   <li>{@link #link} (part B): in the save's transaction, an unlinked check of the owner, of the same campaign, of
+ *       the saved type and of the saved text becomes the new artifact's, at its version 1; any other id changes
+ *       nothing and is never refused. A pending check stays pending.</li>
+ *   <li>{@link #find} (part B): one check of the owner by its id, as {@link #latest} answers it.</li>
  *   <li>{@link #latest}: the artifact's newest check with its state, code (null unless failed), the version it checked
  *       and, when done, its outcome, its level (decrypted; null for {@code no_level}), its comparable records by number,
  *       each with its name, type and source reference ({@code removed} as of the read as an answer's), and its values
@@ -170,13 +177,28 @@ public class BalanceChecks {
      * transaction, which must exist.
      */
     public UUID create(UUID campaignId, UUID artifactId, int version, String recordType, String name, String text) {
-        Objects.requireNonNull(campaignId, "campaignId");
         Objects.requireNonNull(artifactId, "artifactId");
+        return record(campaignId, artifactId, version, recordType, name, text);
+    }
+
+    /**
+     * Records a check of content of the owner's campaign {@code campaignId} not saved yet (part B): its type, name and
+     * text as the GM has them in a draft's save confirmation, of no artifact, as the class says; answers its id. Runs in
+     * the caller's transaction, which must exist (the artifacts module has found the campaign, checked that the type is
+     * offered and checked the name).
+     */
+    public UUID create(UUID campaignId, String recordType, String name, String text) {
+        return record(campaignId, null, null, recordType, name, text);
+    }
+
+    private UUID record(UUID campaignId, UUID artifactId, Integer version, String recordType, String name,
+                        String text) {
+        Objects.requireNonNull(campaignId, "campaignId");
         Objects.requireNonNull(recordType, "recordType");
         Objects.requireNonNull(name, "name");
         UUID owner = OwnerContext.require();
         return writing(() -> {
-            List<BalanceCheckRow> earlier = store.checksOf(artifactId);
+            List<BalanceCheckRow> earlier = artifactId == null ? List.of() : store.checksOf(artifactId);
             List<UUID> unended = List.copyOf(jobs.unended(earlier.stream().map(BalanceCheckRow::jobId).toList()));
             unended.forEach(jobs::cancel);
             earlier.forEach(check -> store.deleteCheck(check.id()));
@@ -203,9 +225,49 @@ public class BalanceChecks {
                     .addKeyValue("recordType", Scopes.loggedType(recordType))
                     .addKeyValue("replaced", earlier.size()).addKeyValue("cancelled", unended.size())
                     .addKeyValue("textLength", cut.codePointCount(0, cut.length()))
-                    .addKeyValue("textCut", cut.length() != source.length()).log("balance_check.created");
+                    .addKeyValue("textCut", cut.length() != source.length())
+                    .addKeyValue("unsaved", artifactId == null).log("balance_check.created");
             return checkId;
         });
+    }
+
+    /**
+     * Links the owner's check {@code checkId} to the new artifact {@code artifactId} of the campaign {@code campaignId}
+     * at its version {@code version} (part B), as the class says; true when it was linked now. Only a check of the
+     * saved artifact's own type and text is linked: {@code recordType} must be the type the check read, and
+     * {@code text}, cut as {@link #create} cuts it, must equal the text it read (the name is not compared). A null id,
+     * one that is not an unlinked check of the owner in that campaign, or a check of another type or text changes
+     * nothing (false), and is never refused. A pending check stays pending. Runs in the caller's transaction, which must
+     * exist (the save's).
+     */
+    public boolean link(UUID checkId, UUID campaignId, UUID artifactId, int version, String recordType, String text) {
+        Objects.requireNonNull(campaignId, "campaignId");
+        Objects.requireNonNull(artifactId, "artifactId");
+        UUID owner = OwnerContext.require();
+        String saved = RuleChecks.cut(text == null ? "" : text, Scopes.MAX_RULE_CONTENT);
+        boolean linked = checkId != null && Boolean.TRUE.equals(writing(() -> store.checkById(checkId)
+                .filter(check -> check.unlinked() && campaignId.equals(check.campaignId())
+                        && check.recordType().equals(recordType) && contentOf(check).text().equals(saved))
+                .map(check -> store.link(checkId, campaignId, artifactId, version)).orElse(false)));
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
+                .addKeyValue("artifactId", artifactId).addKeyValue("checkId", checkId).addKeyValue("linked", linked)
+                .log("balance_check.linked");
+        return linked;
+    }
+
+    /**
+     * The owner's check {@code checkId} (part B), as {@link #latest} answers it, linked or not; empty for an unknown
+     * check or another owner's.
+     */
+    public Optional<Check> find(UUID checkId) {
+        Objects.requireNonNull(checkId, "checkId");
+        UUID owner = OwnerContext.require();
+        Optional<Check> found = reading(() -> store.checkById(checkId)
+                .map(check -> view(check, check.campaignId(), owner)));
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("checkId", checkId)
+                .addKeyValue("found", found.isPresent()).addKeyValue("state", found.map(Check::state).orElse(null))
+                .log("balance_check.read");
+        return found;
     }
 
     /**
@@ -293,7 +355,8 @@ public class BalanceChecks {
 
     /**
      * The check's campaign's current scope under its stored settings, without the checked artifact
-     * ({@link ResolvedScope#without}): content is never compared with itself. No pending passage is computed: the check
+     * ({@link ResolvedScope#without}): content is never compared with itself. Part B: a check of content not saved yet
+     * has the whole scope, there being no artifact to leave out. No pending passage is computed: the check
      * reads records only.
      */
     ResolvedScope scopeOf(BalanceCheckRow check) {

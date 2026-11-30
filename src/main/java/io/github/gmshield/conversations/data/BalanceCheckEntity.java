@@ -6,13 +6,17 @@ import jakarta.persistence.Id;
 import jakarta.persistence.Table;
 import java.time.Instant;
 import java.util.UUID;
+import org.hibernate.annotations.DynamicUpdate;
 import org.hibernate.annotations.TenantId;
 
 /**
- * {@code balance_check} (Story 7.6 part A, V59): its state, code, outcome and level change once, when its job ends.
+ * {@code balance_check} (Story 7.6 part A, V59): its state, code, outcome and level change once, when its job ends;
+ * from part B, a check of content not saved yet is linked once, by the save that names it. Each update writes only the
+ * columns it changed ({@code @DynamicUpdate}), so a link and a job's end never write back each other's columns.
  * Hibernate fills {@code owner_id} from the owner of the work and filters every query by it.
  */
 @Entity(name = "BalanceCheck")
+@DynamicUpdate
 @Table(name = "balance_check")
 class BalanceCheckEntity {
 
@@ -75,6 +79,16 @@ class BalanceCheckEntity {
         this.outcome = row.outcome();
         this.level = row.level();
         this.createdAt = row.createdAt();
+    }
+
+    /** Whether the check is of the campaign {@code campaign} and linked to no artifact. */
+    boolean unlinkedOf(UUID campaign) {
+        return artifactId == null && campaignId.equals(campaign);
+    }
+
+    void link(UUID newArtifactId, int version) {
+        this.artifactId = newArtifactId;
+        this.artifactVersion = version;
     }
 
     void end(String newState, String newCode, String newOutcome, byte[] newLevel) {

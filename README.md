@@ -2280,6 +2280,21 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     campaign (`ON DELETE CASCADE`); an artifact's, a campaign's or a system's deletion locks and cancels the unended
     `balance.check` jobs (`ArtifactsDeletion`, `SystemConversationsDeletion`). V59's comment gives the rollback.
     Deploy order: backend, worker, frontend.
+- **Check a finished draft's balance on its save card (`artifacts`, `conversations`, Story 7.6 part B, public contract
+  1.67.0).** `POST /api/v1/campaigns/{campaignId}/balance-checks` (`{name, recordType, fields, content}`) answers 202
+  `{id}`: `Artifacts.checkUnsavedBalance` refuses a type that is not offered with `balance_check.not_offered` (400),
+  checks the type as one of the campaign's system's and the name and fields as a new artifact's (`request.invalid`
+  naming the field), builds the text as part A's `ruleText`, and `BalanceChecks.create(campaignId, recordType, name,
+  text)` records a `balance_check` of no artifact (V59 already allows both artifact columns null), its
+  `balance.check` job compared with the campaign's whole scope. `GET /api/v1/balance-checks/{checkId}` (under
+  `LibraryOwnerFilter`, `no-store`) answers it as `BalanceCheck`, `version` null until linked; another owner's or an
+  unknown id is `request.not_found`. `SavedDraft` takes `balanceCheckId`: in the save's transaction, for an offered
+  type, the check is linked at version 1 (`BalanceCheckStore.link`, the row locked) when it is an unlinked check of the
+  owner in that campaign, of the saved type, whose checked text equals the saved artifact's `ruleText`; any other id is
+  ignored, never refused, and a pending check stays pending. `NewArtifact` (the hand-written form) does not take it.
+  Lines `balance_check.linked`, `balance_check.read`, `artifacts.balance_check_unsaved_started` carry ids and flags;
+  `artifacts.draft_saved` adds a `balanceCheck` flag. An unlinked check stays until its campaign goes. The worker and
+  the internal contract are unchanged. Deploy order: backend, frontend.
 - **The model setting (`limits`, Story 2.10, AD-18).** The one owner of the provider setting. `ModelSettings` reads
   the active provider (`GMSHIELD_MODEL_PROVIDER`: `azure-openai`, the default, `anthropic` or `openai`) and each
   provider's model id per tier (`GMSHIELD_MODEL_<AZURE_OPENAI|ANTHROPIC|OPENAI>_<FULL|LIGHTWEIGHT>`; Azure's are
