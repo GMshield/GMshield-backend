@@ -1,0 +1,299 @@
+package io.github.gmshield.accounts.service;
+
+import io.github.gmshield.accounts.data.AccountConfirmation;
+import io.github.gmshield.accounts.data.AccountConfirmationStore;
+import io.github.gmshield.audit.service.AuditLog;
+import io.github.gmshield.library.service.Language;
+import io.github.gmshield.library.service.Library;
+import io.github.gmshield.shared.service.ApiException;
+import io.github.gmshield.shared.service.Ids;
+import io.github.gmshield.shared.service.OwnerContext;
+import io.github.gmshield.vault.service.Vault;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * Sign-up with a password and the confirmation of its address (Story 8.1 part A).
+ *
+ * <p>Only a username held by another account is refused openly; otherwise the answer is the same whatever the
+ * address. A new address gets an {@code unconfirmed} account, its starter library and a confirmation mail. The address
+ * of an unconfirmed account makes that account take the typed username and password (sealed again at the next
+ * version), so its owner, not whoever signed up first, chooses what the link confirms; its old link stops working and
+ * a fresh one is sent. A username held by that unconfirmed account is not taken, so a retry of the same form lands
+ * here. The address of an active account (or any other that is not unconfirmed) gets a mail that says the account
+ * exists and how it signs in, and nothing is created.
+ *
+ * <p>A link is 32 random bytes; only its keyed hash ({@code vault.tokenHash("account-confirmation", token)}) is
+ * stored, for 24 hours, and a new link replaces the old one. Confirming takes the link and the password chosen at
+ * sign-up: a wrong password is {@code request.password_wrong} and the link stays; the right one, in one transaction,
+ * takes the link out, makes the account {@code active} and confirmed at the next seal version and audits
+ * {@code account.confirmed}; a session then starts. A malformed, unknown, expired or used link is
+ * {@code request.confirmation_invalid}.
+ *
+ * <p>All of it exists only while the switch {@code GMSHIELD_PASSWORD_SIGN_UP} is on; otherwise every route answers
+ * {@code request.sign_up_closed} (404). The rate counters of Story 8.5 go in front of {@link #signUp} and
+ * {@link #confirm}.
+ */
+@Service
+public class SignUp {
+
+    public static final Duration LINK_LIFETIME = Duration.ofHours(24);
+    static final String TOKEN_PURPOSE = "account-confirmation";
+    static final String AUDIT_CONFIRMED = "account.confirmed";
+    /**
+     * One plain addr-spec in printable ASCII: a local part of dot-separated runs of RFC 5322 atext (no leading,
+     * trailing or doubled dot), one "@", and a domain of at least two labels of letters, digits and hyphens. No space,
+     * quote, comment, literal, display name or non-ASCII character can reach the mail library (Gmail's SMTP would
+     * refuse one after the account was committed). Possessive quantifiers keep the match linear.
+     */
+    private static final Pattern EMAIL = Pattern.compile(
+            "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]++(?:\\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]++)*+"
+                    + "@(?:[A-Za-z0-9-]++\\.)++[A-Za-z0-9-]++");
+    private static final int LOCAL_PART_MAX_LENGTH = 64;
+    /** At most 4 UTF-16 units per code point of the longest accepted password, with room to spare. */
+    static final int CONFIRM_PASSWORD_MAX_CHARS = 4 * PasswordRules.MAX_LENGTH;
+    private static final int EMAIL_MAX_LENGTH = 254;
+    private static final Logger log = LoggerFactory.getLogger(SignUp.class);
+
+    private final boolean open;
+    private final Accounts accounts;
+    private final PasswordRules passwords;
+    private final AccountConfirmationStore confirmations;
+    private final AccountMails mails;
+    private final Mailer mailer;
+    private final Sessions sessions;
+    private final Library library;
+    private final AuditLog audit;
+    private final Vault vault;
+    private final ObjectProvider<PlatformTransactionManager> transactions;
+    private final Clock clock;
+
+    @SuppressWarnings("java:S107") // the collaborators of one flow, each used by it
+    SignUp(@Value("${gmshield.sign-up.password:false}") String open, Accounts accounts, PasswordRules passwords,
+           AccountConfirmationStore confirmations, AccountMails mails, Mailer mailer, Sessions sessions, Library library,
+           AuditLog audit, Vault vault, ObjectProvider<PlatformTransactionManager> transactions,
+           ObjectProvider<Clock> clock) {
+        this.open = switchOn(open);
+        this.accounts = accounts;
+        this.passwords = passwords;
+        this.confirmations = confirmations;
+        this.mails = mails;
+        this.mailer = mailer;
+        this.sessions = sessions;
+        this.library = library;
+        this.audit = audit;
+        this.vault = vault;
+        this.transactions = transactions;
+        this.clock = clock.getIfAvailable(Clock::systemUTC);
+    }
+
+    /** Whether password sign-up is open (the switch {@code GMSHIELD_PASSWORD_SIGN_UP}). */
+    public boolean open() {
+        return open;
+    }
+
+    /**
+     * A sign-up: refused inline for an invalid username, address or password, unticked terms or a username held by
+     * another account; otherwise the one answer, whatever the address (see the class). {@code server.unavailable}
+     * (503) when the mail cannot be sent; the same form again then sends a fresh link.
+     */
+    public void signUp(String username, String email, String password, boolean termsAccepted, Language language) {
+        requireOpen();
+        if (!Usernames.valid(username)) {
+            throw new ApiException(AccountProblems.USERNAME_INVALID);
+        }
+        // The same stripped text is fingerprinted and mailed.
+        String address = email == null ? "" : email.strip();
+        if (!validAddress(address)) {
+            throw new ApiException(AccountProblems.EMAIL_INVALID);
+        }
+        String checked = passwords.checked(password);
+        if (!termsAccepted) {
+            throw new ApiException(AccountProblems.TERMS_REQUIRED);
+        }
+        List<Account> known = accounts.byEmail(address);
+        Optional<Account> unconfirmed = known.stream().filter(SignUp::unconfirmed).findFirst();
+        boolean ownUsername = unconfirmed.isPresent() && Accounts.sameUsername(unconfirmed.get().username(), username);
+        if (!ownUsername && accounts.usernameTaken(username)) {
+            log.atInfo().addKeyValue("reason", "username_taken").log("sign_up.refused");
+            throw new ApiException(AccountProblems.USERNAME_TAKEN);
+        }
+        // Hashed after the username check, so a refusal never pays the Argon2 cost, and before every address path.
+        String passwordHash = vault.hashPassword(checked);
+        if (toKnownAddress(known, address, username, passwordHash, language)) {
+            return;
+        }
+        Instant now = clock.instant();
+        UUID accountId = Ids.newId();
+        String token = Tokens.newToken();
+        Optional<Account> created = OwnerContext.callAs(accountId, () -> new TransactionTemplate(transactions.getObject())
+                .execute(status -> {
+                    Optional<Account> account = accounts.createPassword(accountId, address, username, passwordHash,
+                            SignIn.TERMS_VERSION, now);
+                    if (account.isPresent()) {
+                        library.createStarter(language);
+                        confirmations.replace(new AccountConfirmation(accountId, linkHash(token), now.plus(LINK_LIFETIME)));
+                    }
+                    return account;
+                }));
+        if (created.isEmpty()) {
+            // Another sign-up of this address came first: answer as for a known address.
+            if (!toKnownAddress(accounts.byEmail(address), address, username, passwordHash, language)) {
+                throw new IllegalStateException("a password account's address was taken, then not found");
+            }
+            return;
+        }
+        log.atInfo().addKeyValue("accountId", accountId).addKeyValue("outcome", "created").log("sign_up.answered");
+        mailer.send(mails.confirmation(address, username, token, language));
+    }
+
+    /**
+     * Confirms an address with the link and the password chosen at sign-up: the account becomes active and a session
+     * starts for it. A malformed, unknown, expired or used link: {@code request.confirmation_invalid}. A wrong
+     * password: {@code request.password_wrong}, and the link stays usable.
+     */
+    public Sessions.Grant confirm(String token, String password) {
+        requireOpen();
+        if (!Tokens.wellFormed(token)) {
+            throw invalid("malformed");
+        }
+        Instant now = clock.instant();
+        byte[] hash = linkHash(token);
+        Optional<AccountConfirmation> found = confirmations.find(hash);
+        if (found.isEmpty()) {
+            throw invalid("unknown");
+        }
+        UUID accountId = found.get().accountId();
+        if (!now.isBefore(found.get().expiresAt())) {
+            // The expired link is removed; the refusal comes after it.
+            OwnerContext.callAs(accountId, () -> new TransactionTemplate(transactions.getObject())
+                    .execute(status -> confirmations.take(hash)));
+            throw invalid("expired");
+        }
+        if (password != null && password.length() > CONFIRM_PASSWORD_MAX_CHARS) {
+            // Longer than any password a sign-up accepts: wrong, without spending Argon2 time on it.
+            refused("password_wrong");
+            throw new ApiException(AccountProblems.PASSWORD_WRONG);
+        }
+        Optional<Account> matched = accounts.unconfirmedWithPassword(accountId,
+                PasswordRules.normalized(password == null ? "" : password));
+        if (matched.isEmpty()) {
+            if (accounts.byId(accountId).filter(SignUp::unconfirmed).isEmpty()) {
+                throw invalid("account_not_unconfirmed");
+            }
+            log.atInfo().addKeyValue("reason", "password_wrong").log("sign_up.confirmation_refused");
+            throw new ApiException(AccountProblems.PASSWORD_WRONG);
+        }
+        int sealVersion = matched.get().sealVersion();
+        // The link names its account, which owns the transaction; the link is taken inside it, so a second
+        // confirmation at the same time finds it gone, and a sign-up that re-took the account meanwhile (a new seal
+        // version and a new link) makes this one fail.
+        Optional<Account> confirmed = OwnerContext.callAs(accountId, () -> new TransactionTemplate(transactions.getObject())
+                .execute(status -> {
+                    Optional<AccountConfirmation> link = confirmations.take(hash);
+                    if (link.isEmpty() || !link.get().accountId().equals(accountId)) {
+                        return refused("unknown");
+                    }
+                    Optional<Account> account = accounts.confirm(accountId, sealVersion);
+                    if (account.isEmpty()) {
+                        status.setRollbackOnly();
+                        return refused("account_changed");
+                    }
+                    audit.append(AUDIT_CONFIRMED, accountId, Map.of("sealVersion", account.get().sealVersion()));
+                    return account;
+                }));
+        if (confirmed.isEmpty()) {
+            throw new ApiException(AccountProblems.CONFIRMATION_INVALID);
+        }
+        return sessions.start(confirmed.get());
+    }
+
+    /**
+     * The answer for an address that has an account: the "account exists" mail when one is not unconfirmed;
+     * otherwise the unconfirmed account takes the typed username and password and a fresh link is mailed. False when
+     * the address has no account. When the account changes between the read and the write (the same form sent twice
+     * at once, or a confirmation), the address is read once more and answered as it is then.
+     */
+    private boolean toKnownAddress(List<Account> known, String address, String username, String passwordHash,
+                                   Language language) {
+        List<Account> current = known;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            if (current.isEmpty()) {
+                return false;
+            }
+            Optional<Account> existing = current.stream().filter(account -> !unconfirmed(account)).findFirst();
+            if (existing.isPresent()) {
+                log.atInfo().addKeyValue("accountId", existing.get().id()).addKeyValue("outcome", "address_exists")
+                        .log("sign_up.answered");
+                mailer.send(mails.accountExists(address, existing.get(), language));
+                return true;
+            }
+            Account unconfirmed = current.getFirst();
+            String token = Tokens.newToken();
+            Instant now = clock.instant();
+            Optional<Account> retaken = OwnerContext.callAs(unconfirmed.id(), () -> new TransactionTemplate(
+                    transactions.getObject()).execute(status -> {
+                        Optional<Account> account = accounts.retake(unconfirmed, username, passwordHash);
+                        account.ifPresent(taken -> confirmations.replace(new AccountConfirmation(taken.id(),
+                                linkHash(token), now.plus(LINK_LIFETIME))));
+                        return account;
+                    }));
+            if (retaken.isPresent()) {
+                log.atInfo().addKeyValue("accountId", unconfirmed.id()).addKeyValue("outcome", "address_unconfirmed")
+                        .log("sign_up.answered");
+                mailer.send(mails.confirmation(address, username, token, language));
+                return true;
+            }
+            current = accounts.byEmail(address);
+        }
+        log.atWarn().addKeyValue("reason", "account_changed").log("sign_up.refused");
+        throw new ApiException(AccountProblems.MAIL_UNAVAILABLE);
+    }
+
+    /** The switch is on only for {@code true}: unset, set but empty, or {@code false} is off, and never fails binding. */
+    static boolean switchOn(String value) {
+        return value != null && "true".equals(value.strip());
+    }
+
+    static boolean validAddress(String address) {
+        return address.length() <= EMAIL_MAX_LENGTH && EMAIL.matcher(address).matches()
+                && address.indexOf('@') <= LOCAL_PART_MAX_LENGTH;
+    }
+
+    private static boolean unconfirmed(Account account) {
+        return Account.STATE_UNCONFIRMED.equals(account.state());
+    }
+
+    private void requireOpen() {
+        if (!open) {
+            throw new ApiException(AccountProblems.SIGN_UP_CLOSED);
+        }
+    }
+
+    private byte[] linkHash(String token) {
+        return vault.tokenHash(TOKEN_PURPOSE, token);
+    }
+
+    private static ApiException invalid(String reason) {
+        refused(reason);
+        return new ApiException(AccountProblems.CONFIRMATION_INVALID);
+    }
+
+    private static Optional<Account> refused(String reason) {
+        log.atInfo().addKeyValue("reason", reason).log("sign_up.confirmation_refused");
+        return Optional.empty();
+    }
+}

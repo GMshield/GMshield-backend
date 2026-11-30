@@ -114,7 +114,9 @@ public class SignIn {
                 // Refused before any change: a blocked or deleting account is left exactly as it is.
                 log.atInfo().addKeyValue("reason", "account_" + known.get().state()).addKeyValue("accountId", known.get().id())
                         .log("sign_in.refused");
-                throw new ApiException(AccountProblems.SIGN_IN_REFUSED);
+                // An unconfirmed account (Story 8.1) is told so; Story 8.2 shows it on the sign-in screen.
+                throw new ApiException(Account.STATE_UNCONFIRMED.equals(known.get().state())
+                        ? AccountProblems.ACCOUNT_UNCONFIRMED : AccountProblems.SIGN_IN_REFUSED);
             }
             Account account = accounts.withEmail(known.get(), identity.email());
             log.atInfo().addKeyValue("accountId", account.id()).log("sign_in.returning");

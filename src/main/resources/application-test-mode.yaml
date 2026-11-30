@@ -30,3 +30,7 @@ gmshield:
   # The fixed worker credential of test mode (Story 1.12), the same as the worker's test mode (settings.py).
   # Public on purpose: test mode refuses to start beside a real GMSHIELD_WORKER_CREDENTIAL.
   worker-credential: gmshield-test-mode-worker-credential-not-a-secret
+  # Password sign-up is on in test mode (Story 8.1); GMSHIELD_PASSWORD_SIGN_UP=false turns it off for a run that checks
+  # the closed state. Its mails go to the in-memory outbox (GET /api/v1/test-mode/mail/latest), never to Gmail.
+  sign-up:
+    password: ${GMSHIELD_PASSWORD_SIGN_UP:true}

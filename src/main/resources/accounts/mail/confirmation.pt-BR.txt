@@ -1,0 +1,11 @@
+Confirme seu endereço no GMshield
+
+Olá, {username}!
+
+Para ativar sua conta no GMshield, abra este link nas próximas 24 horas e digite a senha que você escolheu no cadastro:
+
+{link}
+
+O link funciona uma vez. Se você não criou uma conta no GMshield, ignore este e-mail: nenhuma conta será ativada.
+
+GMshield

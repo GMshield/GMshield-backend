@@ -1,0 +1,65 @@
+package io.github.gmshield.accounts.service;
+
+import io.github.gmshield.library.service.Language;
+import io.github.gmshield.shared.service.StartupSettings;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.UncheckedIOException;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+/**
+ * The mails of sign-up (Story 8.1), in the visitor's language: emails are the only place where the backend sends
+ * translated text. Each template is {@code accounts/mail/<name>.<language tag>.txt}: its first line is the subject,
+ * the rest after a blank line the text, with {@code {username}} and {@code {link}} filled in. Links start at the
+ * public URL ({@code GMSHIELD_PUBLIC_URL}); in test mode without one they are paths.
+ */
+@Component
+class AccountMails {
+
+    static final String CONFIRMATION_PATH = "/confirm?token=";
+
+    private final String origin;
+    private final Map<String, String> templates = new ConcurrentHashMap<>();
+
+    AccountMails(@Value("${GMSHIELD_PUBLIC_URL:}") String publicUrl) {
+        String checked = StartupSettings.publicUrl(publicUrl);
+        this.origin = checked == null ? "" : checked;
+    }
+
+    /** The mail with the confirmation link of {@code token}. */
+    OutgoingMail confirmation(String to, String username, String token, Language language) {
+        return mail(OutgoingMail.CONFIRMATION, "confirmation", to, language, username,
+                origin + CONFIRMATION_PATH + URLEncoder.encode(token, StandardCharsets.UTF_8));
+    }
+
+    /** The mail that tells the owner of an address that it has an account already, and how that account signs in. */
+    OutgoingMail accountExists(String to, Account account, Language language) {
+        String template = account.googleId() != null ? "account-exists-google" : "account-exists-password";
+        return mail(OutgoingMail.ACCOUNT_EXISTS, template, to, language, account.username(), origin + "/");
+    }
+
+    private OutgoingMail mail(String kind, String template, String to, Language language, String username, String link) {
+        String source = templates.computeIfAbsent(template + "." + language.tag(), AccountMails::read);
+        int split = source.indexOf("\n\n");
+        String subject = source.substring(0, split).strip();
+        String text = source.substring(split + 2).replace("{username}", username).replace("{link}", link);
+        return new OutgoingMail(kind, to, subject, text);
+    }
+
+    private static String read(String name) {
+        String path = "/accounts/mail/" + name + ".txt";
+        try (InputStream resource = AccountMails.class.getResourceAsStream(path)) {
+            if (resource == null) {
+                throw new IllegalStateException("a mail template is missing: " + path);
+            }
+            return new String(resource.readAllBytes(), StandardCharsets.UTF_8).replace("\r\n", "\n");
+        } catch (IOException unreadable) {
+            throw new UncheckedIOException("a mail template cannot be read: " + path, unreadable);
+        }
+    }
+}

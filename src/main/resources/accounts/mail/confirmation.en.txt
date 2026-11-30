@@ -1,0 +1,11 @@
+Confirm your address on GMshield
+
+Hello, {username}!
+
+To activate your GMshield account, open this link within the next 24 hours and type the password you chose when you signed up:
+
+{link}
+
+The link works once. If you did not create a GMshield account, ignore this email: no account will be activated.
+
+GMshield

@@ -17,6 +17,7 @@ image are the newest release at least two weeks old that day, and images are als
 | springdoc-openapi | 3.2.0 | `build.gradle.kts` |
 | JaCoCo | 0.8.16 | `build.gradle.kts` |
 | Apache PDFBox | 3.0.8 (Apache-2.0; Story 5.7, checked 2026-11-27), with Noto Sans Regular and Bold (SIL OFL 1.1, `src/main/resources/fonts/OFL.txt`) | `build.gradle.kts`, `src/main/resources/fonts/` |
+| Bouncy Castle (`bcprov-jdk18on`) | 1.87 (Bouncy Castle Licence, MIT style; released 2026-11-11, checked 2026-11-30): Argon2id for spring-security-crypto (Story 8.1); spring-security-crypto and spring-boot-starter-mail come from the Spring Boot BOM | `build.gradle.kts` |
 | Gradle | 9.8.2 (released 2026-10-19), wrapper committed with the distribution checksum | `gradle/wrapper/gradle-wrapper.properties` |
 | Build image | `eclipse-temurin:27.0.1.0-jdk-alpine` (JDK released 2026-10-24) | `Dockerfile` |
 | Runtime image | `eclipse-temurin:27.0.1.0-jre-alpine` | `Dockerfile` |
@@ -140,6 +141,62 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
   - Test mode: a stand-in replaces Google. Its authorization URL is the frontend's own callback,
     relative (`/auth/google/callback?state=<real state>&code=stand-in.1.gm@example.test`); any code
     `stand-in.<sub>.<email>` gives that identity, any other is refused.
+- **Sign up with a password and confirm the address (`accounts`, Story 8.1 part A, public contract 1.68.0).** Only while
+  the switch `GMSHIELD_PASSWORD_SIGN_UP` is on (off by default outside test mode, on in test mode); otherwise the
+  sign-up and the confirmation answer `request.sign_up_closed` (404). Routes, all `no-store`, under the service
+  credential and outside the session filter:
+  - `GET /api/v1/sign-up` answers `{open}`.
+  - `POST /api/v1/sign-up` (`username`, `email`, `password`, `termsAccepted`, `language`) refuses inline, in this
+    order: `request.username_invalid`, `request.email_invalid` (see below),
+    `request.password_too_short` (`min` 12) or `request.password_too_long` (`max` 128), both counted in code points
+    after NFC, `request.password_breached`, `request.terms_required`, then `request.username_taken` (409) whatever the
+    address, unless the username is held by the unconfirmed account at the typed address. Otherwise it answers the
+    same 202 with no body whatever the address: a new address gets an `unconfirmed` account, its starter library and
+    a confirmation mail; the address of an unconfirmed account makes that account take the typed username and
+    password (sealed again at the next seal version), its old link stops working and a fresh link is mailed, so the
+    owner of the address, not whoever signed up first, chooses what the link confirms, and the same form sent again
+    after a failed mail lands here; the address of any other account gets a mail that says the account exists and
+    whether it signs in with Google or a password, and nothing is created. The answer is the same, but its time is
+    not: a new address also runs a transaction and creates the starter library, and equalizing that needs the mail
+    queue deferred to Story 8.5. A mail that cannot be sent is `server.unavailable` (503). Lines `sign_up.answered`
+    (`accountId`, `outcome` `created`, `address_unconfirmed` or `address_exists`) and `sign_up.refused` carry ids and
+    codes only. The address must be one plain addr-spec in printable ASCII: atext runs
+    split by single dots (none leading or trailing), and a domain of letter, digit and hyphen labels with a dot; the same stripped text is fingerprinted and mailed.
+  - Breach check (Q1, a local list): `accounts/breached-passwords.txt.gz`, the first 100,000 distinct passwords of 12
+    to 128 code points of SecLists' `xato-net-10-million-passwords.txt` (MIT; source and license in
+    `src/main/resources/accounts/NOTICE`), compared without case, read at the first sign-up. No outbound call.
+  - Passwords are hashed by `Vault.hashPassword`: Argon2id from spring-security-crypto (Bouncy Castle), 19 MiB, 2
+    passes, 1 lane, a 16-byte salt and a 32-byte hash, stored in its encoded form (`$argon2id$v=19$m=19456,t=2,p=1$…`).
+  - A link is 32 random bytes; only `vault.tokenHash("account-confirmation", token)` is stored, in
+    `account_confirmation` (one row per account, 24 hours; a new link replaces the old one). The frontend's
+    `GET /confirm?token=` changes nothing: it asks for the password chosen at sign-up, and its same-origin Server
+    Action calls `POST /api/v1/sign-up/confirm` (`{token, password}`). The backend checks the link, then the password
+    against the account's hash: a wrong one is `request.password_wrong` (400) and the link stays usable (Story 8.5
+    limits the tries). The right one, as that owner and in one transaction, takes the link out, makes the account
+    `active` with `confirmed=true` at the next seal version and appends `account.confirmed` (`{sealVersion}`); a
+    session then starts (`SessionGrant`). A malformed, unknown, expired or used link, or an account that is no longer
+    unconfirmed, is `request.confirmation_invalid` (400).
+  - `V60__password_accounts.sql`: `google_id` and `google_id_fingerprint` nullable (both or neither), `password_hash`,
+    an account has one or both, a partial unique index on `email_fingerprint` where `google_id is null` (one password
+    account per address; a Google account may share it until Story 8.2), a plain index on `email_fingerprint` for the
+    lookup by address, and `account_confirmation`. The seal seals no
+    Google id as an empty fingerprint and appends `password_hash` only when there is one, so the Google accounts'
+    seals verify unchanged.
+  - A Google sign-in that reaches an unconfirmed account is refused with `request.account_unconfirmed` (403), which
+    Story 8.2 shows.
+  - Mail (`Mailer`): Gmail's SMTP at `smtp.gmail.com:587` with STARTTLS required, from `resenhasecretarpg@gmail.com`,
+    authenticated with `GMSHIELD_MAIL_APP_PASSWORD`, plain text in the request's language (templates in
+    `src/main/resources/accounts/mail/<name>.<pt-BR|en>.txt`, links at `GMSHIELD_PUBLIC_URL`). The sender is built by
+    `MailConfiguration` and is no bean, and `management.health.mail.enabled` is false, so health never reaches Gmail.
+    Test mode: `MailStandIn` keeps the newest 200 mails in memory, read through `GET
+    /api/v1/test-mode/mail/latest?to=<address>` (`{kind, to, subject, text, link}`, `link` the path
+    `/confirm?token=…`), which exists only under the test-mode profile and is left out of both OpenAPI documents.
+  - The switch must stay off in production until Story 8.5's limits exist: without them a visitor can flood an
+    inbox, hold usernames with unconfirmed accounts, spend the server's Argon2 time, and, knowing an address that is
+    still pending, sign up to it again and again so each new link and password replaces the last and its owner never
+    confirms. `GMSHIELD_PASSWORD_SIGN_UP` set but empty is off.
+  - Not here: "Enviar de novo" (part B), password sign-in and Google linking (8.2), recovery (8.3), rate counters
+    (8.5), a stored language (8.4), and removing stale unconfirmed accounts.
 - **Sessions that rotate and end (`accounts`, Story 1.10).** The accounts module's own Redis store;
   Spring Session is not used. Redis holds only ids, times, flags and token hashes:
   - `gmshield:session:<session id>`: the account id, the seal version the current token was issued
@@ -2518,6 +2575,8 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_FILES_DIR` | the encrypted file store (default `/var/lib/gmshield/files`, where the pipeline mounts the volume `gmshield-backend-files`) |
 | `GMSHIELD_GOOGLE_CLIENT_ID` | the Google OAuth client id (required, secret): entered by hand in `backend.env` |
 | `GMSHIELD_GOOGLE_CLIENT_SECRET` | the Google OAuth client secret (required, secret): entered by hand in `backend.env` |
+| `GMSHIELD_PASSWORD_SIGN_UP` | `true` or `false` (default `false` outside test mode, `true` in test mode; set but empty is off): password sign-up (Story 8.1); outside test mode `true` requires `GMSHIELD_MAIL_APP_PASSWORD`. Keep it off in production until Story 8.5's limits exist |
+| `GMSHIELD_MAIL_APP_PASSWORD` | the Gmail app password of `resenhasecretarpg@gmail.com` (secret; required when password sign-up is on): entered by hand in `backend.env`; test mode refuses to start beside it |
 | `GMSHIELD_PUBLIC_URL` | the frontend's origin as the browser sees it, `https` with no path, or `http` only on `localhost`, `127.0.0.1` or `[::1]` (required; `.gmshield/pipeline.toml`): Google redirects to `<it>/auth/google/callback`, which must be a redirect URI of the OAuth client |
 | `GMSHIELD_FRONTEND_CREDENTIAL` | the frontend's service credential (required, secret): 32 to 512 characters of `A-Z a-z 0-9 . _ ~ + / = -`; written by GMshield-pipeline's `deploy/data-credentials.sh` into `backend.env` and `frontend.env` |
 | `GMSHIELD_WORKER_CREDENTIAL` | the worker's credential (required, secret): the same characters, different from the frontend's; written by `deploy/data-credentials.sh` into `backend.env` and `worker.env` |

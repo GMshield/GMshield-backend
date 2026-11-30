@@ -384,6 +384,47 @@ class StartupSettingsTest {
         }
     }
 
+    @Test
+    void passwordSignUpOutsideTestModeNeedsTheMailAppPasswordAndIsOffWhenUnset() {
+        Map<String, String> off = production();
+        off.put("GMSHIELD_PASSWORD_SIGN_UP", "false");
+        assertThat(StartupSettings.check(off).refused()).isFalse();
+        assertThat(StartupSettings.check(production()).refused()).isFalse();
+
+        Map<String, String> on = production();
+        on.put("GMSHIELD_PASSWORD_SIGN_UP", "true");
+        StartupSettings missing = StartupSettings.check(on);
+        assertThat(missing.refusedSettings()).containsExactly("GMSHIELD_MAIL_APP_PASSWORD");
+        assertRefusalLine(missing, "setting.missing");
+
+        on.put("GMSHIELD_MAIL_APP_PASSWORD", SECRET_VALUE);
+        assertThat(StartupSettings.check(on).refused()).isFalse();
+    }
+
+    @Test
+    void anUnclearPasswordSignUpSwitchIsRefusedInBothModes() {
+        Map<String, String> production = production();
+        production.put("GMSHIELD_PASSWORD_SIGN_UP", "yes");
+        StartupSettings refused = StartupSettings.check(production);
+        assertThat(refused.refusedSettings()).containsExactly("GMSHIELD_PASSWORD_SIGN_UP");
+        assertRefusalLine(refused, "setting.invalid");
+
+        StartupSettings testMode = StartupSettings.check(Map.of("GMSHIELD_MODE", "test", "GMSHIELD_PASSWORD_SIGN_UP", "1"));
+        assertThat(testMode.refusedSettings()).containsExactly("GMSHIELD_PASSWORD_SIGN_UP");
+        assertThat(StartupSettings.check(Map.of("GMSHIELD_MODE", "test", "GMSHIELD_PASSWORD_SIGN_UP", "false")).refused())
+                .isFalse();
+    }
+
+    @Test
+    void theMailAppPasswordIsAProductionSecretThatTestModeRefuses() {
+        assertThat(StartupSettings.SECRETS).contains("GMSHIELD_MAIL_APP_PASSWORD");
+        StartupSettings settings = StartupSettings.check(Map.of("GMSHIELD_MODE", "test",
+                "GMSHIELD_MAIL_APP_PASSWORD", SECRET_VALUE));
+
+        assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_MODE", "GMSHIELD_MAIL_APP_PASSWORD");
+        assertRefusalLine(settings, "mode.test_with_production_secret");
+    }
+
     private static void assertRefusalLine(StartupSettings settings, String reason) {
         String line = settings.refusalLine();
         assertThat(line).doesNotContain(SECRET_VALUE).doesNotContain(CREDENTIAL_VALUE).doesNotContain("\n");

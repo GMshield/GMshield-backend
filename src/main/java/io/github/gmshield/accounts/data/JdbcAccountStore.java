@@ -4,9 +4,11 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
 
@@ -19,7 +21,8 @@ import org.springframework.stereotype.Repository;
 class JdbcAccountStore implements AccountStore {
 
     private static final String COLUMNS = "select id, tier, state, confirmed, google_id, google_id_fingerprint, email,"
-            + " email_fingerprint, username, username_fingerprint, terms_version, terms_accepted_at, seal_version, seal"
+            + " email_fingerprint, username, username_fingerprint, password_hash, terms_version, terms_accepted_at, seal_version,"
+            + " seal"
             + " from account ";
 
     private final ObjectProvider<JdbcClient> jdbc;
@@ -31,20 +34,21 @@ class JdbcAccountStore implements AccountStore {
     @Override
     public Insert insert(AccountRow row) {
         int inserted = jdbc.getObject().sql("insert into account (id, tier, state, confirmed, google_id,"
-                        + " google_id_fingerprint, email, email_fingerprint, username, username_fingerprint, terms_version,"
-                        + " terms_accepted_at, seal_version, seal) values (:id, :tier, :state, :confirmed, :googleId,"
-                        + " :googleIdFingerprint, :email, :emailFingerprint, :username, :usernameFingerprint,"
-                        + " :termsVersion, :termsAcceptedAt, :sealVersion, :seal) on conflict do nothing")
+                        + " google_id_fingerprint, email, email_fingerprint, username, username_fingerprint, password_hash,"
+                        + " terms_version, terms_accepted_at, seal_version, seal) values (:id, :tier, :state, :confirmed,"
+                        + " :googleId, :googleIdFingerprint, :email, :emailFingerprint, :username, :usernameFingerprint,"
+                        + " :passwordHash, :termsVersion, :termsAcceptedAt, :sealVersion, :seal) on conflict do nothing")
                 .param("id", row.id())
                 .param("tier", row.tier())
                 .param("state", row.state())
                 .param("confirmed", row.confirmed())
-                .param("googleId", row.googleId())
-                .param("googleIdFingerprint", row.googleIdFingerprint())
+                .param("googleId", row.googleId(), java.sql.Types.BINARY)
+                .param("googleIdFingerprint", row.googleIdFingerprint(), java.sql.Types.BINARY)
                 .param("email", row.email())
                 .param("emailFingerprint", row.emailFingerprint())
                 .param("username", row.username())
                 .param("usernameFingerprint", row.usernameFingerprint())
+                .param("passwordHash", row.passwordHash(), java.sql.Types.VARCHAR)
                 .param("termsVersion", row.termsVersion())
                 .param("termsAcceptedAt", OffsetDateTime.ofInstant(row.termsAcceptedAt(), ZoneOffset.UTC))
                 .param("sealVersion", row.sealVersion())
@@ -54,12 +58,54 @@ class JdbcAccountStore implements AccountStore {
             return Insert.INSERTED;
         }
         // `exists` always answers true or false; TRUE.equals also covers the nullable result type (Sonar S2259).
+        // A password account's null Google fingerprint matches no row.
         boolean identityExists = Boolean.TRUE.equals(jdbc.getObject()
                 .sql("select exists (select 1 from account where id = :id or google_id_fingerprint = :googleIdFingerprint)")
                 .param("id", row.id())
-                .param("googleIdFingerprint", row.googleIdFingerprint())
+                .param("googleIdFingerprint", row.googleIdFingerprint(), java.sql.Types.BINARY)
                 .query(Boolean.class).single());
-        return identityExists ? Insert.IDENTITY_EXISTS : Insert.USERNAME_TAKEN;
+        if (identityExists) {
+            return Insert.IDENTITY_EXISTS;
+        }
+        // A password row whose address has a password account is EMAIL_TAKEN even when its username is taken too: the
+        // same form sent twice answers as a known address, not as a taken username.
+        if (row.googleIdFingerprint() == null && Boolean.TRUE.equals(jdbc.getObject()
+                .sql("select exists (select 1 from account where email_fingerprint = :fingerprint and google_id is null)")
+                .param("fingerprint", row.emailFingerprint())
+                .query(Boolean.class).single())) {
+            return Insert.EMAIL_TAKEN;
+        }
+        return Insert.USERNAME_TAKEN;
+    }
+
+    @Override
+    public List<AccountRow> findByEmailFingerprint(byte[] fingerprint) {
+        return jdbc.getObject().sql(COLUMNS + "where email_fingerprint = :fingerprint order by created_at, id")
+                .param("fingerprint", fingerprint)
+                .query(JdbcAccountStore::row)
+                .list();
+    }
+
+    @Override
+    public boolean usernameTaken(byte[] usernameFingerprint) {
+        return Boolean.TRUE.equals(jdbc.getObject()
+                .sql("select exists (select 1 from account where username_fingerprint = :fingerprint)")
+                .param("fingerprint", usernameFingerprint)
+                .query(Boolean.class).single());
+    }
+
+    @Override
+    public boolean updateState(AccountRow row, int expectedSealVersion) {
+        return jdbc.getObject().sql("update account set state = :state, confirmed = :confirmed,"
+                        + " seal_version = :sealVersion, seal = :seal, updated_at = now()"
+                        + " where id = :id and seal_version = :expected")
+                .param("state", row.state())
+                .param("confirmed", row.confirmed())
+                .param("sealVersion", row.sealVersion())
+                .param("seal", row.seal())
+                .param("id", row.id())
+                .param("expected", expectedSealVersion)
+                .update() == 1;
     }
 
     @Override
@@ -73,6 +119,38 @@ class JdbcAccountStore implements AccountStore {
                 .param("fingerprint", fingerprint)
                 .query(JdbcAccountStore::row)
                 .optional();
+    }
+
+    @Override
+    public Update updateCredentials(AccountRow row, int expectedSealVersion) {
+        int updated;
+        try {
+            updated = jdbc.getObject().sql("update account set username = :username,"
+                            + " username_fingerprint = :usernameFingerprint, password_hash = :passwordHash,"
+                            + " seal_version = :sealVersion, seal = :seal, updated_at = now()"
+                            + " where id = :id and seal_version = :expected and not exists (select 1 from account other"
+                            + " where other.username_fingerprint = :usernameFingerprint and other.id <> :id)")
+                    .param("username", row.username())
+                    .param("usernameFingerprint", row.usernameFingerprint())
+                    .param("passwordHash", row.passwordHash(), java.sql.Types.VARCHAR)
+                    .param("sealVersion", row.sealVersion())
+                    .param("seal", row.seal())
+                    .param("id", row.id())
+                    .param("expected", expectedSealVersion)
+                    .update();
+        } catch (DuplicateKeyException raced) {
+            // Another transaction took the username at the same moment; this transaction is failed and must end.
+            return Update.USERNAME_TAKEN;
+        }
+        if (updated == 1) {
+            return Update.UPDATED;
+        }
+        boolean held = Boolean.TRUE.equals(jdbc.getObject()
+                .sql("select exists (select 1 from account where username_fingerprint = :fingerprint and id <> :id)")
+                .param("fingerprint", row.usernameFingerprint())
+                .param("id", row.id())
+                .query(Boolean.class).single());
+        return held ? Update.USERNAME_TAKEN : Update.STALE;
     }
 
     @Override
@@ -93,7 +171,7 @@ class JdbcAccountStore implements AccountStore {
         return new AccountRow(rs.getObject("id", UUID.class), rs.getString("tier"), rs.getString("state"),
                 rs.getBoolean("confirmed"), rs.getBytes("google_id"), rs.getBytes("google_id_fingerprint"),
                 rs.getBytes("email"), rs.getBytes("email_fingerprint"), rs.getBytes("username"),
-                rs.getBytes("username_fingerprint"), rs.getString("terms_version"),
+                rs.getBytes("username_fingerprint"), rs.getString("password_hash"), rs.getString("terms_version"),
                 rs.getObject("terms_accepted_at", OffsetDateTime.class).toInstant(), rs.getInt("seal_version"),
                 rs.getBytes("seal"));
     }

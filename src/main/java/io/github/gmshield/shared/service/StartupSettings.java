@@ -21,6 +21,10 @@ import java.util.stream.Collectors;
  *       development setup sets.</li>
  * </ul>
  *
+ * The password sign-up switch {@code GMSHIELD_PASSWORD_SIGN_UP} (Story 8.1) is {@code true}, {@code false} or unset
+ * (off outside test mode, on in test mode). Outside test mode it turns on only beside the Gmail app password
+ * {@code GMSHIELD_MAIL_APP_PASSWORD}, which is then required; the app password is a production secret in any case.
+ *
  * In both modes the session timings, when set, must be positive durations with
  * overlap &lt; renew-after &lt; idle &le; absolute ({@code setting.invalid} otherwise).
  *
@@ -66,6 +70,11 @@ public record StartupSettings(boolean testMode, boolean redisTls, String refusal
     /** 32 to 512 visible characters that a header can carry (the pipeline writes 64 hex characters). */
     private static final java.util.regex.Pattern CREDENTIAL = java.util.regex.Pattern.compile("[A-Za-z0-9._~+/=-]{32,512}");
 
+    /** Password sign-up (Story 8.1): {@code true} or {@code false}; off when unset, outside test mode. */
+    public static final String PASSWORD_SIGN_UP = "GMSHIELD_PASSWORD_SIGN_UP";
+    /** The Gmail app password of the sender address, entered by hand in the server's {@code backend.env}. */
+    public static final String MAIL_APP_PASSWORD = "GMSHIELD_MAIL_APP_PASSWORD";
+
     /** Session timings (Story 1.10), Spring durations ({@code 15m}, {@code PT15M}, {@code 60s}...), in both modes. */
     public static final String SESSION_RENEW_AFTER = "GMSHIELD_SESSION_RENEW_AFTER";
     public static final String SESSION_OVERLAP = "GMSHIELD_SESSION_OVERLAP";
@@ -88,10 +97,13 @@ public record StartupSettings(boolean testMode, boolean redisTls, String refusal
             "GMSHIELD_REDIS_USERNAME", "GMSHIELD_REDIS_PASSWORD", VAULT_MASTER_KEY, VAULT_INDEX_KEY,
             GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, PUBLIC_URL, FRONTEND_CREDENTIAL, WORKER_CREDENTIAL);
 
+    /** Required outside test mode as well when {@link #PASSWORD_SIGN_UP} is on. */
+    public static final List<String> PASSWORD_SIGN_UP_REQUIRED = List.of(MAIL_APP_PASSWORD);
+
     /** Production secrets: test mode refuses to start beside any of them. */
     public static final List<String> SECRETS = List.of(
             "GMSHIELD_DB_PASSWORD", "GMSHIELD_REDIS_PASSWORD", VAULT_MASTER_KEY, VAULT_INDEX_KEY,
-            GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, FRONTEND_CREDENTIAL, WORKER_CREDENTIAL);
+            GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, FRONTEND_CREDENTIAL, WORKER_CREDENTIAL, MAIL_APP_PASSWORD);
 
     public static final String REASON_UNKNOWN_MODE = "mode.unknown";
     public static final String REASON_MISSING = "setting.missing";
@@ -105,7 +117,15 @@ public record StartupSettings(boolean testMode, boolean redisTls, String refusal
     public static StartupSettings check(Map<String, String> environment) {
         String mode = environment.get(MODE);
         if (isBlank(mode)) {
-            List<String> missing = REQUIRED.stream().filter(name -> isBlank(environment.get(name))).toList();
+            String signUp = environment.get(PASSWORD_SIGN_UP);
+            if (!validSwitch(signUp)) {
+                return refuse(false, REASON_INVALID, List.of(PASSWORD_SIGN_UP));
+            }
+            List<String> required = new ArrayList<>(REQUIRED);
+            if (!isBlank(signUp) && "true".equals(signUp.strip())) {
+                required.addAll(PASSWORD_SIGN_UP_REQUIRED);
+            }
+            List<String> missing = required.stream().filter(name -> isBlank(environment.get(name))).toList();
             if (!missing.isEmpty()) {
                 return refuse(false, REASON_MISSING, missing);
             }
@@ -146,6 +166,10 @@ public record StartupSettings(boolean testMode, boolean redisTls, String refusal
             conflict.add(MODE);
             conflict.addAll(secrets);
             return refuse(true, REASON_SECRET_IN_TEST_MODE, conflict);
+        }
+        String testSignUp = environment.get(PASSWORD_SIGN_UP);
+        if (!validSwitch(testSignUp)) {
+            return refuse(true, REASON_INVALID, List.of(PASSWORD_SIGN_UP));
         }
         List<String> badTimings = invalidSessionTimings(environment);
         if (!badTimings.isEmpty()) {
@@ -312,6 +336,11 @@ public record StartupSettings(boolean testMode, boolean redisTls, String refusal
             }
             return java.util.Optional.of(new SessionTimings(renewAfter, overlap, idleTimeout, absoluteTimeout));
         }
+    }
+
+    /** Unset, {@code true} or {@code false}. */
+    private static boolean validSwitch(String value) {
+        return isBlank(value) || "true".equals(value.strip()) || "false".equals(value.strip());
     }
 
     private static boolean isBlank(String value) {

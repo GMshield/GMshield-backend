@@ -2,6 +2,7 @@ package io.github.gmshield.accounts.data;
 
 import io.github.gmshield.shared.data.RollbackUndo;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
@@ -14,15 +15,27 @@ import java.util.concurrent.ConcurrentHashMap;
 public class InMemoryAccountStore implements AccountStore {
 
     public final Map<UUID, AccountRow> rows = new ConcurrentHashMap<>();
+    /**
+     * An email fingerprint whose next lookup answers nothing, as when another sign-up of the address commits between
+     * the lookup and the insert (a race the test cannot time).
+     */
+    public volatile byte[] hideNextEmailLookup;
 
     @Override
     public synchronized Insert insert(AccountRow row) {
-        boolean identity = rows.containsKey(row.id()) || rows.values().stream()
-                .anyMatch(other -> Arrays.equals(other.googleIdFingerprint(), row.googleIdFingerprint()));
+        // A password account's null Google fingerprint matches no row, as in SQL.
+        boolean identity = rows.containsKey(row.id()) || (row.googleIdFingerprint() != null && rows.values().stream()
+                .anyMatch(other -> Arrays.equals(other.googleIdFingerprint(), row.googleIdFingerprint())));
         if (identity) {
             return Insert.IDENTITY_EXISTS;
         }
-        if (rows.values().stream().anyMatch(other -> Arrays.equals(other.usernameFingerprint(), row.usernameFingerprint()))) {
+        // The partial unique index: one password account (no Google id) per email fingerprint; reported before a taken
+        // username, as JdbcAccountStore does.
+        if (row.googleIdFingerprint() == null && rows.values().stream().anyMatch(other -> other.googleIdFingerprint() == null
+                && Arrays.equals(other.emailFingerprint(), row.emailFingerprint()))) {
+            return Insert.EMAIL_TAKEN;
+        }
+        if (usernameTaken(row.usernameFingerprint())) {
             return Insert.USERNAME_TAKEN;
         }
         rows.put(row.id(), row);
@@ -37,7 +50,50 @@ public class InMemoryAccountStore implements AccountStore {
 
     @Override
     public Optional<AccountRow> findByGoogleIdFingerprint(byte[] fingerprint) {
-        return rows.values().stream().filter(row -> Arrays.equals(row.googleIdFingerprint(), fingerprint)).findFirst();
+        return rows.values().stream().filter(row -> row.googleIdFingerprint() != null
+                && Arrays.equals(row.googleIdFingerprint(), fingerprint)).findFirst();
+    }
+
+    @Override
+    public List<AccountRow> findByEmailFingerprint(byte[] fingerprint) {
+        byte[] hidden = hideNextEmailLookup;
+        if (hidden != null && Arrays.equals(hidden, fingerprint)) {
+            hideNextEmailLookup = null;
+            return List.of();
+        }
+        return rows.values().stream().filter(row -> Arrays.equals(row.emailFingerprint(), fingerprint)).toList();
+    }
+
+    @Override
+    public boolean usernameTaken(byte[] usernameFingerprint) {
+        return rows.values().stream().anyMatch(other -> Arrays.equals(other.usernameFingerprint(), usernameFingerprint));
+    }
+
+    @Override
+    public synchronized boolean updateState(AccountRow row, int expectedSealVersion) {
+        AccountRow current = rows.get(row.id());
+        if (current == null || current.sealVersion() != expectedSealVersion) {
+            return false;
+        }
+        rows.put(row.id(), current.withState(row.state(), row.confirmed(), row.sealVersion(), row.seal()));
+        RollbackUndo.onRollback(() -> rows.put(row.id(), current));
+        return true;
+    }
+
+    @Override
+    public synchronized Update updateCredentials(AccountRow row, int expectedSealVersion) {
+        if (rows.values().stream().anyMatch(other -> !other.id().equals(row.id())
+                && Arrays.equals(other.usernameFingerprint(), row.usernameFingerprint()))) {
+            return Update.USERNAME_TAKEN;
+        }
+        AccountRow current = rows.get(row.id());
+        if (current == null || current.sealVersion() != expectedSealVersion) {
+            return Update.STALE;
+        }
+        rows.put(row.id(), current.withCredentials(row.username(), row.usernameFingerprint(), row.passwordHash(),
+                row.sealVersion(), row.seal()));
+        RollbackUndo.onRollback(() -> rows.put(row.id(), current));
+        return Update.UPDATED;
     }
 
     @Override

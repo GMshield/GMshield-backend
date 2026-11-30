@@ -385,7 +385,7 @@ class SignInFlowTest {
         String session = signUp(sub, "tamper@example.test", "tamper_" + sub.substring(7, 13));
         AccountRow row = onlyAccountOf(sub);
         accounts.put(new AccountRow(row.id(), "allowlisted", row.state(), row.confirmed(), row.googleId(),
-                row.googleIdFingerprint(), row.email(), row.emailFingerprint(), row.username(), row.usernameFingerprint(),
+                row.googleIdFingerprint(), row.email(), row.emailFingerprint(), row.username(), row.usernameFingerprint(), row.passwordHash(),
                 row.termsVersion(), row.termsAcceptedAt(), row.sealVersion(), row.seal()));
 
         HttpResponse<String> meResponse = get(SessionController.ME, session);
@@ -402,7 +402,7 @@ class SignInFlowTest {
 
         // A seal version raised by hand fails as well.
         accounts.put(new AccountRow(row.id(), row.tier(), row.state(), row.confirmed(), row.googleId(),
-                row.googleIdFingerprint(), row.email(), row.emailFingerprint(), row.username(), row.usernameFingerprint(),
+                row.googleIdFingerprint(), row.email(), row.emailFingerprint(), row.username(), row.usernameFingerprint(), row.passwordHash(),
                 row.termsVersion(), row.termsAcceptedAt(), row.sealVersion() + 1, row.seal()));
         assertThat(get(SessionController.ME, session).statusCode()).isEqualTo(500);
         accounts.put(row);
@@ -417,7 +417,7 @@ class SignInFlowTest {
         // Blocked the way accounts would do it: the state changed and the row sealed again.
         HexFormat hex = HexFormat.of();
         AccountRow blocked = new AccountRow(row.id(), row.tier(), "blocked", row.confirmed(), row.googleId(),
-                row.googleIdFingerprint(), row.email(), row.emailFingerprint(), row.username(), row.usernameFingerprint(),
+                row.googleIdFingerprint(), row.email(), row.emailFingerprint(), row.username(), row.usernameFingerprint(), row.passwordHash(),
                 row.termsVersion(), row.termsAcceptedAt(), row.sealVersion(),
                 vault.seal("account", row.id(), row.tier(), "blocked", hex.formatHex(row.googleIdFingerprint()),
                         hex.formatHex(row.usernameFingerprint()), hex.formatHex(row.emailFingerprint()),

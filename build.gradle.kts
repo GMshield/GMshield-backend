@@ -10,6 +10,7 @@ plugins {
 val springModulithVersion = "2.2.0-RC1"
 val springdocVersion = "3.2.0"
 val pdfboxVersion = "3.0.8"
+val bouncyCastleVersion = "1.87"
 
 group = "io.github.gmshield"
 version = "0.1.0"
@@ -56,6 +57,11 @@ dependencies {
     implementation("org.springdoc:springdoc-openapi-starter-webmvc-api:$springdocVersion")
     // Story 5.7: the artifact exports (PDF, and JPG from the PDF's pages), rendered in memory (see README.md).
     implementation("org.apache.pdfbox:pdfbox:$pdfboxVersion")
+    // Story 8.1: the confirmation and account mails through Gmail SMTP, and password hashing (Argon2id, whose
+    // implementation in spring-security-crypto needs Bouncy Castle; see README.md).
+    implementation("org.springframework.boot:spring-boot-starter-mail")
+    implementation("org.springframework.security:spring-security-crypto")
+    implementation("org.bouncycastle:bcprov-jdk18on:$bouncyCastleVersion")
     runtimeOnly("org.flywaydb:flyway-database-postgresql")
     runtimeOnly("org.postgresql:postgresql")
 

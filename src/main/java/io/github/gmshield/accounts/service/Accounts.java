@@ -6,7 +6,9 @@ import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.vault.service.Binding;
 import io.github.gmshield.vault.service.Vault;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
@@ -19,7 +21,9 @@ import org.springframework.stereotype.Service;
  * are encrypted for the account itself ({@code Binding("account", field, id, id)}), each beside a
  * fingerprint. The seal covers the id, tier, state, the Google-id, username and email fingerprints, the
  * confirmed flag and the seal version, and is checked on every load: a mismatch is
- * {@code integrity.failed} and grants nothing.
+ * {@code integrity.failed} and grants nothing. A password account (Story 8.1) has no Google id, sealed as an
+ * empty fingerprint, and its password hash is appended to the sealed values; a Google account has none, so its
+ * seal is the one it always had.
  */
 @Service
 public class Accounts {
@@ -41,6 +45,21 @@ public class Accounts {
     /** The account of a Google identity, if one exists; its seal checked. */
     public Optional<Account> byGoogleId(String googleId) {
         return store.findByGoogleIdFingerprint(googleIdFingerprint(googleId)).map(this::open);
+    }
+
+    /** The accounts with this email address, whatever its case, each with its seal checked. */
+    public List<Account> byEmail(String email) {
+        return store.findByEmailFingerprint(emailFingerprint(email)).stream().map(this::open).toList();
+    }
+
+    /** Whether the username is taken, whatever its case. */
+    boolean usernameTaken(String username) {
+        return store.usernameTaken(usernameFingerprint(username));
+    }
+
+    /** Whether two usernames are the same whatever their case (the same unique form). */
+    static boolean sameUsername(String one, String other) {
+        return Usernames.uniqueForm(one).equals(Usernames.uniqueForm(other));
     }
 
     /** The account with this id, if one exists; its seal checked. */
@@ -68,14 +87,14 @@ public class Accounts {
         String email = vault.decryptText(binding(FIELD_EMAIL, id), encryptedEmail);
         byte[] googleIdFingerprint = googleIdFingerprint(googleId);
         byte[] emailFingerprint = emailFingerprint(email);
-        byte[] usernameFingerprint = vault.fingerprint(ENTITY, FIELD_USERNAME, Usernames.uniqueForm(username));
+        byte[] usernameFingerprint = usernameFingerprint(username);
         int sealVersion = 1;
         AccountRow row = new AccountRow(id, Account.TIER_ORDINARY, Account.STATE_ACTIVE, true,
                 encryptedGoogleId, googleIdFingerprint, encryptedEmail, emailFingerprint,
-                vault.encryptText(binding(FIELD_USERNAME, id), username), usernameFingerprint,
+                vault.encryptText(binding(FIELD_USERNAME, id), username), usernameFingerprint, null,
                 termsVersion, termsAcceptedAt, sealVersion,
                 seal(id, Account.TIER_ORDINARY, Account.STATE_ACTIVE, googleIdFingerprint, usernameFingerprint,
-                        emailFingerprint, true, sealVersion));
+                        emailFingerprint, true, sealVersion, null));
         switch (store.insert(row)) {
             case INSERTED -> {
                 log.atInfo().addKeyValue("accountId", id).log("account.created");
@@ -85,6 +104,113 @@ public class Accounts {
             default -> {
                 log.atInfo().addKeyValue("accountId", id).log("account.exists");
                 throw new ApiException(AccountProblems.SIGN_IN_EXPIRED);
+            }
+        }
+    }
+
+    /**
+     * Creates an ordinary, unconfirmed password account (Story 8.1) with a password hash made by the vault. Throws
+     * {@code request.username_taken} when the username is taken whatever its case; empty when another password
+     * account has the address (a sign-up of the same address came first).
+     */
+    Optional<Account> createPassword(UUID id, String email, String username, String passwordHash, String termsVersion,
+                                     Instant termsAcceptedAt) {
+        byte[] emailFingerprint = emailFingerprint(email);
+        byte[] usernameFingerprint = usernameFingerprint(username);
+        int sealVersion = 1;
+        AccountRow row = new AccountRow(id, Account.TIER_ORDINARY, Account.STATE_UNCONFIRMED, false, null, null,
+                encryptEmail(id, email), emailFingerprint, vault.encryptText(binding(FIELD_USERNAME, id), username),
+                usernameFingerprint, passwordHash, termsVersion, termsAcceptedAt, sealVersion,
+                seal(id, Account.TIER_ORDINARY, Account.STATE_UNCONFIRMED, null, usernameFingerprint, emailFingerprint,
+                        false, sealVersion, passwordHash));
+        switch (store.insert(row)) {
+            case INSERTED -> {
+                log.atInfo().addKeyValue("accountId", id).log("account.created");
+                return Optional.of(new Account(id, row.tier(), row.state(), false, null, email, username, sealVersion));
+            }
+            case USERNAME_TAKEN -> throw new ApiException(AccountProblems.USERNAME_TAKEN);
+            case EMAIL_TAKEN -> {
+                return Optional.empty();
+            }
+            default -> throw new IllegalStateException("a new account id exists already");
+        }
+    }
+
+    /**
+     * The unconfirmed account {@code id} when {@code password} is the one its hash was made from (Story 8.1), its seal
+     * checked. Empty when the account is gone, is not unconfirmed, or the password is another.
+     */
+    Optional<Account> unconfirmedWithPassword(UUID id, String password) {
+        Optional<AccountRow> found = store.findById(id);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        Account checked = open(found.get());
+        if (!Account.STATE_UNCONFIRMED.equals(checked.state())
+                || !vault.passwordMatches(password, found.get().passwordHash())) {
+            return Optional.empty();
+        }
+        return Optional.of(checked);
+    }
+
+    /**
+     * Confirms an unconfirmed account (Story 8.1) that is still at {@code expectedSealVersion}: it becomes active and
+     * confirmed, and its seal version rises. Empty when the account is gone, is not unconfirmed, or another change
+     * came first.
+     */
+    Optional<Account> confirm(UUID id, int expectedSealVersion) {
+        Optional<AccountRow> found = store.findById(id);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        AccountRow current = found.get();
+        Account checked = open(current);
+        if (!Account.STATE_UNCONFIRMED.equals(checked.state()) || checked.sealVersion() != expectedSealVersion) {
+            return Optional.empty();
+        }
+        int sealVersion = checked.sealVersion() + 1;
+        AccountRow changed = current.withState(Account.STATE_ACTIVE, true, sealVersion,
+                seal(current.id(), current.tier(), Account.STATE_ACTIVE, current.googleIdFingerprint(),
+                        current.usernameFingerprint(), current.emailFingerprint(), true, sealVersion,
+                        current.passwordHash()));
+        if (!store.updateState(changed, checked.sealVersion())) {
+            return Optional.empty();
+        }
+        log.atInfo().addKeyValue("accountId", id).addKeyValue("sealVersion", sealVersion).log("account.confirmed");
+        return Optional.of(open(changed));
+    }
+
+    /**
+     * An unconfirmed account takes a new username and password hash (Story 8.1: a later sign-up of its address): it is
+     * sealed again at the next seal version. Throws {@code request.username_taken} when another account holds the
+     * username; empty when the account is no longer unconfirmed or another change came first. The caller's
+     * transaction must end when this throws.
+     */
+    Optional<Account> retake(Account unconfirmed, String username, String passwordHash) {
+        Optional<AccountRow> found = store.findById(unconfirmed.id());
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        AccountRow current = found.get();
+        Account checked = open(current);
+        if (!Account.STATE_UNCONFIRMED.equals(checked.state()) || checked.sealVersion() != unconfirmed.sealVersion()) {
+            return Optional.empty();
+        }
+        int sealVersion = checked.sealVersion() + 1;
+        byte[] usernameFingerprint = usernameFingerprint(username);
+        AccountRow changed = current.withCredentials(vault.encryptText(binding(FIELD_USERNAME, current.id()), username),
+                usernameFingerprint, passwordHash, sealVersion,
+                seal(current.id(), current.tier(), current.state(), current.googleIdFingerprint(), usernameFingerprint,
+                        current.emailFingerprint(), current.confirmed(), sealVersion, passwordHash));
+        switch (store.updateCredentials(changed, checked.sealVersion())) {
+            case UPDATED -> {
+                log.atInfo().addKeyValue("accountId", current.id()).addKeyValue("sealVersion", sealVersion)
+                        .log("account.credentials_replaced");
+                return Optional.of(open(changed));
+            }
+            case USERNAME_TAKEN -> throw new ApiException(AccountProblems.USERNAME_TAKEN);
+            default -> {
+                return Optional.empty();
             }
         }
     }
@@ -103,7 +229,8 @@ public class Accounts {
         byte[] emailFingerprint = emailFingerprint(email);
         AccountRow changed = current.withEmail(encryptEmail(account.id(), email), emailFingerprint, sealVersion,
                 seal(current.id(), current.tier(), current.state(), current.googleIdFingerprint(),
-                        current.usernameFingerprint(), emailFingerprint, current.confirmed(), sealVersion));
+                        current.usernameFingerprint(), emailFingerprint, current.confirmed(), sealVersion,
+                        current.passwordHash()));
         if (!store.updateEmail(changed, checked.sealVersion())) {
             // Another change came first: use the account as it is now.
             return byId(account.id()).orElseThrow(() -> new ApiException(AccountProblems.SIGN_IN_EXPIRED));
@@ -115,25 +242,37 @@ public class Accounts {
     /** Checks the seal, then decrypts. A row whose sealed fields were changed never reaches a caller. */
     private Account open(AccountRow row) {
         vault.verifySeal(ENTITY, row.id(), row.seal(), sealed(row.tier(), row.state(), row.googleIdFingerprint(),
-                row.usernameFingerprint(), row.emailFingerprint(), row.confirmed(), row.sealVersion()));
-        String googleId = vault.decryptText(binding(FIELD_GOOGLE_ID, row.id()), row.googleId());
+                row.usernameFingerprint(), row.emailFingerprint(), row.confirmed(), row.sealVersion(), row.passwordHash()));
+        String googleId = row.googleId() == null ? null : vault.decryptText(binding(FIELD_GOOGLE_ID, row.id()), row.googleId());
         String email = vault.decryptText(binding(FIELD_EMAIL, row.id()), row.email());
         String username = vault.decryptText(binding(FIELD_USERNAME, row.id()), row.username());
         return new Account(row.id(), row.tier(), row.state(), row.confirmed(), googleId, email, username, row.sealVersion());
     }
 
     private byte[] seal(UUID id, String tier, String state, byte[] googleIdFingerprint, byte[] usernameFingerprint,
-                        byte[] emailFingerprint, boolean confirmed, int sealVersion) {
+                        byte[] emailFingerprint, boolean confirmed, int sealVersion, String passwordHash) {
         return vault.seal(ENTITY, id, sealed(tier, state, googleIdFingerprint, usernameFingerprint, emailFingerprint,
-                confirmed, sealVersion));
+                confirmed, sealVersion, passwordHash));
     }
 
-    /** The sealed values after the id, in their fixed order. */
-    private static String[] sealed(String tier, String state, byte[] googleIdFingerprint, byte[] usernameFingerprint,
-                                   byte[] emailFingerprint, boolean confirmed, int sealVersion) {
+    /**
+     * The sealed values after the id, in their fixed order. No Google id is sealed as an empty fingerprint; the
+     * password hash is appended only when there is one, so a Google account's seal is unchanged since Story 1.9.
+     */
+    static String[] sealed(String tier, String state, byte[] googleIdFingerprint, byte[] usernameFingerprint,
+                           byte[] emailFingerprint, boolean confirmed, int sealVersion, String passwordHash) {
         HexFormat hex = HexFormat.of();
-        return new String[] {tier, state, hex.formatHex(googleIdFingerprint), hex.formatHex(usernameFingerprint),
-                hex.formatHex(emailFingerprint), Boolean.toString(confirmed), Integer.toString(sealVersion)};
+        List<String> values = new ArrayList<>(List.of(tier, state,
+                googleIdFingerprint == null ? "" : hex.formatHex(googleIdFingerprint), hex.formatHex(usernameFingerprint),
+                hex.formatHex(emailFingerprint), Boolean.toString(confirmed), Integer.toString(sealVersion)));
+        if (passwordHash != null) {
+            values.add(passwordHash);
+        }
+        return values.toArray(String[]::new);
+    }
+
+    private byte[] usernameFingerprint(String username) {
+        return vault.fingerprint(ENTITY, FIELD_USERNAME, Usernames.uniqueForm(username));
     }
 
     private byte[] googleIdFingerprint(String googleId) {

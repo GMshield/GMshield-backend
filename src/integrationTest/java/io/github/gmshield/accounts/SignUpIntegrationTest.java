@@ -1,0 +1,273 @@
+package io.github.gmshield.accounts;
+
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+import io.github.gmshield.accounts.data.AccountRow;
+import io.github.gmshield.accounts.data.AccountStore;
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.MailStandIn;
+import io.github.gmshield.accounts.service.OutgoingMail;
+import io.github.gmshield.accounts.service.Sessions;
+import io.github.gmshield.accounts.service.SignUp;
+import io.github.gmshield.library.service.Language;
+import io.github.gmshield.shared.service.ApiException;
+import io.github.gmshield.shared.service.Ids;
+import io.github.gmshield.vault.service.Vault;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
+import java.util.HexFormat;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.test.context.ActiveProfiles;
+
+/**
+ * Story 8.1 part A against a real PostgreSQL and Redis (test mode): V60's columns, check and partial unique index, and
+ * a sign-up and its confirmation through {@link SignUp}: the unconfirmed row with only an Argon2id hash and ciphertexts,
+ * its starter library, the link stored only as its keyed hash, then in one transaction the account active and confirmed
+ * at seal version 2, the link gone and {@code account.confirmed} audited, and a session in Redis; the link works once.
+ */
+@SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
+    "gmshield.materials.upload-sweep.enabled=false",
+    "gmshield.materials.version-removal-sweep.enabled=false",
+    "gmshield.library.deletion-sweep.enabled=false",
+    "gmshield.materials.index-retry-sweep.enabled=false",
+    "gmshield.files.dir=${java.io.tmpdir}/gmshield-deletion-it"})
+@ActiveProfiles("test-mode")
+class SignUpIntegrationTest {
+
+    private static final String PASSWORD = "Lanterna-Azul-77";
+    private static final Pattern LINK = Pattern.compile("/confirm\\?token=([A-Za-z0-9_-]{43})");
+
+    @Autowired
+    private SignUp signUp;
+
+    @Autowired
+    private Accounts accounts;
+
+    @Autowired
+    private AccountStore store;
+
+    @Autowired
+    private Sessions sessions;
+
+    @Autowired
+    private MailStandIn outbox;
+
+    @Autowired
+    private Vault vault;
+
+    @Autowired
+    private JdbcClient jdbc;
+
+    @Test
+    void v60MakesTheGoogleColumnsNullableAndAddsThePasswordHashAndTheConfirmationTable() {
+        List<Map<String, Object>> columns = jdbc.sql("select column_name, is_nullable, data_type from information_schema.columns"
+                + " where table_name = 'account' and column_name in ('google_id', 'google_id_fingerprint', 'password_hash')"
+                + " order by column_name").query().listOfRows();
+        assertThat(columns).extracting(row -> row.get("column_name") + ":" + row.get("is_nullable") + ":" + row.get("data_type"))
+                .containsExactly("google_id:YES:bytea", "google_id_fingerprint:YES:bytea", "password_hash:YES:text");
+        assertThat(jdbc.sql("select indexdef from pg_indexes where indexname = 'account_password_email_fingerprint_key'")
+                .query(String.class).single()).contains("UNIQUE").contains("(email_fingerprint)").contains("google_id IS NULL");
+        assertThat(jdbc.sql("select indexdef from pg_indexes where indexname = 'account_email_fingerprint_idx'")
+                .query(String.class).single()).doesNotContain("UNIQUE").contains("(email_fingerprint)").doesNotContain("WHERE");
+        assertThat(jdbc.sql("select count(*) from information_schema.columns where table_name = 'account_confirmation'")
+                .query(Long.class).single()).isEqualTo(4);
+    }
+
+    @Test
+    void theTableRefusesAnAccountWithoutCredentialsAndASecondPasswordAccountForOneAddress() {
+        byte[] email = random();
+        // Neither a Google id nor a password hash.
+        assertThatThrownBy(() -> insert(Ids.newId(), null, null, email, null))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        // A Google id without its fingerprint.
+        assertThatThrownBy(() -> insert(Ids.newId(), random(), null, email, "$argon2id$x"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+
+        assertThat(store.insert(row(null, null, email, "$argon2id$a"))).isEqualTo(AccountStore.Insert.INSERTED);
+        // A second password account with the address: the store's EMAIL_TAKEN, nothing written.
+        assertThat(store.insert(row(null, null, email, "$argon2id$b"))).isEqualTo(AccountStore.Insert.EMAIL_TAKEN);
+        // A Google account may share it until Story 8.2 links them.
+        assertThat(store.insert(row(random(), random(), email, null))).isEqualTo(AccountStore.Insert.INSERTED);
+        assertThat(store.findByEmailFingerprint(email)).hasSize(2);
+    }
+
+    @Test
+    void anInsertTellsATakenUsernameFromATakenAddress() {
+        byte[] heldByGoogle = random();
+        byte[] heldByPassword = random();
+        byte[] passwordEmail = random();
+        assertThat(store.insert(row(random(), random(), random(), heldByGoogle, null))).isEqualTo(AccountStore.Insert.INSERTED);
+        assertThat(store.insert(row(null, null, passwordEmail, heldByPassword, "$argon2id$a")))
+                .isEqualTo(AccountStore.Insert.INSERTED);
+
+        // A username held by a Google row or by a password row, at a new address.
+        assertThat(store.insert(row(null, null, random(), heldByGoogle, "$argon2id$b")))
+                .isEqualTo(AccountStore.Insert.USERNAME_TAKEN);
+        assertThat(store.insert(row(null, null, random(), heldByPassword, "$argon2id$c")))
+                .isEqualTo(AccountStore.Insert.USERNAME_TAKEN);
+        // At the password row's address the taken address comes first, whatever the username: a free one, another
+        // row's, or its own (the same new-address form sent twice), so the second answer is the uniform one.
+        assertThat(store.insert(row(null, null, passwordEmail, random(), "$argon2id$e")))
+                .isEqualTo(AccountStore.Insert.EMAIL_TAKEN);
+        assertThat(store.insert(row(null, null, passwordEmail, heldByGoogle, "$argon2id$d")))
+                .isEqualTo(AccountStore.Insert.EMAIL_TAKEN);
+        assertThat(store.insert(row(null, null, passwordEmail, heldByPassword, "$argon2id$f")))
+                .isEqualTo(AccountStore.Insert.EMAIL_TAKEN);
+        // A Google row is never EMAIL_TAKEN: its username conflict stays USERNAME_TAKEN.
+        assertThat(store.insert(row(random(), random(), passwordEmail, heldByPassword, null)))
+                .isEqualTo(AccountStore.Insert.USERNAME_TAKEN);
+        assertThat(store.findByEmailFingerprint(passwordEmail)).hasSize(1);
+    }
+
+    @Test
+    void credentialsChangeOnlyAtTheExpectedSealVersionAndNeverToAnotherRowsUsername() {
+        byte[] heldByOther = random();
+        assertThat(store.insert(row(random(), random(), random(), heldByOther, null))).isEqualTo(AccountStore.Insert.INSERTED);
+        AccountRow mine = row(null, null, random(), random(), "$argon2id$a");
+        assertThat(store.insert(mine)).isEqualTo(AccountStore.Insert.INSERTED);
+
+        assertThat(store.updateCredentials(mine.withCredentials(random(), heldByOther, "$argon2id$b", 2, random()), 1))
+                .isEqualTo(AccountStore.Update.USERNAME_TAKEN);
+        assertThat(store.updateCredentials(mine.withCredentials(random(), random(), "$argon2id$b", 3, random()), 2))
+                .isEqualTo(AccountStore.Update.STALE);
+        // Its own username again is no conflict.
+        AccountRow changed = mine.withCredentials(random(), mine.usernameFingerprint(), "$argon2id$b", 2, random());
+        assertThat(store.updateCredentials(changed, 1)).isEqualTo(AccountStore.Update.UPDATED);
+        assertThat(store.findById(mine.id()).orElseThrow().passwordHash()).isEqualTo("$argon2id$b");
+        assertThat(store.findById(mine.id()).orElseThrow().sealVersion()).isEqualTo(2);
+    }
+
+    @Test
+    void aLaterSignUpOfAnUnconfirmedAddressTakesItAndOnlyTheLaterPasswordConfirms() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String email = "it-take-" + suffix + "@example.test";
+        signUp.signUp("first_" + suffix, email, "Senha-Do-Intruso-9", true, Language.EN);
+        String firstToken = token(email);
+        String owner = "owner_" + suffix;
+
+        signUp.signUp(owner, email, PASSWORD, true, Language.EN);
+
+        String token = token(email);
+        assertCode(() -> signUp.confirm(firstToken, "Senha-Do-Intruso-9"), "request.confirmation_invalid");
+        assertCode(() -> signUp.confirm(token, "Senha-Do-Intruso-9"), "request.password_wrong");
+        Sessions.Grant grant = signUp.confirm(token, PASSWORD);
+        assertThat(accounts.byId(sessions.account(grant.token()).id()).orElseThrow().username()).isEqualTo(owner);
+        assertThat(jdbc.sql("select seal_version from account where username_fingerprint = ?")
+                .param(vault.fingerprint("account", "username", owner.toLowerCase(Locale.ROOT))).query(Integer.class)
+                .single()).isEqualTo(3);
+    }
+
+    @Test
+    void aSignUpThenItsLinkMakeAnActiveAccountWithASessionOnce() {
+        String suffix = UUID.randomUUID().toString().substring(0, 8);
+        String email = "it-" + suffix + "@example.test";
+        String username = "it_" + suffix;
+
+        signUp.signUp(username, email, PASSWORD, true, Language.EN);
+
+        AccountRow row = store.findByEmailFingerprint(vault.fingerprint("account", "email", email.toLowerCase(Locale.ROOT)))
+                .getFirst();
+        Map<String, Object> stored = jdbc.sql("select state, confirmed, google_id, google_id_fingerprint, password_hash,"
+                + " seal_version from account where id = ?").param(row.id()).query().singleRow();
+        assertThat(stored.get("state")).isEqualTo("unconfirmed");
+        assertThat(stored.get("confirmed")).isEqualTo(false);
+        assertThat(stored.get("google_id")).isNull();
+        assertThat(stored.get("google_id_fingerprint")).isNull();
+        assertThat((String) stored.get("password_hash")).startsWith("$argon2id$v=19$m=19456,t=2,p=1$");
+        assertThat(vault.passwordMatches(PASSWORD, (String) stored.get("password_hash"))).isTrue();
+        assertThat(jdbc.sql("select count(*) from system where owner_id = ?").param(row.id()).query(Long.class).single())
+                .isEqualTo(1);
+        assertThat(jdbc.sql("select count(*) from campaign where owner_id = ?").param(row.id()).query(Long.class).single())
+                .isEqualTo(1);
+        OutgoingMail mail = outbox.latest(email).orElseThrow();
+        assertThat(mail.subject()).isEqualTo("Confirm your address on GMshield");
+        Matcher link = LINK.matcher(mail.text());
+        assertThat(link.find()).isTrue();
+        String token = link.group(1);
+        Map<String, Object> confirmation = jdbc.sql("select token_hash, expires_at from account_confirmation"
+                + " where account_id = ?").param(row.id()).query().singleRow();
+        assertThat((byte[]) confirmation.get("token_hash")).isEqualTo(vault.tokenHash("account-confirmation", token));
+        assertThat(((java.sql.Timestamp) confirmation.get("expires_at")).toInstant())
+                .isBetween(Instant.now().plus(23, ChronoUnit.HOURS), Instant.now().plus(25, ChronoUnit.HOURS));
+
+        // A wrong password leaves everything as it was.
+        assertCode(() -> signUp.confirm(token, "Outra-Senha-Longa-3"), "request.password_wrong");
+        assertThat(jdbc.sql("select count(*) from account_confirmation where account_id = ?").param(row.id())
+                .query(Long.class).single()).isEqualTo(1);
+
+        Sessions.Grant grant = signUp.confirm(token, PASSWORD);
+
+        assertThat(sessions.account(grant.token()).id()).isEqualTo(row.id());
+        Map<String, Object> active = jdbc.sql("select state, confirmed, seal_version, password_hash from account where id = ?")
+                .param(row.id()).query().singleRow();
+        assertThat(active.get("state")).isEqualTo("active");
+        assertThat(active.get("confirmed")).isEqualTo(true);
+        assertThat(active.get("seal_version")).isEqualTo(2);
+        assertThat(active.get("password_hash")).isEqualTo(stored.get("password_hash"));
+        assertThat(accounts.byId(row.id()).orElseThrow().username()).isEqualTo(username);
+        assertThat(jdbc.sql("select count(*) from account_confirmation where account_id = ?").param(row.id())
+                .query(Long.class).single()).isZero();
+        assertThat(jdbc.sql("select details::text from audit_entry where action = 'account.confirmed' and account_id = ?")
+                .param(row.id()).query(String.class).single()).isEqualTo("{\"sealVersion\": 2}");
+
+        assertCode(() -> signUp.confirm(token, PASSWORD), "request.confirmation_invalid");
+        // A sign-up of the address now gets the "account exists" mail and changes nothing.
+        signUp.signUp("other_" + suffix, email.toUpperCase(Locale.ROOT), "Outra-Senha-Longa-3", true, Language.PT_BR);
+        assertThat(outbox.latest(email).orElseThrow().kind()).isEqualTo("account_exists");
+        assertThat(jdbc.sql("select count(*) from account where email_fingerprint = ?").param(row.emailFingerprint())
+                .query(Long.class).single()).isEqualTo(1);
+    }
+
+    private void insert(UUID id, byte[] googleId, byte[] googleIdFingerprint, byte[] emailFingerprint, String passwordHash) {
+        jdbc.sql("insert into account (id, tier, state, confirmed, google_id, google_id_fingerprint, email,"
+                        + " email_fingerprint, username, username_fingerprint, password_hash, terms_version, terms_accepted_at,"
+                        + " seal_version, seal) values (:id, 'ordinary', 'unconfirmed', false, :googleId, :googleIdFingerprint,"
+                        + " :email, :emailFingerprint, :username, :usernameFingerprint, :passwordHash, 'v', now(), 1, :seal)")
+                .param("id", id)
+                .param("googleId", googleId, java.sql.Types.BINARY)
+                .param("googleIdFingerprint", googleIdFingerprint, java.sql.Types.BINARY)
+                .param("email", random())
+                .param("emailFingerprint", emailFingerprint)
+                .param("username", random())
+                .param("usernameFingerprint", random())
+                .param("passwordHash", passwordHash, java.sql.Types.VARCHAR)
+                .param("seal", random())
+                .update();
+    }
+
+    private static AccountRow row(byte[] googleId, byte[] googleIdFingerprint, byte[] emailFingerprint, String passwordHash) {
+        return row(googleId, googleIdFingerprint, emailFingerprint, random(), passwordHash);
+    }
+
+    private static AccountRow row(byte[] googleId, byte[] googleIdFingerprint, byte[] emailFingerprint,
+                                  byte[] usernameFingerprint, String passwordHash) {
+        return new AccountRow(Ids.newId(), "ordinary", "unconfirmed", false, googleId, googleIdFingerprint, random(),
+                emailFingerprint, random(), usernameFingerprint, passwordHash, "v", Instant.now(), 1, random());
+    }
+
+    private String token(String email) {
+        Matcher link = LINK.matcher(outbox.latest(email).orElseThrow().text());
+        assertThat(link.find()).isTrue();
+        return link.group(1);
+    }
+
+    private static void assertCode(org.assertj.core.api.ThrowableAssert.ThrowingCallable call, String code) {
+        assertThatThrownBy(call).isInstanceOfSatisfying(ApiException.class,
+                failure -> assertThat(failure.problem().code()).isEqualTo(code));
+    }
+
+    private static byte[] random() {
+        return HexFormat.of().parseHex(UUID.randomUUID().toString().replace("-", ""));
+    }
+}
