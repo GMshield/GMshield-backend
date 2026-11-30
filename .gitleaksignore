@@ -9,3 +9,8 @@ f143256ac969b27af88abe69259ae115005f7c8f:src/test/java/io/github/gmshield/vault/
 897af0f5de12b7b93e8a13ed513afcef92140248:dev/README.md:curl-auth-header:69
 # Story 6.4: the OpenAPI example of a roll's key (a random UUID the browser makes), not a secret.
 2823715a787ee3781f44ec7e9776883c7d584496:src/main/java/io/github/gmshield/library/web/RollController.java:generic-api-key:55
+# Story 8.1: fixed test passwords of the sign-up and confirmation tests (an attacker's and a wrong one), not secrets.
+df5c5a6e2a25ce1f6c64c8728b09c3dc4ef188d9:src/integrationTest/java/io/github/gmshield/accounts/SignUpIntegrationTest.java:generic-api-key:162
+df5c5a6e2a25ce1f6c64c8728b09c3dc4ef188d9:src/integrationTest/java/io/github/gmshield/accounts/SignUpIntegrationTest.java:generic-api-key:163
+df5c5a6e2a25ce1f6c64c8728b09c3dc4ef188d9:src/integrationTest/java/io/github/gmshield/accounts/SignUpIntegrationTest.java:generic-api-key:205
+df5c5a6e2a25ce1f6c64c8728b09c3dc4ef188d9:src/test/java/io/github/gmshield/accounts/web/SignUpFlowTest.java:generic-api-key:318
