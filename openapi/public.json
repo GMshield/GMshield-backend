@@ -1828,11 +1828,21 @@
             "minLength" : 1,
             "type" : "string"
           },
+          "overrides" : {
+            "description" : "A record the new artifact overrides (contract 1.65.0), marked in the same transaction as setArtifactOverride marks it: artifact.override_target (400) or artifact.override_taken (409) refuses the whole save, and nothing is stored. Absent or null for none",
+            "format" : "uuid",
+            "type" : [ "string", "null" ]
+          },
           "recordType" : {
             "description" : "The key of one of the campaign's system's record types, core or approved",
             "example" : "item",
             "pattern" : "^[a-z][a-z0-9_]{0,31}$",
             "type" : "string"
+          },
+          "ruleCheckId" : {
+            "description" : "A check of this rule's text made before the save (contract 1.65.0, createUnsavedRuleCheck): for a rule, it becomes the new artifact's ruleCheck, linked at version 1, when it is an unlinked check of the account in the same campaign, pending or ended. Any other id (another account's, another campaign's, linked already, unknown or malformed) is ignored, never refused. Absent or null for none",
+            "format" : "uuid",
+            "type" : [ "string", "null" ]
           }
         },
         "required" : [ "fields", "name", "recordType" ],
@@ -1935,6 +1945,34 @@
           }
         },
         "required" : [ "formula", "key", "results", "rolledAt" ],
+        "type" : "object"
+      },
+      "NewRuleCheck" : {
+        "description" : "A rule as the GM is typing it, to check before it is saved (contract 1.65.0)",
+        "properties" : {
+          "content" : {
+            "description" : "The rule's free text: at most 20,000 code points after trimming; absent, null or blank for none",
+            "example" : "Nenhuma criatura provoca ataques de oportunidade.",
+            "maxLength" : 20000,
+            "type" : [ "string", "null" ]
+          },
+          "fields" : {
+            "description" : "The rule's fields in order, at most 64; empty for none",
+            "items" : {
+              "$ref" : "#/components/schemas/NewArtifactField"
+            },
+            "maxItems" : 64,
+            "type" : "array"
+          },
+          "name" : {
+            "description" : "The rule's name: 1 to 200 code points after trimming",
+            "example" : "Sem ataques de oportunidade",
+            "maxLength" : 200,
+            "minLength" : 1,
+            "type" : "string"
+          }
+        },
+        "required" : [ "fields", "name" ],
         "type" : "object"
       },
       "NewSearch" : {
@@ -3005,11 +3043,11 @@
             "type" : "string"
           },
           "version" : {
-            "description" : "The number of the artifact's version the check read; an older one than the artifact's newest means it was edited since",
+            "description" : "The number of the artifact's version the check read; an older one than the artifact's newest means it was edited since. From contract 1.65.0, null for a check of a rule not saved yet (its save makes it 1)",
             "example" : 3,
             "format" : "int32",
             "minimum" : 1,
-            "type" : "integer"
+            "type" : [ "integer", "null" ]
           }
         },
         "required" : [ "conflicts", "id", "state", "version" ],
@@ -3152,11 +3190,21 @@
             "minLength" : 1,
             "type" : "string"
           },
+          "overrides" : {
+            "description" : "A record the new artifact overrides (contract 1.65.0), marked in the same transaction as setArtifactOverride marks it: artifact.override_target (400) or artifact.override_taken (409) refuses the whole save, and nothing is stored. Absent or null for none",
+            "format" : "uuid",
+            "type" : [ "string", "null" ]
+          },
           "recordType" : {
             "description" : "The key of one of the campaign's system's record types, core or approved",
             "example" : "encounter",
             "pattern" : "^[a-z][a-z0-9_]{0,31}$",
             "type" : "string"
+          },
+          "ruleCheckId" : {
+            "description" : "A check of this rule's text made before the save (contract 1.65.0, createUnsavedRuleCheck): for a rule, it becomes the new artifact's ruleCheck, linked at version 1, when it is an unlinked check of the account in the same campaign, pending or ended. Any other id (another account's, another campaign's, linked already, unknown or malformed) is ignored, never refused. Absent or null for none",
+            "format" : "uuid",
+            "type" : [ "string", "null" ]
           }
         },
         "required" : [ "name", "recordType" ],
@@ -4122,7 +4170,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.64.0"
+    "version" : "1.65.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
@@ -4470,7 +4518,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "A new artifact of one of the account's campaigns, written by hand (contract 1.42.0; 201): its record type, name, fields and optional content become its version 1, as getArtifact answers it. A character sheet stores what was written: nothing is calculated. request.invalid (400) with params.field naming the value outside its limits (and its min and max): recordType (not a key of the campaign's system's record types, core or approved), name (1 to 200 code points after trimming), fields (at most 64), fieldName or fieldValue (with index, from 0: a name of 1 to 200, a value of 1 to 8,000, after trimming) or content (at most 20,000 after trimming); request.invalid (400) without a field for a malformed body; request.not_found (404) for a campaign that is not the account's (unknown, another account's, malformed or being deleted); nothing is stored then; session.required (401) without a session.",
+        "summary" : "A new artifact of one of the account's campaigns, written by hand (contract 1.42.0; 201): its record type, name, fields and optional content become its version 1, as getArtifact answers it. A character sheet stores what was written: nothing is calculated. From contract 1.65.0 the body may name a check of the rule made before the save (ruleCheckId, linked or ignored, never refused) and a record the artifact overrides (overrides, refused as setArtifactOverride refuses it, and then nothing is stored). request.invalid (400) with params.field naming the value outside its limits (and its min and max): recordType (not a key of the campaign's system's record types, core or approved), name (1 to 200 code points after trimming), fields (at most 64), fieldName or fieldValue (with index, from 0: a name of 1 to 200, a value of 1 to 8,000, after trimming) or content (at most 20,000 after trimming); request.invalid (400) without a field for a malformed body; request.not_found (404) for a campaign that is not the account's (unknown, another account's, malformed or being deleted); nothing is stored then; session.required (401) without a session.",
         "tags" : [ "artifacts" ]
       }
     },
@@ -5920,6 +5968,62 @@
         },
         "summary" : "Corrects one record as one of the account's campaigns shows it (contract 1.40.0, a search's record result), on the version it names: the record as stored, as getCampaignRecord answers it, its version raised by one. The type is a key of the campaign's system's record types. The name, the type and the fields are replaced together: the name and each field's name and value are trimmed. The record keeps its id and its source references; the next question reads the correction, and its page is indexed again by a job. request.stale_version (409) when the record has left that version; record.name_invalid (400) for a name outside 1 to 200 code points; record.fields_invalid (400) for more than 64 fields; record.field_name_invalid and record.field_value_invalid (400, params min, max and index, the field's position from 0) for a field's name outside 1 to 200 or value outside 1 to 8,000 code points; record.type_invalid (400) for a key that is not one of the system's record types; request.invalid (400) without a version, a name, a type or the fields, or for a malformed body; nothing changes then. request.not_found (404) for a campaign that is not the account's, and for a record that getCampaignRecord does not answer; none is told apart; session.required (401) without a session.",
         "tags" : [ "ontology" ]
+      }
+    },
+    "/api/v1/campaigns/{campaignId}/rule-checks" : {
+      "post" : {
+        "operationId" : "createUnsavedRuleCheck",
+        "parameters" : [ {
+          "description" : "The session token",
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The campaign's id",
+          "in" : "path",
+          "name" : "campaignId",
+          "required" : true,
+          "schema" : {
+            "format" : "uuid",
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/NewRuleCheck"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "202" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RuleCheckStarted"
+                }
+              }
+            },
+            "description" : "The check is recorded"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "The GM checks a rule of one of the account's campaigns before it is saved (contract 1.65.0; 202, the check's id): its name, fields and content as typed, checked as a new artifact's, are checked in the background against the rule records of every tier of the campaign's scope (its stored settings), the campaign's and the shared artifacts included, as startRuleCheck checks a saved rule. Read it with getRuleCheck; a save that names it (createArtifact's or saveDraftAsArtifact's ruleCheckId) makes it the new rule's ruleCheck. Nothing is saved. request.invalid (400) with params.field naming the value outside its limits (and its min and max): recordType (not a key of the campaign's system's record types, core or approved), name (1 to 200 code points after trimming), fields (at most 64), fieldName or fieldValue (with index, from 0: a name of 1 to 200, a value of 1 to 8,000, after trimming) or content (at most 20,000 after trimming); request.invalid (400) without a field for a malformed body; request.invalid (400) without a field for a malformed body; request.not_found (404) for a campaign that is not the account's, and for an artifact that is not this campaign's (unknown, another account's, another campaign's or malformed); none is told apart; nothing is recorded then; session.required (401) without a session.",
+        "tags" : [ "artifacts" ]
       }
     },
     "/api/v1/campaigns/{campaignId}/searches" : {
@@ -8833,6 +8937,52 @@
         "tags" : [ "ontology" ]
       }
     },
+    "/api/v1/rule-checks/{checkId}" : {
+      "get" : {
+        "operationId" : "getRuleCheck",
+        "parameters" : [ {
+          "description" : "The session token",
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The check's id",
+          "in" : "path",
+          "name" : "checkId",
+          "required" : true,
+          "schema" : {
+            "format" : "uuid",
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/RuleCheck"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "One rule check of the account (contract 1.65.0), as an artifact's ruleCheck reads it: pending while it runs, then done with its conflicts or failed with a code; its version is null until a save links it. A linked check leaves out the conflict with the record its artifact overrides now. request.not_found (404) for a check that is not the account's (unknown, another account's or malformed); session.required (401) without a session.",
+        "tags" : [ "artifacts" ]
+      }
+    },
     "/api/v1/saved-answers" : {
       "get" : {
         "operationId" : "listSavedAnswers",
@@ -9958,7 +10108,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "Saves a draft as an artifact of its conversation's campaign (contract 1.48.0; 201). Only a draft that is done and neither stopped nor silent is offered. In one transaction the artifact's version 1 is written (its name, record type and content, with no fields), with its index job, its conversation and the draft's source references copied by value, and the turn's saving reads saved from then on; one draft makes at most one artifact. The turn's events are unchanged. request.invalid (400) with params.field naming the value outside its limits: recordType (not a key of the campaign's system's record types, core or approved, or absent), name (1 to 200 code points after trimming) or content (at most 20,000 after trimming); request.invalid (400) without a field for a malformed body; conversation.turn_not_saveable (409) for a turn that is not offered for saving (an answer, or a draft still running, stopped, failed or silent); conversation.turn_saved (409) for a draft saved already (as from another tab); request.not_found (404) for a turn that is not the account's (unknown, another account's or malformed) or of a conversation being deleted; nothing is stored then. session.required (401) without a session.",
+        "summary" : "Saves a draft as an artifact of its conversation's campaign (contract 1.48.0; 201). Only a draft that is done and neither stopped nor silent is offered. In one transaction the artifact's version 1 is written (its name, record type and content, with no fields), with its index job, its conversation and the draft's source references copied by value, and the turn's saving reads saved from then on; one draft makes at most one artifact. The turn's events are unchanged. request.invalid (400) with params.field naming the value outside its limits: recordType (not a key of the campaign's system's record types, core or approved, or absent), name (1 to 200 code points after trimming) or content (at most 20,000 after trimming); request.invalid (400) without a field for a malformed body; conversation.turn_not_saveable (409) for a turn that is not offered for saving (an answer, or a draft still running, stopped, failed or silent); conversation.turn_saved (409) for a draft saved already (as from another tab); request.not_found (404) for a turn that is not the account's (unknown, another account's or malformed) or of a conversation being deleted; nothing is stored then. From contract 1.65.0 the body may name a check of the rule made before the save (ruleCheckId, linked or ignored, never refused) and a record the artifact overrides (overrides, refused as setArtifactOverride refuses it: artifact.override_target (400) or artifact.override_taken (409), and then nothing is stored). session.required (401) without a session.",
         "tags" : [ "artifacts" ]
       }
     },

@@ -141,6 +141,9 @@ import tools.jackson.databind.json.JsonMapper;
  * without a code and a conflict of both kinds; a new check replaces the old one and cancels its job; and the rows go
  * with the artifact's row.
  *
+ * <p>Story 7.5 part B (V58 amended): a check of a rule not saved yet has neither an artifact nor a version, which the
+ * table keeps together; only its owner's save links it, once, and a refused override stores nothing.
+ *
  * <p>The raw rows are read here with SQL to prove what is stored; the application never reads a library table with
  * native SQL. The properties are {@code SystemDeletionIntegrationTest}'s, so the classes share one application context.
  */
@@ -1714,6 +1717,75 @@ class ArtifactsIntegrationTest {
         assertThat(as(b.id(), () -> artifacts.checkRule(b.campaign(), rule))).isEmpty();
         assertThat(count("rule_check", "artifact_id = ?", sword)).isZero();
         assertThat(count("rule_check", "artifact_id = ?", rule)).isZero();
+    }
+
+    // --- Story 7.5 part B
+
+    @Test
+    void aRuleCheckedBeforeItIsSavedHasNoArtifactUntilItsOwnersSaveLinksItOnceOnPostgres() throws Exception {
+        freeTheIngestionLane();
+        Owner a = owner();
+        Owner b = owner();
+        // The rule saved is the one checked: the same fields and content.
+        Artifacts.Written rule = new Artifacts.Written("rule", "Sem ataques de oportunidade",
+                List.of(new Artifacts.Field("Alcance", "Corpo a corpo")), "Nunca há ataques de oportunidade.");
+        UUID check = as(a.id(), () -> artifacts.checkUnsaved(a.campaign(), "Sem ataques de oportunidade",
+                List.of(new Artifacts.Field("Alcance", "Corpo a corpo")), "Nunca há ataques de oportunidade."))
+                .orElseThrow();
+
+        // One row of no artifact and no version, the typed rule a ciphertext, with its job.
+        Map<String, Object> row = jdbc.sql("select campaign_id, artifact_id, artifact_version, job_id, content, state"
+                + " from rule_check where id = ?").param(check).query().singleRow();
+        assertThat(row).containsEntry("campaign_id", a.campaign()).containsEntry("state", "pending");
+        assertThat(row.get("artifact_id")).isNull();
+        assertThat(row.get("artifact_version")).isNull();
+        assertThat(new String((byte[]) row.get("content"), StandardCharsets.ISO_8859_1)).doesNotContain("ataques")
+                .doesNotContain("Alcance");
+        assertThat(jdbc.sql("select kind from job where id = ?").param(row.get("job_id")).query(String.class)
+                .single()).isEqualTo("rule.check");
+        assertThat(as(a.id(), () -> artifacts.ruleCheck(check)).orElseThrow().version()).isNull();
+        assertThat(as(b.id(), () -> artifacts.ruleCheck(check))).isEmpty();
+        // The table refuses a version without an artifact.
+        assertThatThrownBy(() -> jdbc.sql("update rule_check set artifact_version = 1 where id = ?").param(check)
+                .update()).isInstanceOf(DataIntegrityViolationException.class);
+
+        // Another owner's save naming it saves without it.
+        Artifacts.Artifact theirs = as(b.id(), () -> artifacts.create(b.campaign(), rule,
+                new Artifacts.AtSave(check, false, null))).orElseThrow();
+        assertThat(theirs.ruleCheck()).isNull();
+        assertThat(jdbc.sql("select artifact_id from rule_check where id = ?").param(check).query()
+                .singleRow().get("artifact_id")).isNull();
+        // A refused override rolls the whole save back: no artifact, the check still unlinked.
+        long before = count("record", "campaign_id = ?", a.campaign());
+        assertThatThrownBy(() -> as(a.id(), () -> artifacts.create(a.campaign(), rule,
+                new Artifacts.AtSave(check, true, UUID.randomUUID()))))
+                .isInstanceOfSatisfying(ApiException.class, refused ->
+                        assertThat(refused.problem().code()).isEqualTo("artifact.override_target"));
+        assertThat(count("record", "campaign_id = ?", a.campaign())).isEqualTo(before);
+        assertThat(jdbc.sql("select artifact_id from rule_check where id = ?").param(check).query()
+                .singleRow().get("artifact_id")).isNull();
+
+        // The owner's save links it at version 1, once.
+        Artifacts.Artifact saved = as(a.id(), () -> artifacts.create(a.campaign(), rule,
+                new Artifacts.AtSave(check, false, null))).orElseThrow();
+        assertThat(saved.ruleCheck().id()).isEqualTo(check);
+        assertThat(saved.ruleCheck().version()).isEqualTo(1);
+        Map<String, Object> linked = jdbc.sql("select artifact_id, artifact_version from rule_check where id = ?")
+                .param(check).query().singleRow();
+        assertThat(linked).containsEntry("artifact_id", saved.id()).containsEntry("artifact_version", 1);
+        Artifacts.Artifact again = as(a.id(), () -> artifacts.create(a.campaign(), rule,
+                new Artifacts.AtSave(check, false, null))).orElseThrow();
+        assertThat(again.ruleCheck()).isNull();
+        assertThat(jdbc.sql("select artifact_id from rule_check where id = ?").param(check).query()
+                .singleRow().get("artifact_id")).isEqualTo(saved.id());
+        assertThat(as(a.id(), () -> artifacts.get(a.campaign(), saved.id())).orElseThrow().ruleCheck().id())
+                .isEqualTo(check);
+
+        // It goes with the artifact's row.
+        assertThat(as(a.id(), () -> artifacts.delete(a.campaign(), saved.id()))).isTrue();
+        assertThat(deletion.sweep()).isGreaterThanOrEqualTo(1);
+        assertThat(count("rule_check", "id = ?", check)).isZero();
+        freeTheIngestionLane();
     }
 
     private UUID firstShield(Owner owner, UUID campaign) throws Exception {

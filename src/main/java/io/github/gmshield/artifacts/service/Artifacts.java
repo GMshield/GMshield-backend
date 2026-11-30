@@ -439,11 +439,22 @@ public class Artifacts {
      * when the campaign is not the owner's or not readable (nothing is stored then).
      */
     public Optional<Artifact> create(UUID campaignId, Written written) {
+        return create(campaignId, written, AtSave.NONE);
+    }
+
+    /**
+     * {@link #create(UUID, Written)}, with what the save names besides (Story 7.5 part B, {@link AtSave}): the rule
+     * check to link, and the record the new artifact overrides, marked in the same transaction (a refused target
+     * refuses the whole save, and nothing is stored).
+     */
+    public Optional<Artifact> create(UUID campaignId, Written written, AtSave atSave) {
         UUID owner = OwnerContext.require();
         Optional<Artifact> created = writing(() -> library.campaign(campaignId)
-                .map(campaign -> created(campaign, written, null, List.of(), owner, null)));
+                .map(campaign -> atSave(created(campaign, written, null, List.of(), owner, null), atSave)));
         log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
                 .addKeyValue("found", created.isPresent())
+                .addKeyValue("ruleCheck", atSave.ruleCheckId() != null)
+                .addKeyValue("overrides", atSave.overrides() != null)
                 .addKeyValue("artifactId", created.map(Artifact::id).orElse(null))
                 .addKeyValue("fields", created.map(artifact -> artifact.fields().size()).orElse(0))
                 .addKeyValue("content", created.map(artifact -> artifact.content() != null).orElse(false))
@@ -522,12 +533,20 @@ public class Artifacts {
      * conversation's campaign is not readable (nothing is stored then).
      */
     public Optional<Artifact> saveDraft(UUID turnId, String name, String recordType, String content) {
+        return saveDraft(turnId, name, recordType, content, AtSave.NONE);
+    }
+
+    /**
+     * {@link #saveDraft(UUID, String, String, String)}, with what the save names besides (Story 7.5 part B), as
+     * {@link #create(UUID, Written, AtSave)} says.
+     */
+    public Optional<Artifact> saveDraft(UUID turnId, String name, String recordType, String content, AtSave atSave) {
         UUID owner = OwnerContext.require();
         Optional<Artifact> saved = writing(() -> {
             Conversations.Saveable saveable = conversations.getObject().saveable(turnId);
             Written written = new Written(recordType, name, List.of(), content == null ? saveable.draft() : content);
-            Optional<Artifact> created = library.campaign(saveable.campaignId()).map(campaign -> created(campaign,
-                    written, saveable.conversationId(), saveable.sources(), owner, null));
+            Optional<Artifact> created = library.campaign(saveable.campaignId()).map(campaign -> atSave(
+                    created(campaign, written, saveable.conversationId(), saveable.sources(), owner, null), atSave));
             created.ifPresent(artifact -> conversations.getObject().markSaved(saveable, artifact.id()));
             return created;
         });
@@ -535,8 +554,47 @@ public class Artifacts {
                 .addKeyValue("found", saved.isPresent())
                 .addKeyValue("artifactId", saved.map(Artifact::id).orElse(null))
                 .addKeyValue("edited", content != null)
+                .addKeyValue("ruleCheck", atSave.ruleCheckId() != null)
+                .addKeyValue("overrides", atSave.overrides() != null)
                 .addKeyValue("references", saved.map(artifact -> artifact.references().size()).orElse(0))
                 .log("artifacts.draft_saved");
+        return saved;
+    }
+
+    /**
+     * What a save names besides the artifact (Story 7.5 part B): the rule check of its text to link to it
+     * ({@code ruleCheckId}; null for none) and whether it overrides a record ({@code override}, then {@code overrides}
+     * the record's id, null for a malformed one, which is refused as any other target). {@code toString} names ids
+     * only.
+     */
+    public record AtSave(UUID ruleCheckId, boolean override, UUID overrides) {
+
+        /** A save that names nothing besides. */
+        public static final AtSave NONE = new AtSave(null, false, null);
+    }
+
+    /**
+     * {@code created} with what the save names besides (Story 7.5 part B), in the caller's transaction: first its mark
+     * ({@link RecordRelations#override}, refused as {@link #override} is, which rolls the whole save back), then, for
+     * a rule, its check linked at version 1 ({@link RuleChecks#link}: a check that is not an unlinked one of the owner
+     * and of this campaign, made of this rule's own text, is ignored, never refused). Answers the artifact with its mark
+     * and its check.
+     */
+    private Artifact atSave(Artifact created, AtSave atSave) {
+        Artifact saved = created;
+        if (atSave.override()) {
+            RecordRelations.Mark mark = relations.override(created.campaignId(), created.id(), atSave.overrides())
+                    .orElseThrow(() -> new IllegalStateException("artifacts.created_not_live"));
+            saved = saved.withOverride(Overridden.of(mark));
+        }
+        if (atSave.ruleCheckId() != null && RuleChecks.RULE.equals(created.recordType())) {
+            RuleChecks checks = ruleChecks.getObject();
+            if (checks.link(atSave.ruleCheckId(), created.campaignId(), created.id(), created.version(),
+                    ruleText(created))) {
+                saved = saved.withRuleCheck(checks.latest(created.campaignId(), created.id(),
+                        saved.overrides() == null ? null : saved.overrides().recordId()).orElse(null));
+            }
+        }
         return saved;
     }
 
@@ -798,15 +856,48 @@ public class Artifacts {
         return started;
     }
 
+    /**
+     * The GM checks a rule of the owner's campaign {@code campaignId} before it is saved (Story 7.5 part B): its name,
+     * fields and content as they are typed, checked as a new artifact's ({@code request.invalid}, 400, naming the field
+     * outside its limits), become a check of no artifact ({@link RuleChecks#create(UUID, String, String)}), with its
+     * job, in one transaction; its text is made as {@link #checkRule}'s. Answers the check's id; empty when the campaign
+     * is not the owner's or not readable (nothing is recorded then). Nothing is saved.
+     */
+    public Optional<UUID> checkUnsaved(UUID campaignId, String name, List<Field> fields, String content) {
+        UUID owner = OwnerContext.require();
+        Optional<UUID> started = writing(() -> library.campaign(campaignId).map(campaign -> {
+            ArtifactRecords.Checked checked = ArtifactRecords.checked(name, fields.stream()
+                    .map(field -> new ArtifactRecords.Field(field.name(), field.value())).toList());
+            List<Field> typed = checked.fields().stream().map(field -> new Field(field.name(), field.value()))
+                    .toList();
+            return ruleChecks.getObject().create(campaign.id(), checked.name(), ruleText(typed, content(content)));
+        }));
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
+                .addKeyValue("checkId", started.orElse(null))
+                .addKeyValue("found", started.isPresent()).addKeyValue("fields", fields.size())
+                .log("artifacts.rule_check_unsaved_started");
+        return started;
+    }
+
+    /** The owner's rule check {@code checkId} (Story 7.5 part B, {@link RuleChecks#find}); empty for any other id. */
+    public Optional<RuleChecks.Check> ruleCheck(UUID checkId) {
+        return ruleChecks.getObject().find(checkId);
+    }
+
     /** A rule's text as it is checked: its fields, one {@code name: value} line each, a blank line, then its content. */
     static String ruleText(Artifact artifact) {
+        return ruleText(artifact.fields(), artifact.content());
+    }
+
+    /** {@link #ruleText(Artifact)} of these fields and this content (null for none). */
+    static String ruleText(List<Field> fields, String content) {
         StringBuilder text = new StringBuilder();
-        artifact.fields().forEach(field -> text.append(field.name()).append(": ").append(field.value()).append('\n'));
-        if (artifact.content() != null) {
+        fields.forEach(field -> text.append(field.name()).append(": ").append(field.value()).append('\n'));
+        if (content != null) {
             if (!text.isEmpty()) {
                 text.append('\n');
             }
-            text.append(artifact.content());
+            text.append(content);
         }
         return text.toString().strip();
     }
@@ -1175,12 +1266,15 @@ public class Artifacts {
      * part A with its newest rule check ({@link RuleChecks#latest}).
      */
     private Artifact linked(Artifact artifact) {
-        Artifact marked = artifact.withOverride(relations.mark(artifact.campaignId(), artifact.id())
-                .map(Overridden::of).orElse(null)).withRelated(relations.related(artifact.campaignId(), artifact.id()))
+        Overridden mark = relations.mark(artifact.campaignId(), artifact.id()).map(Overridden::of).orElse(null);
+        Artifact marked = artifact.withOverride(mark)
+                .withRelated(relations.related(artifact.campaignId(), artifact.id()))
                 .withSharedWith(sharedWith(artifact.id()))
-                // Story 7.5 part A: only a rule has a check; one retyped since shows none.
+                // Story 7.5 part A: only a rule has a check; one retyped since shows none. Part B: a conflict with the
+                // record it overrides now is left out.
                 .withRuleCheck(RuleChecks.RULE.equals(artifact.recordType())
-                        ? ruleChecks.getObject().latest(artifact.campaignId(), artifact.id()).orElse(null) : null);
+                        ? ruleChecks.getObject().latest(artifact.campaignId(), artifact.id(),
+                                mark == null ? null : mark.recordId()).orElse(null) : null);
         UUID conversationId = marked.conversationId();
         if (conversationId == null || conversations.getObject().ready(Set.of(conversationId))
                 .contains(conversationId)) {

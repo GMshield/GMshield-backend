@@ -129,6 +129,15 @@ import org.springframework.web.bind.annotation.RestController;
  * it contradicts. An artifact that is not a rule is {@code rule_check.not_rule} (400); one shared into the campaign is
  * not found there. Every artifact answer carries {@code ruleCheck}, its newest check (null for none, and in a read from
  * another campaign), with its state, the version it checked and its conflicts, each with the record's source reference.
+ *
+ * <p>Story 7.5 part B (contract 1.65.0): a {@code POST} on {@code /api/v1/campaigns/{campaignId}/rule-checks} checks a
+ * rule before it is saved, from its typed name, fields and content (202, {@code {id}}), and
+ * {@code GET /api/v1/rule-checks/{checkId}} reads that check ({@code no-store}). A new artifact's body (and a saved
+ * draft's, {@link DraftSaveController}) may name that check ({@code ruleCheckId}), which becomes the new rule's
+ * {@code ruleCheck} when it is an unlinked check of the account in the same campaign (any other id is ignored), and a
+ * record the new artifact overrides ({@code overrides}), marked in the same transaction under the rules of
+ * {@code setArtifactOverride}: a refused target refuses the whole save. An artifact's {@code ruleCheck} leaves out the
+ * conflict with the record it overrides now.
  */
 @RestController
 @Tag(name = "artifacts")
@@ -153,6 +162,9 @@ class ArtifactController {
     static final String ITEMS = "/api/v1/campaigns/{campaignId}/items";
     /** Story 7.5 part A: a rule artifact's checks against the rules in play. */
     static final String RULE_CHECKS = ARTIFACT + "/rule-checks";
+    /** Story 7.5 part B: a check of a rule not saved yet, and one check read by its id. */
+    static final String UNSAVED_RULE_CHECKS = "/api/v1/campaigns/{campaignId}/rule-checks";
+    static final String RULE_CHECK = "/api/v1/rule-checks/{checkId}";
     /** A version's number: 1 to 999,999,999, no leading zero. */
     private static final Pattern NUMBER = Pattern.compile("[1-9][0-9]{0,8}");
     /** A UUID in its canonical text form; anything else is an id that exists nowhere. */
@@ -163,6 +175,16 @@ class ArtifactController {
     /** A record type key's text: a lower-case letter, then up to 31 lower-case letters, digits or underscores. */
     private static final Pattern KEY = Pattern.compile("[a-z][a-z0-9_]{0,31}");
     private static final String SESSION = "X-Session-Token";
+    /** Story 7.5 part B: the save body's check id. */
+    static final String RULE_CHECK_ID = "A check of this rule's text made before the save (contract 1.65.0,"
+            + " createUnsavedRuleCheck): for a rule, it becomes the new artifact's ruleCheck, linked at version 1, when"
+            + " it is an unlinked check of the account in the same campaign, pending or ended. Any other id (another"
+            + " account's, another campaign's, linked already, unknown or malformed) is ignored, never refused. Absent"
+            + " or null for none";
+    /** Story 7.5 part B: the save body's record to override. */
+    static final String OVERRIDES = "A record the new artifact overrides (contract 1.65.0), marked in the same"
+            + " transaction as setArtifactOverride marks it: artifact.override_target (400) or artifact.override_taken"
+            + " (409) refuses the whole save, and nothing is stored. Absent or null for none";
     private static final String SESSION_SUMMARY = " session.required (401) without a session.";
     private static final String ID_EXAMPLE = "0190a0b0-0000-7000-8000-000000000030";
     private static final String LIMITS = " request.invalid (400) with params.field naming the value outside its limits"
@@ -331,8 +353,9 @@ class ArtifactController {
             @Schema(description = "For failed only: why, a stable code (model.unavailable, model.refused, ...)")
             String code,
             @Schema(description = "The number of the artifact's version the check read; an older one than the"
-                    + " artifact's newest means it was edited since", format = "int32", minimum = "1", example = "3")
-            int version,
+                    + " artifact's newest means it was edited since. From contract 1.65.0, null for a check of a rule"
+                    + " not saved yet (its save makes it 1)", types = {"integer", "null"}, format = "int32",
+                    minimum = "1", example = "3") @JsonInclude(JsonInclude.Include.ALWAYS) Integer version,
             @ArraySchema(arraySchema = @Schema(description = "The rule records the rule contradicts, by number; empty"
                     + " unless done, and empty when none does"),
                     schema = @Schema(implementation = ConflictView.class)) List<ConflictView> conflicts) {
@@ -583,11 +606,19 @@ class ArtifactController {
                     maxItems = 64, schema = @Schema(implementation = FieldBody.class)) List<FieldBody> fields,
             @Schema(description = "The artifact's free text: at most 20,000 code points after trimming; absent, null"
                     + " or blank for none", types = {"string", "null"}, maxLength = 20000,
-                    example = "Forjada nas montanhas do norte.") String content) {
+                    example = "Forjada nas montanhas do norte.") String content,
+            @Schema(description = RULE_CHECK_ID, types = {"string", "null"}, format = "uuid") String ruleCheckId,
+            @Schema(description = OVERRIDES, types = {"string", "null"}, format = "uuid") String overrides) {
 
         @Override
         public String toString() {
-            return "NewArtifact[recordType=" + recordType + ", fields=" + (fields == null ? 0 : fields.size()) + "]";
+            return "NewArtifact[recordType=" + recordType + ", fields=" + (fields == null ? 0 : fields.size())
+                    + ", ruleCheck=" + (ruleCheckId != null) + ", overrides=" + (overrides != null) + "]";
+        }
+
+        /** What the save names besides (Story 7.5 part B). */
+        Artifacts.AtSave atSave() {
+            return atSaveOf(ruleCheckId, overrides);
         }
 
         /** What the GM wrote, or {@code request.invalid} for a body without a type, a name or fields. */
@@ -628,7 +659,39 @@ class ArtifactController {
 
         /** What the GM wrote, as a new artifact's body says it. */
         Artifacts.Written written() {
-            return new NewArtifact(recordType, name, fields, content).written();
+            return new NewArtifact(recordType, name, fields, content, null, null).written();
+        }
+    }
+
+    /** What a save names besides (Story 7.5 part B): a malformed check id is ignored, a malformed record refused. */
+    static Artifacts.AtSave atSaveOf(String ruleCheckId, String overrides) {
+        return new Artifacts.AtSave(parse(ruleCheckId).orElse(null), overrides != null,
+                parse(overrides).orElse(null));
+    }
+
+    @Schema(name = "NewRuleCheck", requiredProperties = {"name", "fields"},
+            description = "A rule as the GM is typing it, to check before it is saved (contract 1.65.0)")
+    record NewRuleCheck(
+            @Schema(description = "The rule's name: 1 to 200 code points after trimming", minLength = 1,
+                    maxLength = 200, example = "Sem ataques de oportunidade") String name,
+            @ArraySchema(arraySchema = @Schema(description = "The rule's fields in order, at most 64; empty for none"),
+                    maxItems = 64, schema = @Schema(implementation = FieldBody.class)) List<FieldBody> fields,
+            @Schema(description = "The rule's free text: at most 20,000 code points after trimming; absent, null or"
+                    + " blank for none", types = {"string", "null"}, maxLength = 20000,
+                    example = "Nenhuma criatura provoca ataques de oportunidade.") String content) {
+
+        @Override
+        public String toString() {
+            return "NewRuleCheck[fields=" + (fields == null ? 0 : fields.size()) + "]";
+        }
+
+        /** The typed fields, or {@code request.invalid} for a body without a name or fields. */
+        List<Artifacts.Field> typed() {
+            if (name == null || fields == null) {
+                throw invalid();
+            }
+            return fields.stream().map(field -> field == null ? new Artifacts.Field(null, null)
+                    : new Artifacts.Field(field.name(), field.value())).toList();
         }
     }
 
@@ -643,8 +706,10 @@ class ArtifactController {
     @ResponseStatus(HttpStatus.CREATED)
     @Operation(operationId = "createArtifact", summary = "A new artifact of one of the account's campaigns, written by"
             + " hand (contract 1.42.0; 201): its record type, name, fields and optional content become its version 1,"
-            + " as getArtifact answers it. A character sheet stores what was written: nothing is calculated."
-            + LIMITS + " request.not_found (404) for a campaign that is not the account's (unknown, another account's,"
+            + " as getArtifact answers it. A character sheet stores what was written: nothing is calculated. From"
+            + " contract 1.65.0 the body may name a check of the rule made before the save (ruleCheckId, linked or"
+            + " ignored, never refused) and a record the artifact overrides (overrides, refused as setArtifactOverride"
+            + " refuses it, and then nothing is stored)." + LIMITS + " request.not_found (404) for a campaign that is not the account's (unknown, another account's,"
             + " malformed or being deleted); nothing is stored then;" + SESSION_SUMMARY,
             parameters = @Parameter(name = SESSION, in = ParameterIn.HEADER, description = "The session token",
                     schema = @Schema(type = "string")))
@@ -656,7 +721,7 @@ class ArtifactController {
         if (body == null) {
             throw invalid();
         }
-        Artifacts.Artifact created = artifacts.create(campaign, body.written())
+        Artifacts.Artifact created = artifacts.create(campaign, body.written(), body.atSave())
                 .orElseThrow(ArtifactController::notFound);
         return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
                 .body(ArtifactView.of(created));
@@ -1096,6 +1161,52 @@ class ArtifactController {
         UUID check = artifacts.checkRule(campaign, artifact).orElseThrow(ArtifactController::notFound);
         return ResponseEntity.accepted().cacheControl(CacheControl.noStore())
                 .body(new RuleCheckStartedView(check.toString()));
+    }
+
+    @PostMapping(path = UNSAVED_RULE_CHECKS, consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    @ResponseStatus(HttpStatus.ACCEPTED)
+    @Operation(operationId = "createUnsavedRuleCheck", summary = "The GM checks a rule of one of the account's"
+            + " campaigns before it is saved (contract 1.65.0; 202, the check's id): its name, fields and content as"
+            + " typed, checked as a new artifact's, are checked in the background against the rule records of every"
+            + " tier of the campaign's scope (its stored settings), the campaign's and the shared artifacts included,"
+            + " as startRuleCheck checks a saved rule. Read it with getRuleCheck; a save that names it"
+            + " (createArtifact's or saveDraftAsArtifact's ruleCheckId) makes it the new rule's ruleCheck. Nothing is"
+            + " saved." + LIMITS + " request.invalid (400) without a field for a malformed body;" + NOT_FOUND
+            + " nothing is recorded then;" + SESSION_SUMMARY,
+            parameters = @Parameter(name = SESSION, in = ParameterIn.HEADER, description = "The session token",
+                    schema = @Schema(type = "string")),
+            responses = @ApiResponse(responseCode = "202", description = "The check is recorded",
+                    content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                            schema = @Schema(implementation = RuleCheckStartedView.class))))
+    ResponseEntity<RuleCheckStartedView> createUnsavedRuleCheck(
+            @Parameter(description = "The campaign's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("campaignId") String campaignId,
+            @RequestBody NewRuleCheck body) {
+        UUID campaign = parse(campaignId).orElseThrow(ArtifactController::notFound);
+        if (body == null) {
+            throw invalid();
+        }
+        UUID check = artifacts.checkUnsaved(campaign, body.name(), body.typed(), body.content())
+                .orElseThrow(ArtifactController::notFound);
+        return ResponseEntity.accepted().cacheControl(CacheControl.noStore())
+                .body(new RuleCheckStartedView(check.toString()));
+    }
+
+    @GetMapping(path = RULE_CHECK, produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "getRuleCheck", summary = "One rule check of the account (contract 1.65.0), as an"
+            + " artifact's ruleCheck reads it: pending while it runs, then done with its conflicts or failed with a"
+            + " code; its version is null until a save links it. A linked check leaves out the conflict with the"
+            + " record its artifact overrides now. request.not_found (404) for a check that is not the account's"
+            + " (unknown, another account's or malformed);" + SESSION_SUMMARY,
+            parameters = @Parameter(name = SESSION, in = ParameterIn.HEADER, description = "The session token",
+                    schema = @Schema(type = "string")))
+    ResponseEntity<RuleCheckView> getRuleCheck(
+            @Parameter(description = "The check's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("checkId") String checkId) {
+        UUID check = parse(checkId).orElseThrow(ArtifactController::notFound);
+        RuleChecks.Check found = artifacts.ruleCheck(check).orElseThrow(ArtifactController::notFound);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(RuleCheckView.of(found));
     }
 
     @GetMapping(path = OVERRIDE_TARGETS, produces = MediaType.APPLICATION_JSON_VALUE)

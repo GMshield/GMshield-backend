@@ -8,7 +8,6 @@ import io.github.gmshield.jobs.service.JobRecord;
 import io.github.gmshield.jobs.service.JobRef;
 import io.github.gmshield.jobs.service.JobResultInvalid;
 import io.github.gmshield.jobs.service.Lane;
-import io.github.gmshield.scope.service.CampaignOverrides;
 import io.github.gmshield.scope.service.ResolvedScope;
 import io.github.gmshield.scope.service.ScopedRecord;
 import io.github.gmshield.scope.service.ScopedRecordContent;
@@ -39,8 +38,8 @@ import tools.jackson.databind.JsonNode;
  * <ul>
  *   <li>Its input is {@link Scopes#ruleCheckInput}: the question input's shape with {@code rule: {name, content}} (the
  *       rule as it was when the check was asked) in place of {@code question}, within the campaign's current scope
- *       under its stored settings, the checked artifact left out ({@link RuleChecks#scopeOf}), the campaign's and the
- *       shared artifacts among the sources as a question's.</li>
+ *       under its stored settings, the checked artifact left out ({@link RuleChecks#scopeOf}; part B: a check of a rule
+ *       not saved yet has none), the campaign's and the shared artifacts among the sources as a question's.</li>
  *   <li>{@link #records}: the records with these ids within that scope ({@link Scopes#recordContents}, which refuses
  *       the whole read when any id is outside it); a record that is not a rule is refused too
  *       ({@code job.records_refused}). No passage is read.</li>
@@ -51,10 +50,11 @@ import tools.jackson.databind.JsonNode;
  *       another owner's) refuses the whole result the same way, and nothing is stored. The worker is answered
  *       {@code job.result_invalid} (400) either way; {@code rule_check.result_invalid} and
  *       {@code rule_check.result_refused} are only the reasons the log lines name. One the GM deleted since
- *       ({@link Scopes#deletedRecords}) is dropped. The record the checked artifact overrides (Story 5.5, read now
- *       through {@link CampaignOverrides}) is dropped too: the GM already marked the rule as replacing it. The rest are
- *       stored numbered in the worker's order, each with its name, type, fields, tier and place by value and the
- *       sentence, encrypted under the check; the check ends {@code done}.</li>
+ *       ({@link Scopes#deletedRecords}) is dropped. The rest are stored numbered in the worker's order, each with its
+ *       name, type, fields, tier and place by value and the sentence, encrypted under the check; the check ends
+ *       {@code done}. A conflict with the record the artifact
+ *       overrides (Story 5.5) is kept: from part B it is left out when the check is read ({@link RuleChecks#latest}),
+ *       which covers a check of a rule not saved yet, linked by its save, and a mark set at any time.</li>
  *   <li>The job's end in {@code failed} ends the check {@code failed} with the job's code. A check replaced or deleted
  *       meanwhile changes nothing.</li>
  * </ul>
@@ -76,16 +76,13 @@ public class RuleCheckJobs implements JobHandler {
     private final RuleCheckStore store;
     private final RuleChecks checks;
     private final Scopes scopes;
-    private final CampaignOverrides overrides;
     private final Vault vault;
     private final Clock clock;
 
-    RuleCheckJobs(RuleCheckStore store, RuleChecks checks, Scopes scopes, CampaignOverrides overrides, Vault vault,
-                  ObjectProvider<Clock> clock) {
+    RuleCheckJobs(RuleCheckStore store, RuleChecks checks, Scopes scopes, Vault vault, ObjectProvider<Clock> clock) {
         this.store = store;
         this.checks = checks;
         this.scopes = scopes;
-        this.overrides = overrides;
         this.vault = vault;
         this.clock = clock.getIfAvailable(Clock::systemUTC);
     }
@@ -167,12 +164,11 @@ public class RuleCheckJobs implements JobHandler {
                     .log("rule_check.result_refused");
             throw new JobResultInvalid(RESULT_REFUSED);
         }
-        UUID overridden = overrides.overrides(check.campaignId(), List.of(check.artifactId())).get(check.artifactId());
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         List<RuleCheckConflictRow> rows = new ArrayList<>();
         for (Reported one : reported) {
             ScopedRecordContent content = read.get(one.recordId());
-            if (content == null || one.recordId().equals(overridden)) {
+            if (content == null) {
                 continue;
             }
             rows.add(row(check, rows.size() + 1, content, one.disagreement(), now));
@@ -183,8 +179,7 @@ public class RuleCheckJobs implements JobHandler {
         store.endCheck(check.id(), RuleCheckRow.DONE, null);
         log.atInfo().addKeyValue("jobId", job.id()).addKeyValue("checkId", check.id())
                 .addKeyValue("reported", ids.size()).addKeyValue("conflicts", rows.size())
-                .addKeyValue("deleted", deleted.size())
-                .addKeyValue("overriddenDropped", overridden != null && ids.contains(overridden))
+                .addKeyValue("deleted", deleted.size()).addKeyValue("unsaved", check.unlinked())
                 .log("rule_check.done");
     }
 

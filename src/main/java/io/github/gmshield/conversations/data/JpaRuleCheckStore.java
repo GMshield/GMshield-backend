@@ -2,6 +2,7 @@ package io.github.gmshield.conversations.data;
 
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
+import jakarta.persistence.LockModeType;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -32,6 +33,24 @@ class JpaRuleCheckStore implements RuleCheckStore {
         EntityManager em = em();
         em.persist(new RuleCheckEntity(row));
         em.flush();
+    }
+
+    @Override
+    public Optional<RuleCheckRow> checkById(UUID id) {
+        return entity(id).map(RuleCheckEntity::row);
+    }
+
+    @Override
+    public boolean link(UUID id, UUID campaignId, UUID artifactId, int version) {
+        EntityManager em = em();
+        Optional<RuleCheckEntity> found = em.createQuery(BY_ID, RuleCheckEntity.class).setParameter("id", id)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList().stream().findFirst()
+                .filter(entity -> entity.unlinkedOf(campaignId));
+        found.ifPresent(entity -> {
+            entity.link(artifactId, version);
+            em.flush();
+        });
+        return found.isPresent();
     }
 
     @Override

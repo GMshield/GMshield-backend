@@ -29,12 +29,30 @@ public class InMemoryRuleCheckStore implements RuleCheckStore {
     @Override
     public synchronized void insertCheck(RuleCheckRow row) {
         ownerFor(row.ownerId());
-        if (!checked(row.state(), row.code()) || checks.values().stream().anyMatch(other ->
+        if (!checked(row.state(), row.code()) || (row.artifactId() == null) != (row.artifactVersion() == null)
+                || checks.values().stream().anyMatch(other ->
                 other.ownerId().equals(row.ownerId()) && other.jobId().equals(row.jobId()))
                 || checks.putIfAbsent(row.id(), row) != null) {
             throw new IllegalStateException("key or check refused");
         }
         RollbackUndo.onRollback(() -> checks.remove(row.id()));
+    }
+
+    @Override
+    public Optional<RuleCheckRow> checkById(UUID id) {
+        return owned(checks).filter(row -> row.id().equals(id)).findFirst();
+    }
+
+    @Override
+    public synchronized boolean link(UUID id, UUID campaignId, UUID artifactId, int version) {
+        Optional<RuleCheckRow> found = owned(checks).filter(row -> row.id().equals(id) && row.unlinked()
+                && row.campaignId().equals(campaignId)).findFirst();
+        found.ifPresent(before -> {
+            ownerFor(before.ownerId());
+            checks.put(id, before.linked(artifactId, version));
+            RollbackUndo.onRollback(() -> checks.put(id, before));
+        });
+        return found.isPresent();
     }
 
     @Override
@@ -44,14 +62,15 @@ public class InMemoryRuleCheckStore implements RuleCheckStore {
 
     @Override
     public List<RuleCheckRow> checksOf(UUID artifactId) {
-        return owned(checks).filter(row -> row.artifactId().equals(artifactId))
+        return owned(checks).filter(row -> artifactId.equals(row.artifactId()))
                 .sorted(Comparator.comparing(RuleCheckRow::createdAt).thenComparing(RuleCheckRow::id).reversed())
                 .toList();
     }
 
     @Override
     public List<RuleCheckRow> checksOfArtifacts(Collection<UUID> artifactIds) {
-        return owned(checks).filter(row -> artifactIds.contains(row.artifactId())).toList();
+        return owned(checks).filter(row -> row.artifactId() != null && artifactIds.contains(row.artifactId()))
+                .toList();
     }
 
     @Override
@@ -118,7 +137,7 @@ public class InMemoryRuleCheckStore implements RuleCheckStore {
 
     /** Every owner's checks of this artifact, newest first (tests). */
     public List<RuleCheckRow> anyChecksOf(UUID artifactId) {
-        return checks.values().stream().filter(row -> row.artifactId().equals(artifactId))
+        return checks.values().stream().filter(row -> artifactId.equals(row.artifactId()))
                 .sorted(Comparator.comparing(RuleCheckRow::createdAt).thenComparing(RuleCheckRow::id).reversed())
                 .toList();
     }

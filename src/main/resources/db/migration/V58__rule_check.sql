@@ -1,6 +1,8 @@
 -- Story 7.5 part A (AD-9, AD-11): the GM checks a rule artifact against the rule records of its campaign's scope.
 -- rule_check is one check of one rule artifact (artifact_id, a row of record with a campaign) at the version it was
--- asked on (artifact_version). content is the rule as it was checked (its name and text, one JSON object), stored only
+-- asked on (artifact_version). Part B: a check of a rule not saved yet (its text typed in a save confirmation or the
+-- hand-written form) has neither (both null); the save that names it links it to the new artifact at version 1, once.
+-- content is the rule as it was checked (its name and text, one JSON object), stored only
 -- encrypted through the vault, bound to the entity "rule_check", the field "content", the row and the owner; it is never
 -- matched in SQL. state is pending until its job of kind 'rule.check' ends: done with its conflicts, or failed with the
 -- job's code. A new check of an artifact replaces its earlier ones (their unended jobs are cancelled first).
@@ -24,8 +26,8 @@ create table rule_check (
     id               uuid        primary key,
     owner_id         uuid        not null,
     campaign_id      uuid        not null,
-    artifact_id      uuid        not null,
-    artifact_version integer     not null check (artifact_version >= 1),
+    artifact_id      uuid,
+    artifact_version integer     check (artifact_version >= 1),
     job_id           uuid        not null,
     content          bytea       not null,
     state            varchar(16) not null,
@@ -35,6 +37,7 @@ create table rule_check (
     constraint rule_check_owner_job_key unique (owner_id, job_id),
     constraint rule_check_state_check check (state in ('pending', 'done', 'failed')),
     constraint rule_check_code_check check ((state = 'failed') = (code is not null)),
+    constraint rule_check_artifact_check check ((artifact_id is null) = (artifact_version is null)),
     constraint rule_check_campaign_fkey foreign key (owner_id, campaign_id) references campaign (owner_id, id)
         on delete cascade,
     constraint rule_check_artifact_fkey foreign key (owner_id, artifact_id) references record (owner_id, id)

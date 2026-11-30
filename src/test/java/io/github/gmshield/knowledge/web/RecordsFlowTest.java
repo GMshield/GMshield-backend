@@ -4108,6 +4108,291 @@ class RecordsFlowTest {
         assertThat(content).startsWith("Nota: bbb").endsWith("é");
     }
 
+    // --- Story 7.5 part B: a rule checked before it is saved
+
+    private static final Map<String, Object> TYPED_RULE = Map.of("name", "Sem ataques de oportunidade", "fields",
+            List.of(Map.of("name", "Alcance", "value", "Corpo a corpo")), "content",
+            "Não há ataques de oportunidade nesta mesa.");
+
+    /** A check of typed text in the GM's campaign {@code campaign}, started through the public API (202). */
+    private UUID unsavedCheck(Gm gm, UUID campaign, Map<String, Object> body) throws Exception {
+        HttpResponse<String> started = send("POST", "/api/v1/campaigns/" + campaign + "/rule-checks", gm.session(),
+                body);
+        assertThat(started.statusCode()).as(started.body()).isEqualTo(202);
+        assertThat(started.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        assertThat(fieldNames(json(started))).containsExactly("id");
+        return UUID.fromString(json(started).path("id").asString());
+    }
+
+    /** The check's job, claimed as the worker. */
+    private RuleCheck claimedCheck(UUID id) throws Exception {
+        UUID jobId = ruleCheckStore.checks.get(id).jobId();
+        endIngestion();
+        HttpResponse<String> claimed = worker("/internal/v1/jobs/" + jobId + "/claims",
+                "{\"providers\":[\"azure-openai\"]}".getBytes(StandardCharsets.UTF_8), "Content-Type",
+                "application/json");
+        assertThat(claimed.statusCode()).as(claimed.body()).isEqualTo(201);
+        assertThat(json(claimed).path("kind").asString()).isEqualTo("rule.check");
+        return new RuleCheck(id, jobId, json(claimed));
+    }
+
+    private HttpResponse<String> readCheck(Gm gm, UUID id) throws Exception {
+        return get("/api/v1/rule-checks/" + id, gm.session());
+    }
+
+    /** A new artifact's body: {@code base} with these extra fields (a null value is sent as null). */
+    private static Map<String, Object> saving(Map<String, Object> base, Object... extra) {
+        Map<String, Object> body = new LinkedHashMap<>(base);
+        for (int i = 0; i < extra.length; i += 2) {
+            body.put((String) extra[i], extra[i + 1]);
+        }
+        return body;
+    }
+
+    @Test
+    void aTypedRuleIsCheckedAgainstTheWholeScopeAndReadByItsIdThenASaveWhileItIsPendingLinksIt() throws Exception {
+        Gm gm = signUp();
+        Ingested book = accepted(gm, metadata("Livro.pdf", "system", gm.system().toString()),
+                List.of(record("rule", "Ataque de Oportunidade", 1, List.of())));
+        String opportunity = recordOf(book.versionId(), "Ataque de Oportunidade");
+        String otherRule = artifact(gm, gm.campaign(), Map.of("recordType", "rule", "name", "Críticos dobrados",
+                "fields", List.of()));
+
+        UUID id = unsavedCheck(gm, gm.campaign(), TYPED_RULE);
+        // Read by its id: pending, of no version yet (null, not left out), with no conflict; never cached.
+        HttpResponse<String> read = readCheck(gm, id);
+        assertThat(read.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        JsonNode pending = ok(read);
+        assertThat(pending.path("id").asString()).isEqualTo(id.toString());
+        assertThat(pending.path("state").asString()).isEqualTo("pending");
+        assertThat(pending.has("version")).isTrue();
+        assertThat(pending.path("version").isNull()).isTrue();
+        assertThat(pending.path("conflicts")).isEmpty();
+        assertThat(pending.has("code")).isFalse();
+        assertThat(ruleCheckStore.checks.get(id).artifactId()).isNull();
+        // The input: the text built as a saved rule's, against the whole scope, the campaign's artifacts included.
+        RuleCheck check = claimedCheck(id);
+        JsonNode input = check.claim().path("input");
+        assertThat(input.path("rule").path("name").asString()).isEqualTo("Sem ataques de oportunidade");
+        assertThat(input.path("rule").path("content").asString())
+                .isEqualTo("Alcance: Corpo a corpo\n\nNão há ataques de oportunidade nesta mesa.");
+        List<String> sources = new ArrayList<>();
+        input.path("tiers").forEach(tier -> tier.path("sources").forEach(source -> sources.add(source.asString())));
+        assertThat(sources).contains(book.versionId().toString(), otherRule);
+
+        // Matrix row "Card save while pending": the save is not held, and the check becomes the rule's.
+        HttpResponse<String> saved = send("POST", "/api/v1/campaigns/" + gm.campaign() + "/artifacts", gm.session(),
+                saving(NO_OPPORTUNITY, "ruleCheckId", id.toString()));
+        assertThat(saved.statusCode()).as(saved.body()).isEqualTo(201);
+        String house = json(saved).path("id").asString();
+        assertThat(json(saved).path("ruleCheck").path("id").asString()).isEqualTo(id.toString());
+        assertThat(json(saved).path("ruleCheck").path("state").asString()).isEqualTo("pending");
+        assertThat(json(saved).path("ruleCheck").path("version").asInt()).isEqualTo(1);
+        assertThat(ruleCheckStore.checks.get(id).artifactId()).hasToString(house);
+        JsonNode linked = ok(get(artifactPath(gm, house), gm.session()));
+        assertThat(linked.path("ruleCheck").path("id").asString()).isEqualTo(id.toString());
+        assertThat(linked.path("version").asInt()).isEqualTo(1);
+        // Nothing about the rule differs from a save without it.
+        assertThat(linked.path("content").asString()).isEqualTo("Não há ataques de oportunidade nesta mesa.");
+        assertThat(linked.path("overrides").isNull()).isTrue();
+
+        // It ends on the page without a new check.
+        assertThat(reportConflicts(check, List.of(conflict(opportunity, "Remove o ataque do livro."))).statusCode())
+                .isEqualTo(204);
+        JsonNode done = ok(get(artifactPath(gm, house), gm.session())).path("ruleCheck");
+        assertThat(done.path("state").asString()).isEqualTo("done");
+        assertThat(done.path("version").asInt()).isEqualTo(1);
+        assertThat(done.path("conflicts")).extracting(one -> one.path("recordId").asString())
+                .containsExactly(opportunity);
+        assertThat(ok(readCheck(gm, id)).path("conflicts")).hasSize(1);
+        // A later check from the page replaces it, as part A's do.
+        RuleCheck again = ruleChecked(gm, house);
+        assertThat(ruleCheckStore.checks).doesNotContainKey(id);
+        assertThat(again.claim().path("input").path("tiers").toString()).doesNotContain(house);
+        assertNoLineNames("Sem ataques de oportunidade", "Remove o ataque", "Corpo a corpo");
+    }
+
+    @Test
+    void aTypedRuleIsCheckedAsAnArtifactNameAndOnlyItsOwnerReadsIt() throws Exception {
+        Gm gm = signUp();
+        String path = "/api/v1/campaigns/" + gm.campaign() + "/rule-checks";
+        JsonNode blank = assertProblem(send("POST", path, gm.session(), Map.of("name", "  ", "fields", List.of())),
+                400, "request.invalid");
+        assertThat(blank.path("params").path("field").asString()).isEqualTo("name");
+        assertProblem(send("POST", path, gm.session(), Map.of("name", "Regra")), 400, "request.invalid");
+        assertProblem(send("POST", path, gm.session(), Map.of("name", "Regra", "fields", List.of(),
+                "content", "é".repeat(20_001))), 400, "request.invalid");
+        assertThat(ruleCheckStore.checks.values()).noneMatch(row -> row.ownerId().equals(gm.id()));
+        // A name with no field and no content is a check of the name alone.
+        UUID nameOnly = unsavedCheck(gm, gm.campaign(), Map.of("name", "Regra", "fields", List.of()));
+        assertThat(claimedCheck(nameOnly).claim().path("input").path("rule").path("content").asString()).isEmpty();
+
+        Gm them = signUp();
+        UUID id = unsavedCheck(gm, gm.campaign(), TYPED_RULE);
+        // Another owner's check, an unknown or a malformed id: not found; another owner's campaign: not found.
+        assertProblem(readCheck(them, id), 404, "request.not_found");
+        assertProblem(readCheck(gm, Ids.newId()), 404, "request.not_found");
+        assertProblem(get("/api/v1/rule-checks/x", gm.session()), 404, "request.not_found");
+        assertProblem(send("POST", "/api/v1/campaigns/" + gm.campaign() + "/rule-checks", them.session(),
+                TYPED_RULE), 404, "request.not_found");
+        assertProblem(send("POST", "/api/v1/campaigns/x/rule-checks", gm.session(), TYPED_RULE), 404,
+                "request.not_found");
+        assertThat(ruleCheckStore.checks.values()).noneMatch(row -> row.ownerId().equals(them.id()));
+    }
+
+    @Test
+    void aForeignAnotherCampaignsLinkedOrMalformedCheckIdIsIgnoredAndANonRuleLinksNothing() throws Exception {
+        Gm gm = signUp();
+        Gm them = signUp();
+        String artifacts = "/api/v1/campaigns/" + gm.campaign() + "/artifacts";
+        UUID theirs = unsavedCheck(them, them.campaign(), TYPED_RULE);
+        UUID other = campaignOf(gm, "Outra mesa");
+        UUID elsewhere = unsavedCheck(gm, other, TYPED_RULE);
+        UUID mine = unsavedCheck(gm, gm.campaign(), TYPED_RULE);
+        // Matrix row "Foreign check id": saved, the check left as it was.
+        for (String id : List.of(theirs.toString(), elsewhere.toString(), Ids.newId().toString(), "x")) {
+            HttpResponse<String> saved = send("POST", artifacts, gm.session(), saving(NO_OPPORTUNITY, "ruleCheckId",
+                    id));
+            assertThat(saved.statusCode()).as(saved.body()).isEqualTo(201);
+            assertThat(json(saved).path("ruleCheck").isNull()).isTrue();
+            assertThat(ok(get(artifactPath(gm, json(saved).path("id").asString()), gm.session())).path("ruleCheck")
+                    .isNull()).isTrue();
+        }
+        assertThat(ruleCheckStore.checks.get(theirs).artifactId()).isNull();
+        assertThat(ruleCheckStore.checks.get(elsewhere).artifactId()).isNull();
+        // Matrix row "Not a rule": an item saves as today, and the check stays unlinked.
+        HttpResponse<String> item = send("POST", artifacts, gm.session(), saving(KAEL, "ruleCheckId",
+                mine.toString()));
+        assertThat(item.statusCode()).as(item.body()).isEqualTo(201);
+        assertThat(json(item).path("ruleCheck").isNull()).isTrue();
+        assertThat(ruleCheckStore.checks.get(mine).artifactId()).isNull();
+        // Linked once: a second save naming it saves without it.
+        String first = json(send("POST", artifacts, gm.session(), saving(NO_OPPORTUNITY, "ruleCheckId",
+                mine.toString()))).path("id").asString();
+        HttpResponse<String> second = send("POST", artifacts, gm.session(), saving(NO_OPPORTUNITY, "ruleCheckId",
+                mine.toString(), "overrides", null));
+        assertThat(second.statusCode()).as(second.body()).isEqualTo(201);
+        assertThat(json(second).path("ruleCheck").isNull()).isTrue();
+        assertThat(ruleCheckStore.checks.get(mine).artifactId()).hasToString(first);
+    }
+
+    @Test
+    void onlyACheckOfTheSavedRulesOwnTextIsLinkedWhateverItsName() throws Exception {
+        Gm gm = signUp();
+        String artifacts = "/api/v1/campaigns/" + gm.campaign() + "/artifacts";
+        // Another content, or other fields: saved without the check, which stays unlinked.
+        UUID check = unsavedCheck(gm, gm.campaign(), TYPED_RULE);
+        for (Map<String, Object> other : List.of(
+                saving(NO_OPPORTUNITY, "content", "Há ataques de oportunidade.", "ruleCheckId", check.toString()),
+                saving(NO_OPPORTUNITY, "fields", List.of(Map.of("name", "Alcance", "value", "Distância")),
+                        "ruleCheckId", check.toString()))) {
+            HttpResponse<String> saved = send("POST", artifacts, gm.session(), other);
+            assertThat(saved.statusCode()).as(saved.body()).isEqualTo(201);
+            assertThat(json(saved).path("ruleCheck").isNull()).isTrue();
+        }
+        assertThat(ruleCheckStore.checks.get(check).artifactId()).isNull();
+        // The same text under another name, its content trimmed as a save trims it: linked.
+        HttpResponse<String> same = send("POST", artifacts, gm.session(), saving(NO_OPPORTUNITY, "name",
+                "Outro nome", "content", "  Não há ataques de oportunidade nesta mesa.\n", "ruleCheckId",
+                check.toString()));
+        assertThat(same.statusCode()).as(same.body()).isEqualTo(201);
+        assertThat(json(same).path("ruleCheck").path("id").asString()).isEqualTo(check.toString());
+        assertThat(ruleCheckStore.checks.get(check).artifactId()).hasToString(json(same).path("id").asString());
+    }
+
+    @Test
+    void aSaveNamingARecordToOverrideMarksItInTheSameSaveOrStoresNothingAndTheReadLeavesThatConflictOut()
+            throws Exception {
+        Gm gm = signUp();
+        Ingested book = accepted(gm, metadata("Livro.pdf", "system", gm.system().toString()),
+                List.of(record("rule", "Ataque de Oportunidade", 1, List.of()),
+                        record("rule", "Flanquear", 1, List.of())));
+        String opportunity = recordOf(book.versionId(), "Ataque de Oportunidade");
+        String flanking = recordOf(book.versionId(), "Flanquear");
+        String otherRule = artifact(gm, gm.campaign(), Map.of("recordType", "rule", "name", "Críticos dobrados",
+                "fields", List.of()));
+        UUID id = unsavedCheck(gm, gm.campaign(), TYPED_RULE);
+        RuleCheck check = claimedCheck(id);
+        assertThat(reportConflicts(check, List.of(conflict(opportunity, "Remove o ataque."), conflict(flanking,
+                "Também contradiz."))).statusCode()).isEqualTo(204);
+        String artifacts = "/api/v1/campaigns/" + gm.campaign() + "/artifacts";
+        int before = ruleArtifacts(gm);
+
+        // Matrix row "Bad override": a campaign artifact, an unknown or a malformed record refuses the whole save.
+        for (String target : List.of(otherRule, Ids.newId().toString(), "x")) {
+            assertProblem(send("POST", artifacts, gm.session(), saving(NO_OPPORTUNITY, "ruleCheckId", id.toString(),
+                    "overrides", target)), 400, "artifact.override_target");
+        }
+        assertThat(ruleArtifacts(gm)).isEqualTo(before);
+        assertThat(ruleCheckStore.checks.get(id).artifactId()).isNull();
+
+        // Matrix row "Override then read": saved and marked in one go; the overridden record is not a conflict.
+        HttpResponse<String> saved = send("POST", artifacts, gm.session(), saving(NO_OPPORTUNITY, "ruleCheckId",
+                id.toString(), "overrides", opportunity));
+        assertThat(saved.statusCode()).as(saved.body()).isEqualTo(201);
+        String house = json(saved).path("id").asString();
+        assertThat(json(saved).path("overrides").path("recordId").asString()).isEqualTo(opportunity);
+        assertThat(json(saved).path("ruleCheck").path("conflicts")).extracting(one -> one.path("recordId").asString())
+                .containsExactly(flanking);
+        JsonNode read = ok(get(artifactPath(gm, house), gm.session()));
+        assertThat(read.path("overrides").path("recordId").asString()).isEqualTo(opportunity);
+        JsonNode conflicts = read.path("ruleCheck").path("conflicts");
+        assertThat(conflicts).extracting(one -> one.path("recordId").asString()).containsExactly(flanking);
+        assertThat(conflicts.get(0).path("number").asInt()).isEqualTo(1);
+        assertThat(conflicts.get(0).path("reference").path("number").asInt()).isEqualTo(1);
+        assertThat(ok(readCheck(gm, id)).path("conflicts")).extracting(one -> one.path("recordId").asString())
+                .containsExactly(flanking);
+        // Both are still stored: removing the mark shows the conflict again.
+        assertThat(send("DELETE", artifactPath(gm, house) + "/override", gm.session(), null).statusCode())
+                .isEqualTo(204);
+        assertThat(ok(get(artifactPath(gm, house), gm.session())).path("ruleCheck").path("conflicts"))
+                .extracting(one -> one.path("recordId").asString()).containsExactly(opportunity, flanking);
+
+        // A record another artifact overrides already refuses the save too, with 5.5's problem; nothing is stored.
+        ok(send("PUT", artifactPath(gm, house) + "/override", gm.session(), Map.of("recordId", flanking)));
+        int marked = ruleArtifacts(gm);
+        assertProblem(send("POST", artifacts, gm.session(), saving(NO_OPPORTUNITY, "overrides", flanking)), 409,
+                "artifact.override_taken");
+        assertThat(ruleArtifacts(gm)).isEqualTo(marked);
+    }
+
+    /** How many rule artifacts the GM's campaign holds. */
+    private int ruleArtifacts(Gm gm) throws Exception {
+        return ok(get("/api/v1/campaigns/" + gm.campaign() + "/artifacts?recordType=rule", gm.session())).path("total")
+                .asInt();
+    }
+
+    @Test
+    void aDraftSavedAsARuleLinksItsCheckAndMarksItsOverrideInTheSameSave() throws Exception {
+        Gm gm = signUp();
+        Ingested book = accepted(gm, metadata("Livro.pdf", "system", gm.system().toString()),
+                List.of(record("rule", "Ataque de Oportunidade", 1, List.of())));
+        String opportunity = recordOf(book.versionId(), "Ataque de Oportunidade");
+        endIngestion();
+        Answer draft = drafted(gm, "Uma regra sem ataques de oportunidade");
+        ok(readRecords(draft, List.of(opportunity)));
+        events(draft, List.of(delta("Não há ataques de oportunidade."), recordCitation(opportunity, 30)));
+        done(draft);
+        UUID id = unsavedCheck(gm, gm.campaign(), Map.of("name", "Sem ataques", "fields", List.of(), "content",
+                "Não há ataques de oportunidade."));
+        String path = "/api/v1/turns/" + draft.turnId() + "/artifact";
+        // A refused target saves nothing: the draft is still offered for saving.
+        assertProblem(send("POST", path, gm.session(), Map.of("name", "Sem ataques", "recordType", "rule",
+                "ruleCheckId", id.toString(), "overrides", Ids.newId().toString())), 400, "artifact.override_target");
+        assertThat(ruleCheckStore.checks.get(id).artifactId()).isNull();
+
+        HttpResponse<String> saved = send("POST", path, gm.session(), Map.of("name", "Sem ataques", "recordType",
+                "rule", "ruleCheckId", id.toString(), "overrides", opportunity));
+        assertThat(saved.statusCode()).as(saved.body()).isEqualTo(201);
+        String house = json(saved).path("id").asString();
+        assertThat(json(saved).path("ruleCheck").path("id").asString()).isEqualTo(id.toString());
+        JsonNode read = ok(get(artifactPath(gm, house), gm.session()));
+        assertThat(read.path("ruleCheck").path("state").asString()).isEqualTo("pending");
+        assertThat(read.path("overrides").path("recordId").asString()).isEqualTo(opportunity);
+        assertThat(read.path("content").asString()).isEqualTo("Não há ataques de oportunidade.");
+        assertThat(ruleCheckStore.checks.get(id).artifactId()).hasToString(house);
+    }
+
     private HttpResponse<String> share(Gm gm, String artifact, UUID... campaigns) throws Exception {
         return send("PUT", artifactPath(gm, artifact) + "/sharing", gm.session(), Map.of("campaignIds",
                 Arrays.stream(campaigns).map(UUID::toString).toList()));

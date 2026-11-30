@@ -135,6 +135,8 @@ class CrossOwnerAuditFlowTest {
     /** A new artifact (Story 5.1): valid, so only the campaign's owner decides the answer. */
     private static final String NEW_ARTIFACT = "{\"recordType\":\"item\",\"name\":\"Tomado\","
             + "\"fields\":[{\"name\":\"Nota\",\"value\":\"Tomado\"}],\"content\":\"Tomado\"}";
+    /** A rule typed before it is saved (Story 7.5 part B): valid, so only the campaign's owner decides the answer. */
+    private static final String TYPED_RULE = "{\"name\":\"Sem ataques\",\"fields\":[],\"content\":\"Nunca.\"}";
     /** An artifact's edit (Story 5.2): valid, on the version the world holds, so only the owner decides the answer. */
     private static final String ARTIFACT_EDIT = "{\"version\":{artifactVersion},\"recordType\":\"item\","
             + "\"name\":\"Tomado\",\"fields\":[{\"name\":\"Nota\",\"value\":\"Tomado\"}],\"content\":\"Tomado\"}";
@@ -293,6 +295,9 @@ class CrossOwnerAuditFlowTest {
             // a rule artifact's check against the rules in play (Story 7.5 part A)
             route("POST", "/api/v1/campaigns/{campaignId}/artifacts/{artifactId}/rule-checks", "campaignId",
                     "campaign", "artifactId", "artifact").own("campaignId"),
+            // a rule checked before it is saved, and that check read by its id (Story 7.5 part B)
+            route("POST", "/api/v1/campaigns/{campaignId}/rule-checks", "campaignId", "campaign").json(TYPED_RULE),
+            route("GET", "/api/v1/rule-checks/{checkId}", "checkId", "ruleCheck"),
             // the campaign's item encyclopedia (Story 7.2)
             route("GET", "/api/v1/campaigns/{campaignId}/items", "campaignId", "campaign").query("q=a"),
             // an artifact's relations, their removal and the records it can be related to (Story 5.5 part B)
@@ -762,6 +767,39 @@ class CrossOwnerAuditFlowTest {
     }
 
     /**
+     * Story 7.5 part B: a save that names another account's rule check saves as one naming a random id does, with no
+     * check, and A's check stays unlinked; a later save of B naming B's own check of the same text links it.
+     */
+    @Test
+    void anotherAccountsRuleCheckIdIsIgnoredBySaveAsARandomIdIs() throws Exception {
+        Gm a = signUp();
+        Gm b = signUp();
+        HttpResponse<String> theirs = send(a, "POST", "/api/v1/campaigns/" + a.campaign() + "/rule-checks",
+                TYPED_RULE);
+        assertThat(theirs.statusCode()).as(theirs.body()).isEqualTo(202);
+        String check = json(theirs).path("id").asString();
+        String path = "/api/v1/campaigns/" + b.campaign() + "/artifacts";
+        String body = "{\"recordType\":\"rule\",\"name\":\"Sem ataques\",\"fields\":[],\"content\":\"Nunca.\","
+                + "\"ruleCheckId\":\"%s\"}";
+        HttpResponse<String> foreign = send(b, "POST", path, body.formatted(check));
+        HttpResponse<String> random = send(b, "POST", path, body.formatted(UUID.randomUUID()));
+        assertThat(foreign.statusCode()).as(foreign.body()).isEqualTo(random.statusCode()).isEqualTo(201);
+        assertThat(json(foreign).path("ruleCheck").isNull()).isTrue();
+        assertThat(json(random).path("ruleCheck").isNull()).isTrue();
+        assertThat(foreign.body()).doesNotContain(check);
+        assertThat(ruleChecks.checks.get(UUID.fromString(check)).artifactId()).isNull();
+        HttpResponse<String> read = get(a, "/api/v1/rule-checks/" + check);
+        assertThat(read.statusCode()).as(read.body()).isEqualTo(200);
+        assertThat(json(read).path("version").isNull()).isTrue();
+        // A later save naming B's own check of the same text links it.
+        HttpResponse<String> own = send(b, "POST", "/api/v1/campaigns/" + b.campaign() + "/rule-checks", TYPED_RULE);
+        String mine = json(own).path("id").asString();
+        HttpResponse<String> linked = send(b, "POST", path, body.formatted(mine));
+        assertThat(linked.statusCode()).as(linked.body()).isEqualTo(201);
+        assertThat(json(linked).path("ruleCheck").path("id").asString()).isEqualTo(mine);
+    }
+
+    /**
      * Story 5.1 part B: another account's artifact is never a source of B's answer. B's answer job reads A's artifact id
      * exactly as it reads a random id (refused, naming nothing) while it reads B's own, B's question input lists only
      * B's own artifact, and A's index job's input is read under A's claim only: B's claim gets what a random job gets.
@@ -1002,6 +1040,11 @@ class CrossOwnerAuditFlowTest {
                 "{\"query\":\"Fire Bolt\"}");
         assertThat(searched.statusCode()).as(searched.body()).isEqualTo(202);
         items.put("search", json(searched).path("id").asString());
+        // Story 7.5 part B: a check of a rule not saved yet.
+        HttpResponse<String> ruleChecked = send(gm, "POST", "/api/v1/campaigns/" + gm.campaign() + "/rule-checks",
+                TYPED_RULE);
+        assertThat(ruleChecked.statusCode()).as(ruleChecked.body()).isEqualTo(202);
+        items.put("ruleCheck", json(ruleChecked).path("id").asString());
         HttpResponse<String> waiting = ask(gm, "{\"question\":\"Quem leva a coroa?\",\"area\":\"rules\"}");
         items.put("waitingTurn", json(waiting).path("id").asString());
         items.put("rulesConversation", json(waiting).path("conversationId").asString());
