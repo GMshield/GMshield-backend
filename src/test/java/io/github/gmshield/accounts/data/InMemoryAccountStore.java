@@ -124,6 +124,18 @@ public class InMemoryAccountStore implements AccountStore {
     }
 
     @Override
+    public synchronized boolean updatePassword(AccountRow row, int expectedSealVersion) {
+        AccountRow current = rows.get(row.id());
+        if (current == null || current.sealVersion() != expectedSealVersion) {
+            return false;
+        }
+        rows.put(row.id(), current.withPassword(row.passwordHash(), row.state(), row.confirmed(), row.sealVersion(),
+                row.seal()));
+        RollbackUndo.onRollback(() -> rows.put(row.id(), current));
+        return true;
+    }
+
+    @Override
     public synchronized boolean updateEmail(AccountRow row, int expectedSealVersion) {
         AccountRow current = rows.get(row.id());
         if (current == null || current.sealVersion() != expectedSealVersion) {

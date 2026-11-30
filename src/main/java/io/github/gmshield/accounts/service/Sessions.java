@@ -15,6 +15,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -167,6 +168,19 @@ public class Sessions {
             log.atInfo().addKeyValue("accountId", session.get().accountId()).addKeyValue("sessionId", session.get().id())
                     .addKeyValue("reason", "sign_out").log("session.ended");
         }
+    }
+
+    /**
+     * Ends every session of the account at once (Story 8.3: a new password), whatever their tokens; each ended session
+     * is logged as {@code session.ended} with the given reason. Answers how many ended.
+     */
+    int endAll(UUID accountId, String reason) {
+        List<UUID> ended = store.endAll(accountId);
+        for (UUID sessionId : ended) {
+            log.atInfo().addKeyValue("accountId", accountId).addKeyValue("sessionId", sessionId)
+                    .addKeyValue("reason", reason).log("session.ended");
+        }
+        return ended.size();
     }
 
     /** The token's vault hash, or {@code session.required} for a value that cannot be a token. */

@@ -1,0 +1,11 @@
+Defina uma nova senha no GMshield
+
+Olá, {username}!
+
+Alguém, talvez você, pediu para recuperar a senha da sua conta no GMshield. Para definir uma nova senha, abra este link nos próximos 30 minutos:
+
+{link}
+
+O link funciona uma vez. Ao salvar a nova senha, todas as sessões abertas da conta terminam. Se não foi você, ignore este e-mail: sua senha continua a mesma.
+
+GMshield

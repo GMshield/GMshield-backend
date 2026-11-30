@@ -204,12 +204,12 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     `MailConfiguration` and is no bean, and `management.health.mail.enabled` is false, so health never reaches Gmail.
     Test mode: `MailStandIn` keeps the newest 200 mails in memory, read through `GET
     /api/v1/test-mode/mail/latest?to=<address>` (`{kind, to, subject, text, link}`, `link` the path
-    `/confirm?token=…`), which exists only under the test-mode profile and is left out of both OpenAPI documents.
+    `/confirm?token=…` or, Story 8.3, `/reset-password?token=…`), which exists only under the test-mode profile and is left out of both OpenAPI documents.
   - The switch must stay off in production until Story 8.5's limits exist: without them a visitor can flood an
     inbox, hold usernames with unconfirmed accounts, spend the server's Argon2 time, and, knowing an address that is
     still pending, sign up to it again and again so each new link and password replaces the last and its owner never
     confirms. `GMSHIELD_PASSWORD_SIGN_UP` set but empty is off.
-  - Not here: password sign-in and Google linking (8.2), recovery (8.3), rate counters
+  - Not here: password sign-in and Google linking (8.2), recovery (8.3, below), rate counters
     (8.5), a stored language (8.4), and removing stale unconfirmed accounts.
 - **Sign in with a password (`accounts`, Story 8.2 part A, public contract 1.70.0).** Only while
   `GMSHIELD_PASSWORD_SIGN_UP` is on; otherwise `request.sign_up_closed` (404), checked first. `POST
@@ -253,16 +253,16 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     (`session.renewal_required`), as after an address change.
   - `unconfirmed`, hosted (Q1: Google wins): the same transaction also makes it `active` and confirmed, removes its
     password hash and its confirmation link, and audits `account.confirmed` as well. It keeps its username and starter
-    library; the earlier signer's password and link stop working (a password can come later through recovery, Story
-    8.3).
+    library; the earlier signer's password and link stop working.
   - Another change first (a stale seal version) or the Google id taken meanwhile (`GOOGLE_ID_TAKEN`, also on the
     unique index's violation): `request.sign_in_expired` (400), nothing written; a new attempt then finds the account.
   - After the commit, in this order: the line `sign_in.google_linked`; the notice to the account's address, in the
     callback's optional `language` (pt-BR when absent; a tag not offered is ignored, never refused), kind
     `google_linked`: "Sua conta agora também entra com Google" / "Your account now also signs in with Google"
     (`google-linked.<language>.txt`) for an active account, or "Sua conta agora entra com Google" / "Your account now
-    signs in with Google" (`google-took-unconfirmed.<language>.txt`: Google only, a password through recovery) for an
-    unconfirmed one. Both ask the owner to reply when it was not them. A notice that cannot be sent undoes nothing: the
+    signs in with Google" (`google-took-unconfirmed.<language>.txt`: Google only) for an
+    unconfirmed one (Story 8.3 removed its promise that recovery can set a password). Both ask the owner to reply
+    when it was not them. A notice that cannot be sent undoes nothing: the
     line `sign_in.google_linked_notice_failed` carries the account id and the problem code only. Then the address
     Google spelled replaces the stored one when it differs (as for a returning Google account), and a session starts
     (`signed_in`).
@@ -273,6 +273,43 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     them) carry ids and codes only; no address, Google id or token reaches a line or an audit entry. A linked account
     has both a Google id and a password hash, which V60 already allows and seals (the hash appended after the
     Google-id fingerprint).
+- **Recover a forgotten password (`accounts`, Story 8.3, public contract 1.71.0).** Only while
+  `GMSHIELD_PASSWORD_SIGN_UP` is on, like sign-up; otherwise every route answers `request.sign_up_closed` (404), checked
+  first. `PasswordRecovery` behind `PasswordRecoveryController`; every answer `no-store`, under the service credential:
+  - `POST /api/v1/password-recovery` (`{email, language?}`): a `language` other than `pt-BR` or `en` is
+    `request.invalid` (400); an address sign-up would refuse is `request.email_invalid` (400). Any other gets 202 with no body, whatever happens next. Among the accounts at the address's fingerprint
+    whose decrypted address equals it ignoring case: an `active` or `unconfirmed` account with a password hash (with or
+    without a Google id) gets the recovery mail (`recovery.<language>.txt`, kind `recovery`, the link
+    `/reset-password?token=…` at the public URL); otherwise an `active` account without a password (Google only) gets
+    "Sua conta no GMshield entra com Google" (`recovery-google.<language>.txt`, kind `recovery_google`, no link, no
+    password set). An unknown address, a `blocked` or a `deleting` account gets no mail. A mail that cannot be sent is
+    logged (`password_recovery.mail_failed`, the account id and the problem code) and still answers 202: a 503 would
+    only ever come for an address with an account. The answer time still differs (deferred mail queue, 8.1).
+  - The link is 32 random bytes in Base64url. Redis keeps only `gmshield:recovery:<hex of
+    vault.tokenHash("password-recovery", token)>` → `{"accountId": "…", "sealVersion": n}` for 30 minutes
+    (`RecoveryStore`); a second request makes a second link, and both work until one is used.
+  - `POST /api/v1/password-recovery/check` (`{token}`): 204 when the link can be used, `request.recovery_invalid` (400)
+    when it is malformed, unknown, expired, used, its account is no longer active or unconfirmed with a password, or the
+    account's seal version moved since the link was made (any change of the account, a reset among them, kills every
+    older link). It changes nothing.
+  - `POST /api/v1/password-recovery/reset` (`{token, password}`): a token that is not 43 characters of Base64url is
+    `request.recovery_invalid` at once; then the 8.1 password rules (`request.password_too_short`,
+    `request.password_too_long`, `request.password_breached`), which leave the link usable; then the link check above,
+    then Argon2. In one transaction, as the account: the link is taken (`GETDEL`, so it works once; Redis is not part
+    of the transaction, so a reset that rolls back, after a stale account or a failed audit or commit, has still used
+    up the link and the visitor asks for a new one), `Accounts.resetPassword` replaces the hash at the next seal version (a compare-and-set,
+    `AccountStore.updatePassword`), and `account.password_reset` (`{sealVersion}`) is audited. An unconfirmed account
+    also becomes `active` and confirmed in the same write (the link proved the address); its confirmation link is
+    deleted and `account.confirmed` is audited too. Then every session of the account ends
+    (`SessionStore.endAll`: one Lua script deletes each session in `gmshield:session:account:<id>`, its record and its
+    current and previous token pointers, then the set; each logged `session.ended` with reason `password_reset`), and
+    a new session starts: 200 `SessionGrant`. A seal-version rise alone would not end them, since a renewal issues a
+    token under the new version.
+  - Lines `password_recovery.answered` (`outcome` `link_sent`, `google_only`, `no_account` or `not_recoverable`),
+    `password_recovery.refused` (`reason`), `password_recovery.reset` and `account.password_reset` carry ids, codes and
+    counts only: no address, token or password reaches a line, an audit entry or a problem body.
+  - Not here: rate limits (Story 8.5 puts them in front of the request and the reset), a reset by an administrator,
+    changing the password while signed in (8.4), and recovery by username.
 - **Sessions that rotate and end (`accounts`, Story 1.10).** The accounts module's own Redis store;
   Spring Session is not used. Redis holds only ids, times, flags and token hashes:
   - `gmshield:session:<session id>`: the account id, the seal version the current token was issued
@@ -281,7 +318,7 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
   - `gmshield:session:token:<hex of vault.tokenHash("session", token)>`: the session id, for the
     current token and for every token a renewal retired (those live until the absolute end, so the
     reuse of a token two renewals old is still recognised). `gmshield:session:account:<account id>`
-    is the set of an account's session ids, so that all can end at once when Epic 8 or 9 needs it.
+    is the set of an account's session ids, so that all can end at once (`SessionStore.endAll`, Story 8.3).
   - The record and the current token's pointer live as long as the shorter of what is left of the
     idle and the absolute timeouts; retired pointers live until the absolute end, and the account set
     at least as long as the absolute timeout from its newest session.

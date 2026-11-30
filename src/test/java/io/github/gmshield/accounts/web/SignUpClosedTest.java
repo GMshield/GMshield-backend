@@ -26,7 +26,7 @@ class SignUpClosedTest extends HttpTestSupport {
     }
 
     @Test
-    void theSignUpTheResendTheConfirmationAndPasswordSignInAnswerSignUpClosed() throws Exception {
+    void theSignUpTheResendTheConfirmationPasswordSignInAndRecoveryAnswerSignUpClosed() throws Exception {
         String signUp = "{\"username\":\"fechado_1\",\"email\":\"closed@example.test\",\"password\":\"Lanterna-Azul-77\","
                 + "\"termsAccepted\":true}";
         // A language that would be refused while open still answers sign_up_closed: the switch is checked first.
@@ -37,7 +37,11 @@ class SignUpClosedTest extends HttpTestSupport {
                 {SignUpController.CONFIRM, "{\"token\":\"" + "A".repeat(43) + "\",\"password\":\"Lanterna-Azul-77\"}"},
                 // Password sign-in (Story 8.2) exists only while sign-up is open.
                 {SignInController.PASSWORD, "{\"login\":\"closed@example.test\",\"password\":\"Lanterna-Azul-77\","
-                        + "\"language\":\"fr\"}"}}) {
+                        + "\"language\":\"fr\"}"},
+                // Password recovery (Story 8.3) too.
+                {PasswordRecoveryController.REQUEST, "{\"email\":\"closed@example.test\",\"language\":\"fr\"}"},
+                {PasswordRecoveryController.CHECK, "{\"token\":\"" + "A".repeat(43) + "\"}"},
+                {PasswordRecoveryController.RESET, "{\"token\":\"" + "A".repeat(43) + "\",\"password\":\"Lanterna-Azul-77\"}"}}) {
             HttpResponse<String> response = post(call[0], call[1]);
             assertThat(response.statusCode()).as(call[0]).isEqualTo(404);
             assertThat(json(response).path("code").asString()).isEqualTo("request.sign_up_closed");

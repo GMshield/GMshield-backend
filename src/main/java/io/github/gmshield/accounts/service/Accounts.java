@@ -274,6 +274,44 @@ public class Accounts {
     }
 
     /**
+     * Replaces the password hash of the account {@code id} (Story 8.3: a recovery) if it is still at
+     * {@code expectedSealVersion}, still has a password hash and is {@code active} or {@code unconfirmed}. It is sealed
+     * again at the next seal version, so every older recovery link stops working; an unconfirmed account also becomes
+     * {@code active} and confirmed (the link proved the address), and the caller removes its confirmation link. Empty
+     * when the account is gone, in another state, without a password, or another change came first.
+     *
+     * @return the account after the change, and whether it was unconfirmed before it
+     */
+    Optional<PasswordReset> resetPassword(UUID id, int expectedSealVersion, String passwordHash) {
+        Optional<AccountRow> found = store.findById(id);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        AccountRow current = found.get();
+        Account checked = open(current);
+        boolean unconfirmed = Account.STATE_UNCONFIRMED.equals(checked.state());
+        if (checked.sealVersion() != expectedSealVersion || current.passwordHash() == null
+                || !(unconfirmed || checked.active())) {
+            return Optional.empty();
+        }
+        int sealVersion = checked.sealVersion() + 1;
+        boolean confirmed = unconfirmed || current.confirmed();
+        AccountRow changed = current.withPassword(passwordHash, Account.STATE_ACTIVE, confirmed, sealVersion,
+                seal(current.id(), current.tier(), Account.STATE_ACTIVE, current.googleIdFingerprint(),
+                        current.usernameFingerprint(), current.emailFingerprint(), confirmed, sealVersion, passwordHash));
+        if (!store.updatePassword(changed, checked.sealVersion())) {
+            return Optional.empty();
+        }
+        log.atInfo().addKeyValue("accountId", id).addKeyValue("sealVersion", sealVersion)
+                .addKeyValue("outcome", unconfirmed ? "confirmed" : "replaced").log("account.password_reset");
+        return Optional.of(new PasswordReset(open(changed), unconfirmed));
+    }
+
+    /** A recovery's change: the account after it, and whether it was unconfirmed before it. */
+    record PasswordReset(Account account, boolean wasUnconfirmed) {
+    }
+
+    /**
      * An unconfirmed account takes a new username and password hash (Story 8.1: a later sign-up of its address): it is
      * sealed again at the next seal version. Throws {@code request.username_taken} when another account holds the
      * username; empty when the account is no longer unconfirmed or another change came first. The caller's

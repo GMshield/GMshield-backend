@@ -52,6 +52,12 @@ public interface AccountStore {
     Update updateCredentials(AccountRow row, int expectedSealVersion);
 
     /**
+     * Replaces the password hash, the state, the confirmed flag and the seal of the row whose seal version is still
+     * {@code expectedSealVersion} (Story 8.3: a recovery). False when another change came first.
+     */
+    boolean updatePassword(AccountRow row, int expectedSealVersion);
+
+    /**
      * Replaces the email address and the seal of the row whose seal version is still {@code expectedSealVersion}.
      * False when another change came first.
      */

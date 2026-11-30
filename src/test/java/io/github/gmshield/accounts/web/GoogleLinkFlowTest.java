@@ -217,9 +217,9 @@ class GoogleLinkFlowTest {
         assertThat(actions(before.id())).containsExactly("account.google_linked", "account.confirmed");
         JsonNode mail = latestMail(email);
         assertThat(mail.path("kind").asString()).isEqualTo("google_linked");
-        // Its own wording: the account now signs in only with Google, and a password comes through recovery.
+        // Its own wording: the account now signs in only with Google; it promises no password (Story 8.3).
         assertThat(mail.path("subject").asString()).isEqualTo("Sua conta agora entra com Google");
-        assertThat(mail.path("text").asString()).contains("entra só com o Google").contains("recuperação de senha")
+        assertThat(mail.path("text").asString()).contains("entra só com o Google").doesNotContain("recuperação")
                 .contains("responda a este e-mail").doesNotContain("também");
 
         // The squatter's password and link no longer work.

@@ -114,10 +114,23 @@ class SignUpPartsTest {
         OutgoingMail taken = mails.googleLinked("ana@example.test", google, true, Language.EN);
         assertThat(taken.kind()).isEqualTo("google_linked");
         assertThat(taken.subject()).isEqualTo("Your account now signs in with Google");
-        assertThat(taken.text()).contains("signs in only with Google").contains("password recovery")
+        assertThat(taken.text()).contains("signs in only with Google").doesNotContain("recovery")
                 .contains("reply to this email").doesNotContain("{");
         assertThat(mails.googleLinked("ana@example.test", google, true, Language.PT_BR).text())
                 .startsWith("Olá, ana!").contains("https://gmshield.example/\n");
+        // Password recovery (Story 8.3): a link at the public URL, or for a Google-only account no link at all.
+        OutgoingMail recovery = mails.recovery("ana@example.test", "ana", token, Language.EN);
+        assertThat(recovery.kind()).isEqualTo("recovery");
+        assertThat(recovery.subject()).isEqualTo("Set a new password on GMshield");
+        assertThat(recovery.text()).contains("\nhttps://gmshield.example/reset-password?token=" + token + "\n")
+                .contains("30 minutes").doesNotContain("{");
+        assertThat(mails.recovery("ana@example.test", "ana", token, Language.PT_BR).text()).startsWith("Olá, ana!")
+                .contains("30 minutos");
+        OutgoingMail googleOnly = mails.recoveryGoogle("ana@example.test", google, Language.PT_BR);
+        assertThat(googleOnly.kind()).isEqualTo("recovery_google");
+        assertThat(googleOnly.text()).contains("Continuar com Google").contains("https://gmshield.example/\n")
+                .doesNotContain("token").doesNotContain("{");
+        assertThat(mails.recoveryGoogle("ana@example.test", google, Language.EN).text()).contains("Continue with Google");
         // Test mode without a public URL: the link is a path.
         assertThat(new AccountMails("").confirmation("a@example.test", "ana", token, Language.EN).text())
                 .contains("\n/confirm?token=" + token + "\n");

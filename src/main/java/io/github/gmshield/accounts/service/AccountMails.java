@@ -13,7 +13,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
- * The mails of sign-up (Story 8.1) and the Google-link notices (Story 8.2), in the visitor's language: emails are the
+ * The mails of sign-up (Story 8.1), the Google-link notices (Story 8.2) and password recovery (Story 8.3), in the visitor's language: emails are the
  * only place where the backend sends translated text. Each template is {@code accounts/mail/<name>.<language tag>.txt}: its first line is the subject,
  * the rest after a blank line the text, with {@code {username}} and {@code {link}} filled in. Links start at the
  * public URL ({@code GMSHIELD_PUBLIC_URL}); in test mode without one they are paths.
@@ -22,6 +22,7 @@ import org.springframework.stereotype.Component;
 class AccountMails {
 
     static final String CONFIRMATION_PATH = "/confirm?token=";
+    static final String RECOVERY_PATH = "/reset-password?token=";
 
     private final String origin;
     private final Map<String, String> templates = new ConcurrentHashMap<>();
@@ -47,12 +48,22 @@ class AccountMails {
     /**
      * The notice that Google reached a password account (Story 8.2 part B), sent to the account's address once the link
      * is committed; it tells its owner to reply when this was not them. An active account now also signs in with Google
-     * ({@code unconfirmedTaken} false); an unconfirmed one was taken by Google and now signs in only with it, a password
-     * coming later through recovery.
+     * ({@code unconfirmedTaken} false); an unconfirmed one was taken by Google and now signs in only with it.
      */
     OutgoingMail googleLinked(String to, Account account, boolean unconfirmedTaken, Language language) {
         return mail(OutgoingMail.GOOGLE_LINKED, unconfirmedTaken ? "google-took-unconfirmed" : "google-linked", to, language,
                 account.username(), origin + "/");
+    }
+
+    /** The mail with the password-recovery link of {@code token} (Story 8.3). */
+    OutgoingMail recovery(String to, String username, String token, Language language) {
+        return mail(OutgoingMail.RECOVERY, "recovery", to, language, username,
+                origin + RECOVERY_PATH + URLEncoder.encode(token, StandardCharsets.UTF_8));
+    }
+
+    /** The answer to a recovery request for an account that signs in only with Google: no link, no password (Story 8.3). */
+    OutgoingMail recoveryGoogle(String to, Account account, Language language) {
+        return mail(OutgoingMail.RECOVERY_GOOGLE, "recovery-google", to, language, account.username(), origin + "/");
     }
 
     private OutgoingMail mail(String kind, String template, String to, Language language, String username, String link) {

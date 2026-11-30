@@ -135,6 +135,34 @@ public class InMemorySessionStore implements SessionStore {
         return existed;
     }
 
+    @Override
+    public synchronized List<UUID> endAll(UUID accountId) {
+        String set = RedisKeys.accountSessions(accountId);
+        expire(set);
+        Set<String> members = accountSets.remove(set);
+        remove(set);
+        List<UUID> ended = new java.util.ArrayList<>();
+        if (members == null) {
+            return ended;
+        }
+        for (String id : members) {
+            String key = RedisKeys.session(UUID.fromString(id));
+            expire(key);
+            Optional<Session> session = RedisSessionStore.read(values.get(key));
+            session.ifPresent(found -> {
+                remove(RedisKeys.sessionToken(found.currentHash()));
+                if (found.previousHash() != null) {
+                    remove(RedisKeys.sessionToken(found.previousHash()));
+                }
+            });
+            if (values.containsKey(key)) {
+                ended.add(UUID.fromString(id));
+            }
+            remove(key);
+        }
+        return ended;
+    }
+
     /** The version of the stored session, or -1 when it is gone or unreadable. */
     private long storedVersion(String key) {
         expire(key);
