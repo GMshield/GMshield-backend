@@ -158,8 +158,11 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     owner of the address, not whoever signed up first, chooses what the link confirms, and the same form sent again
     after a failed mail lands here; the address of any other account gets a mail that says the account exists and
     whether it signs in with Google or a password, and nothing is created. The answer is the same, but its time is
-    not: a new address also runs a transaction and creates the starter library, and equalizing that needs the mail
-    queue deferred to Story 8.5. A mail that cannot be sent is `server.unavailable` (503). Lines `sign_up.answered`
+    not: a new address also runs a transaction and creates the starter library, and sending the mail after the
+    answer (Mail, below) does not make the timing equal; equal answer times are not promised. A mail that cannot be
+    sent changes nothing in the answer: still 202 with `pending`, and `mail.failed` is the record. A sign-up whose
+    address's accounts keep changing under it (the same form sent at once twice over) is `server.unavailable` (503,
+    `sign_up.refused` with reason `account_changed`). Lines `sign_up.answered`
     (`accountId`, `outcome` `created`, `address_unconfirmed` or `address_exists`) and `sign_up.refused` carry ids and
     codes only. The address must be one plain addr-spec in printable ASCII: atext runs
     split by single dots (none leading or trailing), and a domain of letter, digit and hyphen labels with a dot; the same stripped text is fingerprinted and mailed.
@@ -173,8 +176,8 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     account's username; any other account that is not unconfirmed (one confirmed meanwhile included) gets the "account
     exists" mail again and no link. A malformed, unknown or expired pending, an account that is gone, or an unconfirmed
     account retaken by a later sign-up since (another seal version, so an earlier signer cannot keep replacing the
-    owner's newest link) is `request.pending_invalid` (400); a mail that cannot be sent is
-    `server.unavailable` (503). The resend only reads the key, so the pending keeps its time to live. Mails are in the
+    owner's newest link) is `request.pending_invalid` (400); a mail that cannot be sent
+    gets the same 202 (`mail.failed` is the record). The resend only reads the key, so the pending keeps its time to live. Mails are in the
     request's language (pt-BR by default). Lines `sign_up.resent` (`accountId`, `outcome` `link_replaced` or
     `address_exists`) and `sign_up.resend_refused` (`reason`: `malformed`, `unknown`, `account_gone`, `superseded`) carry ids and codes only. Only the frontend reads
     `pending`, from a `__Host-` cookie; Story 8.5 adds the resend's rate limits.
@@ -198,11 +201,26 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     lookup by address, and `account_confirmation`. The seal seals no
     Google id as an empty fingerprint and appends `password_hash` only when there is one, so the Google accounts'
     seals verify unchanged.
-  - Mail (`Mailer`): Gmail's SMTP at `smtp.gmail.com:587` with STARTTLS required, from `resenhasecretarpg@gmail.com`,
-    authenticated with `GMSHIELD_MAIL_APP_PASSWORD`, plain text in the request's language (templates in
-    `src/main/resources/accounts/mail/<name>.<pt-BR|en>.txt`, links at `GMSHIELD_PUBLIC_URL`). The sender is built by
-    `MailConfiguration` and is no bean, and `management.health.mail.enabled` is false, so health never reaches Gmail.
-    Test mode: `MailStandIn` keeps the newest 200 mails in memory, read through `GET
+  - Mail (`Mailer`): sent after the answer. `Mailer.send` only queues and never throws; one background sender
+    (`QueuedMailer`, a single virtual thread) sends the mails in order through Gmail's SMTP (`SmtpMailer`) at
+    `smtp.gmail.com:587` with STARTTLS required and 10 s timeouts, from `GMshield <resenhasecretarpg@gmail.com>`
+    (`gmshield.mail.from-name`), authenticated with `GMSHIELD_MAIL_APP_PASSWORD`. A request answers the same whether
+    the mail is later sent or not: `mail.sent` or `mail.failed` (`kind` and the failure class only, never the address
+    or the text) is the record. The queue holds at most 500 waiting mails (no limits before Story 8.5); one more is
+    refused and logged as `mail.dropped` (`kind`). On shutdown the queue gets 20 s to drain; what is left, the mail
+    being sent included, is logged as `mail.dropped` (`count`). The queue is in memory: a link mail lost to a crash,
+    a shutdown or a full queue can be asked for again ("Enviar de novo", which also resends "account exists", or a new
+    recovery or email-change request), but a notice of a change already made (password changed, email changed,
+    Google linked) is not sent again. Sending after the answer keeps Gmail out of the request; it does not promise equal answer times. Every mail is multipart in the request's language: the plain text (templates in
+    `src/main/resources/accounts/mail/<name>.<pt-BR|en>.txt`, each link on its own line, links at `GMSHIELD_PUBLIC_URL`)
+    and an HTML version in one shared layout (`layout.html`: the light theme, a white card of at most 560 px, a
+    "GMshield" text header, the same paragraphs with the username and link HTML-escaped, the link as one black pill
+    button (fill and padding on its table cell, with a 1 px `#4D4D4D` border) from `buttons.<pt-BR|en>.properties` with "Se o botão não funcionar, copie este endereço:" and the link as
+    text under it, and the signature; a hidden preheader holds the first paragraph after the greeting; inline styles and tables only, no remote images, scripts or tracking). The
+    email-change-taken and email-changed mails have no button. The SMTP sender is built by `MailConfiguration` and is
+    no bean, and `management.health.mail.enabled` is false, so health never reaches Gmail.
+    Test mode: the queue runs inline, so `MailStandIn` holds the mail (plain text and HTML) when the answer arrives;
+    it keeps the newest 200 mails in memory, read through `GET
     /api/v1/test-mode/mail/latest?to=<address>` (`{kind, to, subject, text, link}`, `link` the path
     `/confirm?token=…` or, Story 8.3, `/reset-password?token=…`), which exists only under the test-mode profile and is left out of both OpenAPI documents.
   - The switch must stay off in production until Story 8.5's limits exist: without them a visitor can flood an
@@ -262,8 +280,8 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     (`google-linked.<language>.txt`) for an active account, or "Sua conta agora entra com Google" / "Your account now
     signs in with Google" (`google-took-unconfirmed.<language>.txt`: Google only) for an
     unconfirmed one (Story 8.3 removed its promise that recovery can set a password). Both ask the owner to reply
-    when it was not them. A notice that cannot be sent undoes nothing: the
-    line `sign_in.google_linked_notice_failed` carries the account id and the problem code only. Then the address
+    when it was not them. The notice goes after the answer (Mail, above); one that cannot be sent undoes nothing
+    (`mail.failed`, kind `google_linked`). Then the address
     Google spelled replaces the stored one when it differs (as for a returning Google account), and a session starts
     (`signed_in`).
   - The "account exists" mail of sign-up tells an account with both a Google id and a password that it signs in with
@@ -282,9 +300,9 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     without a Google id) gets the recovery mail (`recovery.<language>.txt`, kind `recovery`, the link
     `/reset-password?token=…` at the public URL); otherwise an `active` account without a password (Google only) gets
     "Sua conta no GMshield entra com Google" (`recovery-google.<language>.txt`, kind `recovery_google`, no link, no
-    password set). An unknown address, a `blocked` or a `deleting` account gets no mail. A mail that cannot be sent is
-    logged (`password_recovery.mail_failed`, the account id and the problem code) and still answers 202: a 503 would
-    only ever come for an address with an account. The answer time still differs (deferred mail queue, 8.1).
+    password set). An unknown address, a `blocked` or a `deleting` account gets no mail. The mail goes after the
+    answer (the mail queue, Mail in 8.1), so one that cannot be sent still answers 202 (`mail.failed`). The answer
+    time still differs a little: an address with an account also writes a link.
   - The link is 32 random bytes in Base64url. Redis keeps only `gmshield:recovery:<hex of
     vault.tokenHash("password-recovery", token)>` → `{"accountId": "…", "sealVersion": n}` for 30 minutes
     (`RecoveryStore`); a second request makes a second link, and both work until one is used.
@@ -336,8 +354,8 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     stale seal version) is `session.renewal_required` (401) and changes nothing. After the commit every session of the
     account ends (`session.ended`, reason `password_changed`) and a new one starts: 200 `SessionGrant`. Then the
     notice `password-changed.<language>.txt` (kind `password_changed`, a link to `/forgot-password`, no token) goes to
-    the account's address in its stored language, else the request's; one that cannot be sent is logged
-    (`account_settings.notice_failed`, the account id and the problem code) and the change stands.
+    the account's address in its stored language, else the request's, after the answer; one that cannot be sent is
+    logged (`mail.failed`, kind `password_changed`) and the change stands.
   - Lines `account.preferences_stored`, `account.preferences_refused`, `account.password_changed`,
     `account_settings.password_changed` and `account_settings.password_refused` (`reason`) carry ids, codes and counts
     only: no address, password or token reaches a line, an audit entry or a problem body.
@@ -354,7 +372,7 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     `email-change.<language>.txt` mail (kind `email_change`, a link to `/confirm-email?token=`); an address another
     account holds (any account, compared without case) gets the `email-change-taken.<language>.txt` mail (kind
     `email_change_taken`: someone asked to move a GMshield account to this address, which already has one; nothing
-    changed) and no link, so the answer reveals nothing; a mail that cannot be sent is logged (`email_change.mail_failed`, the code).
+    changed) and no link, so the answer reveals nothing; a mail that cannot be sent is logged (`mail.failed`, by kind) after the same answer.
   - The link is 32 random bytes; Redis keeps `gmshield:email-change:<hex of vault.tokenHash("email-change", token)>` →
     `{accountId, sealVersion, email}` (the new address as a vault ciphertext bound to the account under the field
     `email_change`, Base64) for 24 hours, and `gmshield:email-change:account:<account id>` names the account's newest
@@ -368,7 +386,7 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     fingerprint at the next seal version (a compare-and-set, `active` password accounts without a Google id; the V60
     partial unique index is caught as a refusal), and `account.email_changed` (`{sealVersion}`) is audited: 204. After
     the commit the notice `email-changed.<language>.txt` (kind `email_changed`, no link) goes to the old address in the
-    stored language, else the request's; one that cannot be sent is logged (`email_change.notice_failed`) and the
+    stored language, else the request's; one that cannot be sent is logged (`mail.failed`, kind `email_changed`) and the
     change stands. Sessions are not ended: they renew under the new seal version. The new address signs in, the old
     one no longer does.
   - The test-mode outbox (`/api/v1/test-mode/mail/latest`) recognises `/confirm-email?token=` links.

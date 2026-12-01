@@ -7,11 +7,11 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Test mode's mail (Story 8.1, AD-28): no internet and no secret. Each mail goes to an in-memory outbox of the
- * newest {@value #KEPT} mails, read through {@code GET /api/v1/test-mode/mail/latest}, which exists only under the
+ * Test mode's mail (Story 8.1, AD-28): no internet and no secret. Each mail, its plain text and its HTML, goes to an in-memory
+ * outbox of the newest {@value #KEPT} mails, filled before the answer ({@link QueuedMailer#inline}) and read through {@code GET /api/v1/test-mode/mail/latest}, which exists only under the
  * test-mode profile.
  */
-public final class MailStandIn implements Mailer {
+public final class MailStandIn implements MailTransport {
 
     static final int KEPT = 200;
     private static final Logger log = LoggerFactory.getLogger(MailStandIn.class);
@@ -19,7 +19,7 @@ public final class MailStandIn implements Mailer {
     private final Deque<OutgoingMail> outbox = new ArrayDeque<>();
 
     @Override
-    public synchronized void send(OutgoingMail mail) {
+    public synchronized void deliver(OutgoingMail mail) {
         outbox.addFirst(mail);
         while (outbox.size() > KEPT) {
             outbox.removeLast();

@@ -92,7 +92,10 @@ public final class AccountProblems {
     /** An email change (Story 8.4 part B) for an account linked to Google: it keeps the address Google gives it. */
     public static final ApiProblem EMAIL_MANAGED_BY_GOOGLE =
             ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "email_managed_by_google", "Email address managed by Google");
-    /** The mail could not be sent (Gmail refused or did not answer); nothing about the address is said. */
+    /**
+     * A sign-up whose address's accounts kept changing under it (the same form sent twice at once, twice over); nothing
+     * about the address is said. A mail that cannot be sent never answers this: mails go after the answer ({@link Mailer}).
+     */
     public static final ApiProblem MAIL_UNAVAILABLE = ApiProblem.forStatus(503);
     /** No session, an unknown, ended, stale or reused one, or an account that is no longer active. */
     public static final ApiProblem SESSION_REQUIRED =
