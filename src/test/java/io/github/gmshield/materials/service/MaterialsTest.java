@@ -781,6 +781,123 @@ class MaterialsTest {
         assertThat(as(other, () -> reads.list(Materials.STATES, null, 50)).items()).isEmpty();
     }
 
+    // --- the original (Story 8.6) ---
+
+    @Test
+    void theOriginalOfAReadyOrReviewedVersionStreamsPieceByPieceUnderTheMaterialsName() throws Exception {
+        UUID material = create(owner, "Livro do Jogador.pdf", Uploads.Details.NONE);
+        UUID version = versionOf(material).id();
+        setState(material, "ready");
+        byte[] first = "%PDF-1.7 first piece ".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        byte[] second = "second piece %%EOF".getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+        original(version, first, second);
+
+        for (String state : List.of("ready", "needs_review")) {
+            setState(material, state);
+            Materials.Original found = as(owner, () -> reads.original(material)).orElseThrow();
+            assertThat(found.format()).as(state).isEqualTo("pdf");
+            assertThat(found.mediaType()).isEqualTo("application/pdf");
+            assertThat(found.fileName()).isEqualTo("Livro do Jogador.pdf");
+            assertThat(found.size()).isEqualTo(first.length + second.length);
+            java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+            found.writeTo(out);
+            assertThat(out.toString(java.nio.charset.StandardCharsets.US_ASCII))
+                    .isEqualTo("%PDF-1.7 first piece second piece %%EOF");
+            assertThat(found.toString()).doesNotContain("Livro");
+            assertThat(as(owner, () -> reads.find(material)).orElseThrow().original())
+                    .isEqualTo(new Materials.OriginalFile("pdf", first.length + second.length));
+        }
+        // Another owner's material and an unknown one have none; a list row never carries it.
+        assertThat(as(other, () -> reads.original(material))).isEmpty();
+        assertThat(as(owner, () -> reads.original(Ids.newId()))).isEmpty();
+        assertThat(as(owner, () -> reads.list(Materials.STATES, null, 50)).items())
+                .allSatisfy(row -> assertThat(row.original()).isNull());
+    }
+
+    @Test
+    void aVersionWithoutAnOriginalFallsBackToTheReadyOneAndASupersededOrDiscardedOneServesNone() {
+        UUID material = create(owner, "Bestiário.pdf", Uploads.Details.NONE);
+        UUID v1 = versionOf(material).id();
+        // The first version still before its clean step, or failed before it: nothing to serve.
+        for (String state : List.of("uploading", "waiting", "processing", "failed")) {
+            setState(material, state);
+            assertThat(as(owner, () -> reads.original(material))).as(state).isEmpty();
+            assertThat(as(owner, () -> reads.find(material)).orElseThrow().original()).as(state).isNull();
+        }
+        setState(material, "ready");
+        original(v1, new byte[] {1, 2, 3});
+        // A new version on its way, without an original yet: the ready one serves.
+        UUID v2 = insertVersion(material, "processing", "pdf", clock.instant().plusSeconds(60));
+        Materials.Original served = as(owner, () -> reads.original(material)).orElseThrow();
+        assertThat(served.size()).isEqualTo(3);
+        assertThat(as(owner, () -> reads.find(material)).orElseThrow().original())
+                .isEqualTo(new Materials.OriginalFile("pdf", 3));
+        // Once it has its own original (cleaned, or under review), the current version's is served.
+        original(v2, new byte[] {4, 5, 6, 7});
+        assertThat(as(owner, () -> reads.original(material)).orElseThrow().size()).isEqualTo(4);
+        // A discarded new version leaves the ready one serving.
+        write(() -> materials.changeVersionState(v2, "discarded", clock.instant()));
+        assertThat(as(owner, () -> reads.original(material)).orElseThrow().size()).isEqualTo(3);
+        // A superseded or discarded version's original is never served.
+        write(() -> materials.changeVersionState(v1, "superseded", clock.instant()));
+        assertThat(as(owner, () -> reads.original(material))).isEmpty();
+        write(() -> materials.changeVersionState(v1, "discarded", clock.instant()));
+        assertThat(as(owner, () -> reads.original(material))).isEmpty();
+        assertThat(as(owner, () -> reads.find(material)).orElseThrow().original()).isNull();
+    }
+
+    @Test
+    void textMarkdownAndAnImageSetAreServedInTheirFormatWithTheirExtensionOnce() {
+        record Case(String name, String format, String served, String type, String fileName) {
+        }
+        for (Case each : List.of(
+                new Case("notas.md", "markdown", "markdown", "text/markdown;charset=utf-8", "notas.md"),
+                new Case("Notas.MARKDOWN", "markdown", "markdown", "text/markdown;charset=utf-8", "Notas.MARKDOWN"),
+                new Case("regras", "markdown", "markdown", "text/markdown;charset=utf-8", "regras.md"),
+                new Case("diário.txt", "txt", "txt", "text/plain;charset=utf-8", "diário.txt"),
+                new Case("diário", "txt", "txt", "text/plain;charset=utf-8", "diário.txt"),
+                new Case("Fotos da sessão", "images", "pdf", "application/pdf", "Fotos da sessão.pdf"),
+                new Case("Livro.PDF", "pdf", "pdf", "application/pdf", "Livro.PDF"))) {
+            UUID material = create(owner, each.name(), Uploads.Details.NONE);
+            UUID version = versionOf(material).id();
+            write(() -> materials.changeVersion(version, "ready", each.format(), 3L, clock.instant()));
+            original(version, new byte[] {1, 2, 3});
+            Materials.Original found = as(owner, () -> reads.original(material)).orElseThrow();
+            assertThat(found.format()).as(each.name()).isEqualTo(each.served());
+            assertThat(found.mediaType()).as(each.name()).isEqualTo(each.type());
+            assertThat(found.fileName()).as(each.name()).isEqualTo(each.fileName());
+        }
+        // A format with no original served (a single image is never a version's format) answers none.
+        assertThat(Materials.originalFormat("jpeg")).isNull();
+        assertThat(Materials.originalFormat(null)).isNull();
+    }
+
+    /** Stores {@code pieces} as the version's cleaned original, one file piece each. */
+    private void original(UUID version, byte[]... pieces) {
+        UUID fileId = Ids.newId();
+        long size = 0;
+        for (int index = 0; index < pieces.length; index++) {
+            files.writePiece(owner, fileId, index, pieces[index]);
+            size += pieces[index].length;
+        }
+        long total = size;
+        write(() -> {
+            materials.insertVersionFile(new io.github.gmshield.materials.data.VersionFileRow(Ids.newId(), owner,
+                    version, fileId, io.github.gmshield.materials.data.VersionFileRow.ORIGINAL, 1, 1, total,
+                    pieces.length, clock.instant()));
+            return true;
+        });
+    }
+
+    private UUID insertVersion(UUID material, String state, String format, Instant at) {
+        UUID id = Ids.newId();
+        write(() -> {
+            materials.insertVersion(new VersionRow(id, owner, material, state, format, 10L, at, at));
+            return true;
+        });
+        return id;
+    }
+
     // --- helpers ---
 
     /**

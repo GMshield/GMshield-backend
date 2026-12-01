@@ -3,24 +3,15 @@ package io.github.gmshield.materials.web;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import io.github.gmshield.accounts.data.AccountRow;
-import io.github.gmshield.accounts.data.AccountStore;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
-import io.github.gmshield.accounts.data.InMemorySessionStore;
-import io.github.gmshield.accounts.data.InMemorySignInAttemptStore;
-import io.github.gmshield.accounts.data.SessionStore;
-import io.github.gmshield.accounts.data.SignInAttemptStore;
 import io.github.gmshield.artifacts.data.ArtifactIndexRow;
 import io.github.gmshield.artifacts.data.ArtifactReferenceRow;
 import io.github.gmshield.artifacts.data.ArtifactVersionRow;
 import io.github.gmshield.artifacts.data.InMemoryArtifactIndexStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactReferenceStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactVersionStore;
-import io.github.gmshield.audit.data.AuditStore;
-import io.github.gmshield.audit.data.InMemoryAuditStore;
-import io.github.gmshield.conversations.data.ConversationTestStores;
 import io.github.gmshield.jobs.data.InMemoryJobStorage;
 import io.github.gmshield.jobs.data.InMemoryJobStream;
-import io.github.gmshield.jobs.data.JobMemoryStores;
 import io.github.gmshield.jobs.data.JobRow;
 import io.github.gmshield.jobs.data.MutableClock;
 import io.github.gmshield.jobs.service.JobRef;
@@ -30,13 +21,11 @@ import io.github.gmshield.knowledge.data.ArtifactRow;
 import io.github.gmshield.knowledge.data.InMemoryRecordStore;
 import io.github.gmshield.library.data.DeletionRow;
 import io.github.gmshield.library.data.InMemoryDeletionStore;
-import io.github.gmshield.library.data.LibraryTestStores;
 import io.github.gmshield.library.service.SystemDeletion;
 import io.github.gmshield.materials.data.InMemoryIndexStore;
 import io.github.gmshield.materials.data.InMemoryMaterialStore;
 import io.github.gmshield.materials.data.IndexRemovalRow;
 import io.github.gmshield.materials.data.MaterialRow;
-import io.github.gmshield.materials.data.MaterialTestStores;
 import io.github.gmshield.materials.data.StepRow;
 import io.github.gmshield.materials.data.VersionFileRow;
 import io.github.gmshield.materials.data.VersionRow;
@@ -46,8 +35,6 @@ import io.github.gmshield.materials.service.ScopeReads;
 import io.github.gmshield.materials.service.TestMaterials;
 import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
-import io.github.gmshield.vault.data.DataKeyStore;
-import io.github.gmshield.vault.data.InMemoryDataKeyStore;
 import io.github.gmshield.vault.service.Binding;
 import io.github.gmshield.vault.service.FileStore;
 import io.github.gmshield.vault.service.Vault;
@@ -70,10 +57,7 @@ import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
-import org.springframework.context.annotation.Primary;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -93,51 +77,12 @@ import tools.jackson.databind.json.JsonMapper;
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "GMSHIELD_MODE=test")
 @ActiveProfiles({"test-mode", "unit"})
+@Import(MaterialFlowStores.class)
 class MaterialDeletionFlowTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String CREDENTIAL = "gmshield-test-mode-frontend-credential-not-a-secret";
     private static final Instant START = Instant.parse("2026-11-21T12:00:00Z");
-
-    @TestConfiguration(proxyBeanMethods = false)
-    @Import({LibraryTestStores.class, MaterialTestStores.class, JobMemoryStores.class, ConversationTestStores.class})
-    static class Stores {
-        @Bean
-        @Primary
-        MutableClock mutableClock() {
-            return new MutableClock(START);
-        }
-
-        @Bean
-        @Primary
-        DataKeyStore inMemoryDataKeys() {
-            return new InMemoryDataKeyStore();
-        }
-
-        @Bean
-        @Primary
-        AccountStore inMemoryAccounts() {
-            return new InMemoryAccountStore();
-        }
-
-        @Bean
-        @Primary
-        SignInAttemptStore inMemoryAttempts() {
-            return new InMemorySignInAttemptStore();
-        }
-
-        @Bean
-        @Primary
-        SessionStore inMemorySessions(MutableClock clock) {
-            return new InMemorySessionStore(clock);
-        }
-
-        @Bean
-        @Primary
-        AuditStore inMemoryAudit() {
-            return new InMemoryAuditStore();
-        }
-    }
 
     @Value("${local.server.port}")
     private int port;

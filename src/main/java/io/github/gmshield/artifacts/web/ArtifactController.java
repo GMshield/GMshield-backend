@@ -10,6 +10,7 @@ import io.github.gmshield.knowledge.service.RecordRelations;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.ApiProblem;
+import io.github.gmshield.shared.service.ContentDispositions;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
@@ -21,8 +22,6 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.io.OutputStream;
-import java.nio.charset.StandardCharsets;
-import java.text.Normalizer;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -226,9 +225,6 @@ class ArtifactController {
     private static final String NOT_FOUND = " request.not_found (404) for a campaign that is not the account's, and for"
             + " an artifact that is not this campaign's (unknown, another account's, another campaign's or malformed);"
             + " none is told apart;";
-
-    /** RFC 5987's attr-char beside letters and digits: kept as they are in {@code filename*}. */
-    private static final String ATTR_CHAR = "!#$&+-.^_`|~";
 
     private final Artifacts artifacts;
     private final ArtifactExports exports;
@@ -1007,7 +1003,7 @@ class ArtifactController {
         response.setStatus(HttpStatus.OK.value());
         response.setContentType(file.mediaType());
         response.setContentLengthLong(file.bytes().length);
-        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, attachment(file.fileName()));
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, ContentDispositions.attachment(file.fileName()));
         response.setHeader(HttpHeaders.CACHE_CONTROL, CacheControl.noStore().getHeaderValue());
         response.setHeader("X-Content-Type-Options", "nosniff");
         try (OutputStream out = response.getOutputStream()) {
@@ -1039,30 +1035,6 @@ class ArtifactController {
             parsed.add(parse(part).orElseThrow(ArtifactController::notFound));
         }
         return parsed;
-    }
-
-    /**
-     * {@code Content-Disposition} for an attachment named {@code name} (RFC 6266): {@code filename} its ASCII form (accents
-     * dropped, anything else outside printable ASCII, a quote, a backslash or a percent sign as {@code _}) for old
-     * clients, and {@code filename*} the UTF-8 name, percent-encoded (RFC 5987).
-     */
-    static String attachment(String name) {
-        String ascii = Normalizer.normalize(name, Normalizer.Form.NFD).replaceAll("\\p{M}", "");
-        StringBuilder fallback = new StringBuilder(ascii.length());
-        ascii.codePoints().forEach(c -> fallback.append(c >= 0x20 && c < 0x7F && c != '"' && c != '\\' && c != '%'
-                ? (char) c : '_'));
-        StringBuilder encoded = new StringBuilder();
-        for (byte b : name.getBytes(StandardCharsets.UTF_8)) {
-            int c = b & 0xFF;
-            if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
-                    || ATTR_CHAR.indexOf(c) >= 0) {
-                encoded.append((char) c);
-            } else {
-                encoded.append('%').append(Character.toUpperCase(Character.forDigit(c >> 4, 16)))
-                        .append(Character.toUpperCase(Character.forDigit(c & 0xF, 16)));
-            }
-        }
-        return "attachment; filename=\"" + fallback + "\"; filename*=UTF-8''" + encoded;
     }
 
     @GetMapping(path = VERSION, produces = MediaType.APPLICATION_JSON_VALUE)

@@ -79,6 +79,13 @@ public class Materials {
     public static final String RETRY = "retry";
     public static final String DISCARD = "discard";
     public static final List<String> ACTIONS = List.of(ACCEPT, REPROCESS, RETRY, DISCARD);
+    /** The formats an original is served in (Story 8.6). */
+    public static final String ORIGINAL_PDF = "pdf";
+    public static final String ORIGINAL_TXT = "txt";
+    public static final String ORIGINAL_MARKDOWN = "markdown";
+    /** The states whose original is never served (Story 8.6). */
+    private static final Set<String> NOT_SERVED = Set.of(SUPERSEDED, "discarded");
+
     /** The report's warnings (Story 1.20): facts the backend derives, each with a count. */
     public static final String PAGES_UNREADABLE = "report.pages_unreadable";
     public static final String PAGES_UNOPENED = "report.pages_unopened";
@@ -190,20 +197,22 @@ public class Materials {
      * known) and where it {@code belongs}. From Story 3.4, {@code serving}: its {@code ready} version while that is
      * not its current one (a new version is being processed), else null. From Story 3.4 part B, {@code superseded}:
      * its superseded versions, newest first (one whose removal is recorded is discarded already, so never among them).
+     * From Story 8.6, {@code original}: the cleaned original {@link #original} serves (its format and size), or null
+     * when none is served; only the answer for one material ({@link #find}) carries it, a list row has null.
      */
     public record Material(UUID id, String name, String state, String kind, Upload upload, Pages pages,
                            String failure, List<String> actions, ImageSet imageSet, long version, Long size,
-                           Belonging belonging, Serving serving, List<Superseded> superseded) {
+                           Belonging belonging, Serving serving, List<Superseded> superseded, OriginalFile original) {
 
         public Material {
             superseded = superseded == null ? List.of() : List.copyOf(superseded);
         }
 
-        /** A material with no other version serving, and none superseded. */
+        /** A material with no other version serving, none superseded and no original. */
         public Material(UUID id, String name, String state, String kind, Upload upload, Pages pages, String failure,
                         List<String> actions, ImageSet imageSet, long version, Long size, Belonging belonging) {
             this(id, name, state, kind, upload, pages, failure, actions, imageSet, version, size, belonging, null,
-                    List.of());
+                    List.of(), null);
         }
 
         @Override
@@ -361,6 +370,75 @@ public class Materials {
         }
     }
 
+    /**
+     * The cleaned original a material serves for download (Story 8.6): its format ({@value #ORIGINAL_PDF},
+     * {@value #ORIGINAL_TXT} or {@value #ORIGINAL_MARKDOWN}) and its size in bytes.
+     */
+    public record OriginalFile(String format, long sizeBytes) {
+    }
+
+    /**
+     * A material's cleaned original (Story 8.6), as the file store holds it: streamed one decrypted piece (4 MiB) at a
+     * time, never whole in memory, with its format, media type and the file name it is saved under. {@code toString}
+     * names ids, the format and the size only.
+     */
+    public final class Original {
+        private final UUID owner;
+        private final UUID fileId;
+        private final long size;
+        private final int pieces;
+        private final String format;
+        private final String fileName;
+
+        Original(VersionFileRow file, String format, String fileName) {
+            this.owner = file.ownerId();
+            this.fileId = file.fileId();
+            this.size = file.sizeBytes();
+            this.pieces = file.pieceCount();
+            this.format = format;
+            this.fileName = fileName;
+        }
+
+        public long size() {
+            return size;
+        }
+
+        /** {@value #ORIGINAL_PDF}, {@value #ORIGINAL_TXT} or {@value #ORIGINAL_MARKDOWN}. */
+        public String format() {
+            return format;
+        }
+
+        public UUID fileId() {
+            return fileId;
+        }
+
+        /** The media type the original is served as. */
+        public String mediaType() {
+            return switch (format) {
+                case ORIGINAL_TXT -> "text/plain;charset=utf-8";
+                case ORIGINAL_MARKDOWN -> "text/markdown;charset=utf-8";
+                default -> "application/pdf";
+            };
+        }
+
+        /** The name the file is saved under: the material's name with its format's extension, never twice. */
+        public String fileName() {
+            return fileName;
+        }
+
+        /** Writes the original, one piece at a time; a piece missing (a deletion meanwhile) fails mid-stream. */
+        public void writeTo(OutputStream out) throws IOException {
+            for (int index = 0; index < pieces; index++) {
+                out.write(files.readPiece(owner, fileId, index));
+            }
+        }
+
+        @Override
+        public String toString() {
+            return "Original[fileId=" + fileId + ", format=" + format + ", size=" + size + "]";
+        }
+    }
+
     /** A run of pages, {@code firstPage} to {@code lastPage} inclusive. */
     public record PageRun(int firstPage, int lastPage) {
     }
@@ -454,6 +532,78 @@ public class Materials {
     /** The owner's material with this id; empty for an unknown id or another owner's. */
     public Optional<Material> find(UUID id) {
         return reading(() -> materials.current(id).map(found -> views(List.of(found), false).getFirst()));
+    }
+
+    /**
+     * The cleaned original of the owner's material (Story 8.6), as ingestion stored it ({@code version_file} role
+     * {@value VersionFileRow#ORIGINAL}): a PDF with its active content removed, a text or Markdown file unchanged, or
+     * the one PDF assembled from an image set. It is the current version's when that version has one, else the newest
+     * {@code ready} version's; never a superseded or discarded version's. Empty for an unknown material, another
+     * owner's, or one with neither. The transaction only finds the file: the pieces are read as they are written,
+     * after it.
+     */
+    public Optional<Original> original(UUID materialId) {
+        return reading(() -> materials.current(materialId).flatMap(current -> servedOriginal(current)
+                .map(found -> new Original(found.file(), found.format(), originalName(name(current.material()),
+                        found.format())))));
+    }
+
+    /** The original a material serves, with its format: the file and the version it belongs to. */
+    private record ServedOriginal(VersionFileRow file, String format) {
+    }
+
+    private Optional<ServedOriginal> servedOriginal(CurrentVersion current) {
+        Optional<ServedOriginal> own = servedOriginal(current.version());
+        if (own.isPresent()) {
+            return own;
+        }
+        List<VersionRow> ready = materials.readyOf(List.of(current.material().id()));
+        return ready.isEmpty() ? Optional.empty() : servedOriginal(ready.getLast());
+    }
+
+    private Optional<ServedOriginal> servedOriginal(VersionRow version) {
+        String format = originalFormat(version.format());
+        if (format == null || NOT_SERVED.contains(version.state())) {
+            return Optional.empty();
+        }
+        return materials.versionFiles(version.id(), Set.of(VersionFileRow.ORIGINAL)).stream().findFirst()
+                .map(file -> new ServedOriginal(file, format));
+    }
+
+    /**
+     * The format a version's cleaned original is served in: a PDF and an image set (assembled into one PDF) as
+     * {@value #ORIGINAL_PDF}, text and Markdown as themselves; null for any other format.
+     */
+    static String originalFormat(String versionFormat) {
+        if (versionFormat == null) {
+            return null;
+        }
+        return switch (versionFormat) {
+            case "pdf", Format.IMAGES -> ORIGINAL_PDF;
+            case "txt" -> ORIGINAL_TXT;
+            case "markdown" -> ORIGINAL_MARKDOWN;
+            default -> null;
+        };
+    }
+
+    /**
+     * The name an original is saved under: the material's name with the format's extension ({@code pdf}, {@code txt}
+     * or {@code md}), which is not added again when the name already ends with it (in any case; {@code .markdown}
+     * counts for Markdown).
+     */
+    static String originalName(String name, String format) {
+        String base = name == null || name.isBlank() ? "original" : name.strip();
+        String lower = base.toLowerCase(java.util.Locale.ROOT);
+        return switch (format) {
+            case ORIGINAL_TXT -> lower.endsWith(".txt") ? base : base + ".txt";
+            case ORIGINAL_MARKDOWN -> lower.endsWith(".md") || lower.endsWith(".markdown") ? base : base + ".md";
+            default -> lower.endsWith(".pdf") ? base : base + ".pdf";
+        };
+    }
+
+    private String name(MaterialRow material) {
+        return vault.decryptText(new Binding(Uploads.MATERIAL, Uploads.FIELD_NAME, material.id(), material.ownerId()),
+                material.name());
     }
 
     /**
@@ -655,15 +805,19 @@ public class Materials {
                 .collect(Collectors.groupingBy(VersionRow::materialId, java.util.LinkedHashMap::new,
                         Collectors.mapping(version -> new Superseded(version.id(), version.createdAt(),
                                 version.pageTotal(), version.sizeBytes()), Collectors.toList())));
+        // Story 8.6: the original served, for the answer of one material only (a list row has null: no read per row).
+        Map<UUID, OriginalFile> originals = new java.util.HashMap<>();
+        if (!listed) {
+            rows.forEach(row -> servedOriginal(row).ifPresent(served -> originals.put(row.material().id(),
+                    new OriginalFile(served.format(), served.file().sizeBytes()))));
+        }
         return rows.stream().map(row -> {
             UploadRow upload = Uploads.UPLOADING.equals(row.version().state()) ? open.get(row.version().id()) : null;
             Integer total = row.version().pageTotal();
             Pages pages = total == null ? null : pages(total, layers.getOrDefault(row.version().id(), List.of()),
                     outcomes.getOrDefault(row.version().id(), List.of()),
                     current.getOrDefault(row.version().id(), List.of()));
-            return new Material(row.material().id(),
-                    vault.decryptText(new Binding(Uploads.MATERIAL, Uploads.FIELD_NAME, row.material().id(),
-                            row.material().ownerId()), row.material().name()),
+            return new Material(row.material().id(), name(row.material()),
                     row.version().state(), row.material().kind(),
                     upload == null ? null : new Upload(upload.id(), upload.offset(), upload.length(), upload.expiresAt()),
                     pages, FAILED.equals(row.version().state()) ? row.version().failureCode() : null,
@@ -673,7 +827,7 @@ public class Materials {
                     imageSet(row.version(), sets.get(row.version().id())), row.material().version(),
                     row.version().sizeBytes(), belongings.getOrDefault(row.material().id(), Belonging.NOWHERE),
                     serving(serving.get(row.material().id())),
-                    superseded.getOrDefault(row.material().id(), List.of()));
+                    superseded.getOrDefault(row.material().id(), List.of()), originals.get(row.material().id()));
         }).toList();
     }
 

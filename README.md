@@ -816,6 +816,25 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
       not change. The first start after the deploy runs the index removal retry sweep at once, for every owner: it
       starts again every failed `index.removal` job left since Stories 1.20 (a discard) and 3.1 part B (a system's or
       a campaign's deletion), one new job each on the ingestion lane.
+  - **Download the original (Story 8.6 part A, public contract 1.75.0, no migration).** `GET /api/v1/materials/{id}/original`
+    streams the material's cleaned original, the `version_file` of role `original` that ingestion stored: a PDF with
+    active content removed, a text or Markdown file unchanged, or the one PDF assembled from an image set (the raw
+    upload and a set's photos are gone after cleaning). `Materials.original` picks the current version when it has an
+    original, else the newest `ready` version (a new version before its clean step); never a `superseded` or
+    `discarded` one. The read transaction only finds the file; `Materials.Original.writeTo` then reads and decrypts one
+    4 MiB piece at a time, so nothing holds the file whole (`UploadIntegrationTest` streams 2 GiB in a
+    512 MiB heap). The answer has `Content-Length`, `application/pdf`, `text/plain;charset=utf-8` or
+    `text/markdown;charset=utf-8`, an attachment named `<material name>.<pdf|txt|md>` (an extension the name already
+    has is not added again; `shared.service.ContentDispositions`, also used by the artifact export), `no-store` and
+    `nosniff`. No `Range`. A material with no original, another owner's, an unknown or a malformed id is
+    `request.not_found` (404); a refusal stays problem JSON (no `produces`). A deletion that removes the file
+    mid-stream cuts the connection (a missing piece) and, since the length was sent, the client sees an incomplete
+    download. The line `material.original_served` carries ids, the format and the size only.
+    - `Material.original` (`{format: pdf|txt|markdown, sizeBytes}`, or null when none is served). Only the answers for
+      one material (`GET`, `PATCH` and the four actions) carry it; a list row always has null, so a page of the list
+      reads no file row.
+    - Deploy order: the backend first, then the frontend (its minimum public contract becomes 1.75.0). The worker does
+      not change.
 - **The guided upload's details and the materials list (`materials`, Story 1.14).** `Upload-Metadata` at creation
   may also carry `kind` (`rulebook`, `supplement`, `homebrew`, `campaign_notes`, `other`), `language` (`pt-BR`,
   `en`, or `detect`, stored as null for a later read stage), and `campaign` or `system` (the id of one of the

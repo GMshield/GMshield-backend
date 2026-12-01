@@ -1554,6 +1554,14 @@
             "example" : "Livro do Jogador.pdf",
             "type" : "string"
           },
+          "original" : {
+            "anyOf" : [ {
+              "$ref" : "#/components/schemas/MaterialOriginal"
+            }, {
+              "type" : "null"
+            } ],
+            "description" : "The cleaned original GET /api/v1/materials/{id}/original serves: the current version's, else the ready version's; null when there is none. Only the answer for one material carries it: a list row always has null (contract 1.75.0)"
+          },
           "pages" : {
             "$ref" : "#/components/schemas/MaterialPages",
             "description" : "Pages done of the total, once the total is known"
@@ -1596,7 +1604,7 @@
             "type" : "integer"
           }
         },
-        "required" : [ "actions", "belonging", "id", "name", "serving", "state", "superseded", "version" ],
+        "required" : [ "actions", "belonging", "id", "name", "original", "serving", "state", "superseded", "version" ],
         "type" : "object"
       },
       "MaterialBelonging" : {
@@ -1717,6 +1725,25 @@
           }
         },
         "required" : [ "id", "images" ],
+        "type" : "object"
+      },
+      "MaterialOriginal" : {
+        "description" : "The cleaned original GET /api/v1/materials/{id}/original serves (contract 1.75.0)",
+        "properties" : {
+          "format" : {
+            "description" : "Its format: pdf (a PDF with active content removed, or the PDF assembled from an image set), txt or markdown (unchanged)",
+            "enum" : [ "pdf", "txt", "markdown" ],
+            "example" : "pdf",
+            "type" : "string"
+          },
+          "sizeBytes" : {
+            "description" : "Its size in bytes",
+            "example" : 134217728,
+            "format" : "int64",
+            "type" : "integer"
+          }
+        },
+        "required" : [ "format", "sizeBytes" ],
         "type" : "object"
       },
       "MaterialPage" : {
@@ -4647,7 +4674,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.74.0"
+    "version" : "1.75.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
@@ -9037,6 +9064,65 @@
           }
         },
         "summary" : "Discards the current version of one of the account's materials, which needs review or failed: it becomes discarded, and its pages, passages, outline and files are removed (a removal that resumes after a restart); a ready version of it before stays the material's (contract 1.23.0). Takes no body and answers the material. material.action_unavailable (409) when the current version's state does not allow it now (see the material's actions); request.not_found (404) for another owner's material or an unknown or malformed id, and nothing changes; session.required (401) without a session.",
+        "tags" : [ "materials" ]
+      }
+    },
+    "/api/v1/materials/{id}/original" : {
+      "get" : {
+        "operationId" : "getMaterialOriginal",
+        "parameters" : [ {
+          "description" : "The session token",
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The material's id",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "format" : "uuid",
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/pdf" : {
+                "schema" : {
+                  "format" : "binary",
+                  "type" : "string"
+                }
+              },
+              "text/markdown;charset=utf-8" : {
+                "schema" : {
+                  "format" : "binary",
+                  "type" : "string"
+                }
+              },
+              "text/plain;charset=utf-8" : {
+                "schema" : {
+                  "format" : "binary",
+                  "type" : "string"
+                }
+              }
+            },
+            "description" : "The cleaned original, as an attachment"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "The cleaned original of one of the account's materials (contract 1.75.0), streamed and decrypted one piece at a time, as an attachment named after the material with its format's extension (filename*), no-store and nosniff: a PDF with active content removed (also the PDF assembled from an image set), or a text or Markdown file unchanged. It is the current version's when that version has one, else the ready version's; never a superseded or discarded version's. No Range. request.not_found (404) for any other id, and for a material with no original (its first version not cleaned yet, or failed before); session.required (401) without a session.",
         "tags" : [ "materials" ]
       }
     },

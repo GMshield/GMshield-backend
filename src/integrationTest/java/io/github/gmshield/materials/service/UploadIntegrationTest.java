@@ -3,8 +3,13 @@ package io.github.gmshield.materials.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.gmshield.accounts.data.AccountStore;
+import io.github.gmshield.materials.data.MaterialRow;
+import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.UploadRow;
 import io.github.gmshield.materials.data.UploadStorage;
+import io.github.gmshield.materials.data.VersionFileRow;
+import io.github.gmshield.materials.data.VersionRow;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
@@ -13,6 +18,7 @@ import io.github.gmshield.vault.service.FileStore;
 import io.github.gmshield.vault.service.Vault;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.InputStream;
 import java.net.URI;
 import java.net.URLDecoder;
 import java.net.http.HttpClient;
@@ -25,8 +31,10 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
 import java.util.Base64;
+import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -46,6 +54,8 @@ import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -72,6 +82,9 @@ class UploadIntegrationTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String CREDENTIAL = "gmshield-test-mode-frontend-credential-not-a-secret";
     private static final int MIB = 1024 * 1024;
+    private static final int PIECE = 4 * MIB;
+    private static final int PIECES = 512;
+    private static final long SIZE = (long) PIECE * PIECES;
 
     /** A clock the test moves. */
     static final class TestClock extends Clock {
@@ -126,6 +139,12 @@ class UploadIntegrationTest {
     private ImageSets sets;
     @Autowired
     private Materials materials;
+    @Autowired
+    private MaterialStore store;
+    @Autowired
+    private AccountStore accounts;
+    @Autowired
+    private PlatformTransactionManager transactions;
 
     private final HttpClient client = HttpClient.newHttpClient();
 
@@ -317,6 +336,77 @@ class UploadIntegrationTest {
         assertThat(json(done).path("state").asString()).isEqualTo("waiting");
     }
 
+    // --- Story 8.6 part A: the original, streamed ---
+
+    /**
+     * A 2 GiB cleaned original, written straight into the file store as 512 pieces of 4 MiB for a version file row, is
+     * streamed in full through {@code GET /api/v1/materials/{id}/original} with the right length and SHA-256, in a test
+     * JVM whose heap is below 2 GiB (Gradle's default 512 MiB): nothing holds the file whole. In this class so that it
+     * shares its application context (one more context would take connections past PostgreSQL's limit).
+     */
+    @Test
+    void aTwoGibibyteOriginalStreamsInFullWithItsLengthAndDigestBelowATwoGibibyteHeap() throws Exception {
+        assertThat(Runtime.getRuntime().maxMemory()).isLessThan(SIZE);
+        String sub = "it-orig-" + UUID.randomUUID();
+        String session = signUp(sub);
+        UUID owner = accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub)).orElseThrow()
+                .id();
+        UUID materialId = Ids.newId();
+        UUID versionId = Ids.newId();
+        UUID fileId = Ids.newId();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+
+        try {
+            // The pieces as ingestion stores them, and the digest of the whole file.
+            MessageDigest expected = MessageDigest.getInstance("SHA-256");
+            byte[] piece = new byte[PIECE];
+            for (int index = 0; index < PIECES; index++) {
+                fillPiece(piece, index);
+                expected.update(piece);
+                files.writePiece(owner, fileId, index, piece);
+            }
+            OwnerContext.callAs(owner, () -> new TransactionTemplate(transactions).execute(status -> {
+                store.insertMaterial(new MaterialRow(materialId, owner, vault.encryptText(new Binding(Uploads.MATERIAL,
+                        Uploads.FIELD_NAME, materialId, owner), "Livro grande.pdf"), now, "rulebook", null, null));
+                store.insertVersion(new VersionRow(versionId, owner, materialId, "ready", "pdf", SIZE, now, now));
+                store.insertVersionFile(new VersionFileRow(Ids.newId(), owner, versionId, fileId,
+                        VersionFileRow.ORIGINAL, 1, 1, SIZE, PIECES, now));
+                return null;
+            }));
+
+            URI original = URI.create("http://127.0.0.1:" + port + "/api/v1/materials/" + materialId + "/original");
+            HttpResponse<InputStream> answer = client.send(HttpRequest.newBuilder(original)
+                    .header("Authorization", "Bearer " + CREDENTIAL)
+                    .header("X-Session-Token", session).GET().build(), HttpResponse.BodyHandlers.ofInputStream());
+            assertThat(answer.statusCode()).isEqualTo(200);
+            assertThat(answer.headers().firstValueAsLong("Content-Length")).hasValue(SIZE);
+            assertThat(answer.headers().firstValue("Content-Type")).hasValue("application/pdf");
+            assertThat(answer.headers().firstValue("Content-Disposition").orElseThrow())
+                    .startsWith("attachment; filename=\"Livro grande.pdf\"");
+            MessageDigest received = MessageDigest.getInstance("SHA-256");
+            long length = 0;
+            byte[] buffer = new byte[1024 * 1024];
+            try (InputStream body = answer.body()) {
+                for (int read = body.read(buffer); read >= 0; read = body.read(buffer)) {
+                    received.update(buffer, 0, read);
+                    length += read;
+                }
+            }
+            assertThat(length).isEqualTo(SIZE);
+            assertThat(HexFormat.of().formatHex(received.digest()))
+                    .isEqualTo(HexFormat.of().formatHex(expected.digest()));
+        } finally {
+            files.deleteFile(owner, fileId);
+        }
+    }
+
+    /** Piece {@code index}'s content: different in every piece, so a piece out of order changes the digest. */
+    private static void fillPiece(byte[] piece, int index) {
+        for (int i = 0; i < piece.length; i++) {
+            piece[i] = (byte) (i * 31 + index * 7 + (i >>> 12));
+        }
+    }
+
     // --- helpers ---
 
     private static String[] part(long offset, byte[] content) throws Exception {
@@ -488,7 +578,11 @@ class UploadIntegrationTest {
 
     /** A new account's session token, through the stand-in for Google. */
     private String signUp() throws Exception {
-        String sub = "it-upl-" + UUID.randomUUID();
+        return signUp("it-upl-" + UUID.randomUUID());
+    }
+
+    /** {@link #signUp()} with the stand-in's Google subject {@code sub}, so the test can find the account. */
+    private String signUp(String sub) throws Exception {
         JsonNode started = json(post("/api/v1/sign-in/google", null));
         String state = null;
         for (String pair : URI.create(started.path("authorizationUrl").asString()).getRawQuery().split("&")) {

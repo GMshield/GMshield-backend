@@ -382,6 +382,8 @@ class CrossOwnerAuditFlowTest {
             route("GET", "/api/v1/materials/{id}/pages/{page}", "id", "material", "page", "1").query("ground=review"),
             route("GET", "/api/v1/materials/{id}/pages/{page}/picture", "id", "material", "page", "1")
                     .query("ground=review").headers("Accept", "image/webp"),
+            // Story 8.6 part A: the cleaned original, streamed.
+            route("GET", "/api/v1/materials/{id}/original", "id", "material").headers("Accept", "application/pdf"),
             route("DELETE", "/api/v1/materials/{id}/versions/{versionId}", "id", "material", "versionId",
                     "superseded").own("id"),
             // searches
