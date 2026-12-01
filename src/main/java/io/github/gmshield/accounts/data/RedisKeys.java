@@ -12,6 +12,8 @@ final class RedisKeys {
     static final String ACCOUNT_SESSIONS = "gmshield:session:account:";
     static final String SIGN_UP_PENDING = "gmshield:sign-up:pending:";
     static final String RECOVERY = "gmshield:recovery:";
+    static final String EMAIL_CHANGE = "gmshield:email-change:";
+    static final String EMAIL_CHANGE_ACCOUNT = "gmshield:email-change:account:";
 
     private RedisKeys() {
     }
@@ -26,6 +28,14 @@ final class RedisKeys {
 
     static String recovery(byte[] linkHash) {
         return RECOVERY + hex(linkHash);
+    }
+
+    static String emailChange(byte[] linkHash) {
+        return EMAIL_CHANGE + hex(linkHash);
+    }
+
+    static String emailChangeAccount(UUID accountId) {
+        return EMAIL_CHANGE_ACCOUNT + accountId;
     }
 
     static String session(UUID sessionId) {

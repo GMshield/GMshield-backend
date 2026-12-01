@@ -63,8 +63,21 @@ public class Sessions {
         this.clock = clock.getIfAvailable(Clock::systemUTC);
     }
 
-    /** A newly issued token, never stored, with what is left of the absolute timeout and when to renew it. */
-    public record Grant(String token, Duration expiresIn, Duration renewAfter) {
+    /**
+     * A newly issued token, never stored, with what is left of the absolute timeout and when to renew it; a sign-in's
+     * grant also carries the account's stored language and theme (Story 8.4), null when not chosen (and always on a
+     * renewal), which the frontend writes into its cookies.
+     */
+    public record Grant(String token, Duration expiresIn, Duration renewAfter, String language, String theme) {
+
+        public Grant(String token, Duration expiresIn, Duration renewAfter) {
+            this(token, expiresIn, renewAfter, null, null);
+        }
+
+        Grant withPreferences(Account account) {
+            return new Grant(token, expiresIn, renewAfter, account.language(), account.theme());
+        }
+
         @Override
         public String toString() {
             return "Grant[expiresIn=" + expiresIn + ", renewAfter=" + renewAfter + "]";
@@ -83,7 +96,7 @@ public class Sessions {
         Duration timeToLive = remaining(session, now);
         store.create(session, new Pointer(hash, timeToLive), timeToLive, timings.absoluteTimeout());
         log.atInfo().addKeyValue("accountId", account.id()).addKeyValue("sessionId", session.id()).log("session.started");
-        return grant(token, session, now);
+        return grant(token, session, now).withPreferences(account);
     }
 
     /**
@@ -171,7 +184,7 @@ public class Sessions {
     }
 
     /**
-     * Ends every session of the account at once (Story 8.3: a new password), whatever their tokens; each ended session
+     * Ends every session of the account at once (Story 8.3: a new password; Story 8.4: a changed password), whatever their tokens; each ended session
      * is logged as {@code session.ended} with the given reason. Answers how many ended.
      */
     int endAll(UUID accountId, String reason) {

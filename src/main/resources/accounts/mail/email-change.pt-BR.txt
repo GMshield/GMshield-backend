@@ -1,0 +1,11 @@
+Confirme seu novo e-mail no GMshield
+
+Olá, {username}!
+
+Alguém, talvez você, pediu para mudar o e-mail da sua conta no GMshield para este endereço. Para confirmar, abra este link nas próximas 24 horas:
+
+{link}
+
+O link funciona uma vez. Até ele ser aberto, a conta continua com o endereço de antes. Se não foi você, ignore este e-mail: nada muda.
+
+GMshield

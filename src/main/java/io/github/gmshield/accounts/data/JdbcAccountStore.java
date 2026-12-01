@@ -22,7 +22,7 @@ class JdbcAccountStore implements AccountStore {
 
     private static final String COLUMNS = "select id, tier, state, confirmed, google_id, google_id_fingerprint, email,"
             + " email_fingerprint, username, username_fingerprint, password_hash, terms_version, terms_accepted_at, seal_version,"
-            + " seal"
+            + " seal, language, theme"
             + " from account ";
 
     private final ObjectProvider<JdbcClient> jdbc;
@@ -178,16 +178,22 @@ class JdbcAccountStore implements AccountStore {
 
     @Override
     public boolean updateEmail(AccountRow row, int expectedSealVersion) {
-        return jdbc.getObject().sql("update account set email = :email, email_fingerprint = :emailFingerprint,"
-                        + " seal_version = :sealVersion, seal = :seal, updated_at = now()"
-                        + " where id = :id and seal_version = :expected")
-                .param("email", row.email())
-                .param("emailFingerprint", row.emailFingerprint())
-                .param("sealVersion", row.sealVersion())
-                .param("seal", row.seal())
-                .param("id", row.id())
-                .param("expected", expectedSealVersion)
-                .update() == 1;
+        try {
+            return jdbc.getObject().sql("update account set email = :email, email_fingerprint = :emailFingerprint,"
+                            + " seal_version = :sealVersion, seal = :seal, updated_at = now()"
+                            + " where id = :id and seal_version = :expected")
+                    .param("email", row.email())
+                    .param("emailFingerprint", row.emailFingerprint())
+                    .param("sealVersion", row.sealVersion())
+                    .param("seal", row.seal())
+                    .param("id", row.id())
+                    .param("expected", expectedSealVersion)
+                    .update() == 1;
+        } catch (DuplicateKeyException taken) {
+            // Another password account holds the address (the partial unique index); this transaction is failed and
+            // must end.
+            return false;
+        }
     }
 
     @Override
@@ -224,12 +230,23 @@ class JdbcAccountStore implements AccountStore {
         return held ? GoogleUpdate.GOOGLE_ID_TAKEN : GoogleUpdate.STALE;
     }
 
+    @Override
+    public boolean updatePreferences(UUID id, String language, String theme) {
+        return jdbc.getObject().sql("update account set language = coalesce(:language, language),"
+                        + " theme = coalesce(:theme, theme), updated_at = now()"
+                        + " where id = :id")
+                .param("language", language, java.sql.Types.VARCHAR)
+                .param("theme", theme, java.sql.Types.VARCHAR)
+                .param("id", id)
+                .update() == 1;
+    }
+
     private static AccountRow row(ResultSet rs, int rowNumber) throws SQLException {
         return new AccountRow(rs.getObject("id", UUID.class), rs.getString("tier"), rs.getString("state"),
                 rs.getBoolean("confirmed"), rs.getBytes("google_id"), rs.getBytes("google_id_fingerprint"),
                 rs.getBytes("email"), rs.getBytes("email_fingerprint"), rs.getBytes("username"),
                 rs.getBytes("username_fingerprint"), rs.getString("password_hash"), rs.getString("terms_version"),
                 rs.getObject("terms_accepted_at", OffsetDateTime.class).toInstant(), rs.getInt("seal_version"),
-                rs.getBytes("seal"));
+                rs.getBytes("seal"), rs.getString("language"), rs.getString("theme"));
     }
 }

@@ -50,6 +50,12 @@ class CrossOwnerRouteGuardTest extends HttpTestSupport {
             Map.entry("/api/v1/session", "the session itself, checked by its own controller"),
             Map.entry("/api/v1/session/renewal", "the session itself, checked by its own controller"),
             Map.entry("/api/v1/me", "the session's own account, checked by its own controller"),
+            Map.entry("/api/v1/account", "the session's own account page, checked by its own controller (Story 8.4)"),
+            Map.entry("/api/v1/account/preferences", "the session's own preferences, checked by its own controller (Story 8.4)"),
+            Map.entry("/api/v1/account/password", "the session's own password, checked by its own controller (Story 8.4)"),
+            Map.entry("/api/v1/account/email", "the session's own address, checked by its own controller (Story 8.4)"),
+            Map.entry("/api/v1/account/email/check", "an email-change link is checked without a session (Story 8.4)"),
+            Map.entry("/api/v1/account/email/confirm", "an email-change link is confirmed without a session (Story 8.4)"),
             Map.entry("/api/v1/version", "the build's version, for anyone"));
 
     @Test

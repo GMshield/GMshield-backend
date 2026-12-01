@@ -1,0 +1,133 @@
+package io.github.gmshield.accounts.service;
+
+import io.github.gmshield.audit.service.AuditLog;
+import io.github.gmshield.library.service.Language;
+import io.github.gmshield.shared.service.ApiException;
+import io.github.gmshield.shared.service.ApiProblem;
+import io.github.gmshield.shared.service.OwnerContext;
+import io.github.gmshield.vault.service.Vault;
+import java.util.Map;
+import java.util.Objects;
+import java.util.Optional;
+import java.util.Set;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+
+/**
+ * What a signed-in user changes on the Account page (Story 8.4 part A): the stored language and theme, and the password.
+ *
+ * <p>Preferences: languages {@code pt-BR} and {@code en}, themes {@code illustrated}, {@code dark} and {@code light}; any
+ * other value, or a change that names neither, is {@code request.preference_invalid}. They are stored by id, not
+ * sealed, with no seal-version rise and no audit entry, and every later sign-in hands them to the frontend.
+ *
+ * <p>A password change: an account without a password (Google only) is {@code request.password_not_set}; then the 8.1
+ * rules on the new password; then the current one ({@code request.current_password_wrong}, one Argon2 verify whatever
+ * the case). Then, in one transaction as the account: the hash is replaced at the next seal version (a compare-and-set,
+ * {@code active} accounts only) and {@code account.password_changed} ({@code {sealVersion}}) is audited. After the
+ * commit every session of the account ends and a new one starts, and a notice goes to the account's address in its
+ * stored language, else the request's; a notice that cannot be sent is logged by its code and changes nothing. Story
+ * 8.5 limits the tries of the current password.
+ */
+@Service
+public class AccountSettings {
+
+    public static final Set<String> THEMES = Set.of("illustrated", "dark", "light");
+    static final String AUDIT_PASSWORD_CHANGED = "account.password_changed";
+    static final String SESSION_END_REASON = "password_changed";
+    private static final Logger log = LoggerFactory.getLogger(AccountSettings.class);
+
+    private final Accounts accounts;
+    private final PasswordRules passwords;
+    private final Sessions sessions;
+    private final AccountMails mails;
+    private final Mailer mailer;
+    private final AuditLog audit;
+    private final Vault vault;
+    private final ObjectProvider<PlatformTransactionManager> transactions;
+
+    @SuppressWarnings("java:S107") // the collaborators of one flow, each used by it
+    AccountSettings(Accounts accounts, PasswordRules passwords, Sessions sessions, AccountMails mails, Mailer mailer,
+                    AuditLog audit, Vault vault, ObjectProvider<PlatformTransactionManager> transactions) {
+        this.accounts = accounts;
+        this.passwords = passwords;
+        this.sessions = sessions;
+        this.mails = mails;
+        this.mailer = mailer;
+        this.audit = audit;
+        this.vault = vault;
+        this.transactions = transactions;
+    }
+
+    /**
+     * Stores the language and/or the theme the account chose; a null leaves that one as stored. Neither, or a value not
+     * offered: {@code request.preference_invalid}, and nothing is stored.
+     */
+    public void storePreferences(Account account, String language, String theme) {
+        if ((language == null && theme == null)
+                || (language != null && Language.fromTag(language).isEmpty())
+                || (theme != null && !THEMES.contains(theme))) {
+            log.atInfo().addKeyValue("accountId", account.id()).log("account.preferences_refused");
+            throw new ApiException(AccountProblems.PREFERENCE_INVALID);
+        }
+        accounts.storePreferences(account.id(), language, theme);
+    }
+
+    /** Changes the password of the signed-in account (see the class) and answers the new session. */
+    public Sessions.Grant changePassword(Account account, String currentPassword, String newPassword,
+                                         Language requestLanguage) {
+        UUID accountId = account.id();
+        if (!account.hasPassword()) {
+            throw refused(accountId, "password_not_set", AccountProblems.PASSWORD_NOT_SET);
+        }
+        String checked = passwords.checked(newPassword);
+        String current = currentPassword == null ? "" : currentPassword;
+        if (current.length() > SignUp.CONFIRM_PASSWORD_MAX_CHARS) {
+            // Longer than any password a sign-up accepts: wrong, without spending Argon2 time on it.
+            throw refused(accountId, "too_long", AccountProblems.CURRENT_PASSWORD_WRONG);
+        }
+        if (!accounts.currentPasswordMatches(accountId, PasswordRules.normalized(current))) {
+            throw refused(accountId, "current_password_wrong", AccountProblems.CURRENT_PASSWORD_WRONG);
+        }
+        String passwordHash = vault.hashPassword(checked);
+        Optional<Account> changed = Objects.requireNonNull(OwnerContext.callAs(accountId,
+                () -> new TransactionTemplate(transactions.getObject()).execute(status -> {
+                    Optional<Account> done = accounts.changePassword(accountId, account.sealVersion(), passwordHash);
+                    if (done.isEmpty()) {
+                        status.setRollbackOnly();
+                        return done;
+                    }
+                    audit.append(AUDIT_PASSWORD_CHANGED, accountId, Map.of("sealVersion", done.get().sealVersion()));
+                    return done;
+                })), "a change decides");
+        if (changed.isEmpty()) {
+            // Another change of the account came first (its seal version moved): the session renews, and the user
+            // tries again on the account as it is now.
+            throw refused(accountId, "account_changed", AccountProblems.RENEWAL_REQUIRED);
+        }
+        Account after = changed.get();
+        int ended = sessions.endAll(accountId, SESSION_END_REASON);
+        log.atInfo().addKeyValue("accountId", accountId).addKeyValue("sealVersion", after.sealVersion())
+                .addKeyValue("sessionsEnded", ended).log("account_settings.password_changed");
+        Sessions.Grant grant = sessions.start(after);
+        Language language = after.language() == null ? requestLanguage
+                : Language.fromTag(after.language()).orElse(requestLanguage);
+        try {
+            mailer.send(mails.passwordChanged(after.email(), after.username(), language));
+        } catch (ApiException failed) {
+            log.atWarn().addKeyValue("accountId", accountId).addKeyValue("code", failed.problem().code())
+                    .log("account_settings.notice_failed");
+        }
+        return grant;
+    }
+
+    private static ApiException refused(UUID accountId, String reason, ApiProblem problem) {
+        log.atInfo().addKeyValue("accountId", accountId).addKeyValue("reason", reason)
+                .log("account_settings.password_refused");
+        return new ApiException(problem);
+    }
+}

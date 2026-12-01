@@ -141,7 +141,13 @@ public class InMemoryAccountStore implements AccountStore {
         if (current == null || current.sealVersion() != expectedSealVersion) {
             return false;
         }
+        // The partial unique index: one password account (no Google id) per email fingerprint.
+        if (current.googleIdFingerprint() == null && rows.values().stream().anyMatch(other -> !other.id().equals(row.id())
+                && other.googleIdFingerprint() == null && Arrays.equals(other.emailFingerprint(), row.emailFingerprint()))) {
+            return false;
+        }
         rows.put(row.id(), current.withEmail(row.email(), row.emailFingerprint(), row.sealVersion(), row.seal()));
+        RollbackUndo.onRollback(() -> rows.put(row.id(), current));
         return true;
     }
 
@@ -159,6 +165,18 @@ public class InMemoryAccountStore implements AccountStore {
                 row.passwordHash(), row.sealVersion(), row.seal()));
         RollbackUndo.onRollback(() -> rows.put(row.id(), current));
         return GoogleUpdate.UPDATED;
+    }
+
+    @Override
+    public synchronized boolean updatePreferences(UUID id, String language, String theme) {
+        AccountRow current = rows.get(id);
+        if (current == null) {
+            return false;
+        }
+        rows.put(id, current.withPreferences(language == null ? current.language() : language,
+                theme == null ? current.theme() : theme));
+        RollbackUndo.onRollback(() -> rows.put(id, current));
+        return true;
     }
 
     /** Replaces a stored row as it is, the way a direct database edit would. */

@@ -66,6 +66,7 @@ class SignInController {
         }
     }
 
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     @Schema(name = "SessionGrant", requiredProperties = {"sessionToken", "expiresInSeconds", "renewAfterSeconds"})
     record SessionGrant(
             @Schema(description = "The session token: the frontend keeps it in a cookie and sends it as X-Session-Token",
@@ -73,10 +74,17 @@ class SignInController {
             @Schema(description = "What is left of the session's absolute lifetime", example = "604800")
             long expiresInSeconds,
             @Schema(description = "After this many seconds the frontend renews the token (POST /api/v1/session/renewal)",
-                    example = "900") long renewAfterSeconds) {
+                    example = "900") long renewAfterSeconds,
+            @Schema(description = "The interface language the account stored (Story 8.4): the frontend writes it into its"
+                    + " language cookie. Absent when the account chose none (the cookie stays as it is) and on a"
+                    + " renewal", allowableValues = {"pt-BR", "en"}, example = "pt-BR") String language,
+            @Schema(description = "The theme the account stored (Story 8.4): the frontend writes it into its theme"
+                    + " cookie. Absent when the account chose none (the cookie stays as it is) and on a renewal",
+                    allowableValues = {"illustrated", "dark", "light"}, example = "dark") String theme) {
 
         static SessionGrant of(Sessions.Grant grant) {
-            return new SessionGrant(grant.token(), grant.expiresIn().toSeconds(), grant.renewAfter().toSeconds());
+            return new SessionGrant(grant.token(), grant.expiresIn().toSeconds(), grant.renewAfter().toSeconds(),
+                    grant.language(), grant.theme());
         }
 
         @Override

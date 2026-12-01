@@ -210,7 +210,7 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     still pending, sign up to it again and again so each new link and password replaces the last and its owner never
     confirms. `GMSHIELD_PASSWORD_SIGN_UP` set but empty is off.
   - Not here: password sign-in and Google linking (8.2), recovery (8.3, below), rate counters
-    (8.5), a stored language (8.4), and removing stale unconfirmed accounts.
+    (8.5), and removing stale unconfirmed accounts. The stored language and theme are Story 8.4's (below).
 - **Sign in with a password (`accounts`, Story 8.2 part A, public contract 1.70.0).** Only while
   `GMSHIELD_PASSWORD_SIGN_UP` is on; otherwise `request.sign_up_closed` (404), checked first. `POST
   /api/v1/sign-in/password` (`{login, password, language?}`, `no-store`, under the service credential) is
@@ -309,7 +309,73 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     `password_recovery.refused` (`reason`), `password_recovery.reset` and `account.password_reset` carry ids, codes and
     counts only: no address, token or password reaches a line, an audit entry or a problem body.
   - Not here: rate limits (Story 8.5 puts them in front of the request and the reset), a reset by an administrator,
-    changing the password while signed in (8.4), and recovery by username.
+    and recovery by username. Changing the password while signed in is Story 8.4's (below).
+- **The Account page (`accounts`, Story 8.4 part A, public contract 1.72.0).** `AccountSettings` behind
+  `AccountController`; the session token in `X-Session-Token`, every answer `no-store`, under the service credential
+  and outside the library session filter (each route checks its own session: `session.required` or
+  `session.renewal_required`, 401). Not behind the sign-up switch.
+  - `GET /api/v1/account` answers `AccountDetails{username, email, hasPassword, hasGoogle, tier, language, theme}`;
+    `language` and `theme` are null until the account chooses them.
+  - `PATCH /api/v1/account/preferences` (`{language?, theme?}`) answers 204. Languages `pt-BR` and `en`, themes
+    `illustrated`, `dark` and `light`; any other value, or a body that names neither, is `request.preference_invalid`
+    (400) and nothing is stored. An absent field keeps what is stored (`coalesce`), so two changes at once both land.
+    `V61__account_preferences.sql` adds the nullable columns `account.language` and `account.theme` with checks on
+    those values (add-only). They are not sealed: a change raises no seal version, ends no session and is not audited.
+  - Every sign-in hands them to the frontend: `SessionGrant` gains optional `language` and `theme` (left out when null,
+    and always on a renewal), set by `Sessions.start` from the account, so the Google callback, the username step,
+    password sign-in, confirmation, recovery and a password change all carry them. The frontend writes each present
+    value into its cookie; an absent one leaves the cookie alone.
+  - `POST /api/v1/account/password` (`{currentPassword, newPassword, language?}`): an account without a password
+    (Google only) is `request.password_not_set` (400); then the 8.1 rules on the new password
+    (`request.password_too_short`, `request.password_too_long`, `request.password_breached`); then the current one,
+    `request.current_password_wrong` (400), with exactly one Argon2 verify whatever the case (`Accounts
+    .currentPasswordMatches`; a current password over 512 UTF-16 units gets the same answer without Argon2). A
+    `language` other than `pt-BR` or `en` is `request.invalid`. Then, as the account and in one transaction,
+    `Accounts.changePassword` replaces the hash at the next seal version (a compare-and-set, `active` accounts only;
+    state and confirmed stay) and `account.password_changed` (`{sealVersion}`) is audited. Another change first (a
+    stale seal version) is `session.renewal_required` (401) and changes nothing. After the commit every session of the
+    account ends (`session.ended`, reason `password_changed`) and a new one starts: 200 `SessionGrant`. Then the
+    notice `password-changed.<language>.txt` (kind `password_changed`, a link to `/forgot-password`, no token) goes to
+    the account's address in its stored language, else the request's; one that cannot be sent is logged
+    (`account_settings.notice_failed`, the account id and the problem code) and the change stands.
+  - Lines `account.preferences_stored`, `account.preferences_refused`, `account.password_changed`,
+    `account_settings.password_changed` and `account_settings.password_refused` (`reason`) carry ids, codes and counts
+    only: no address, password or token reaches a line, an audit entry or a problem body.
+  - Not here: rate limits on the current-password check (Story 8.5 must add them, and count the notice mail), usage
+    meters, export (8.6) and deletion (8.7).
+- **Change the email address (`accounts`, Story 8.4 part B, public contract 1.73.0).** `EmailChange` behind
+  `AccountController`; every answer `no-store`, not behind the sign-up switch. The change takes effect only when a
+  link mailed to the new address is confirmed.
+  - `POST /api/v1/account/email` (`{email, currentPassword, language?}`, session): in order, an account with a Google
+    id keeps the address Google gives it, `request.email_managed_by_google` (400); the 8.1 address check
+    (`request.email_invalid`, stripped first); the address it has now, ignoring case (`request.email_unchanged`); the
+    current password, as in the password change (`request.current_password_wrong`, one Argon2 verify). A `language`
+    other than `pt-BR` or `en` is `request.invalid`. Then 202 whatever follows: a free address gets the
+    `email-change.<language>.txt` mail (kind `email_change`, a link to `/confirm-email?token=`); an address another
+    account holds (any account, compared without case) gets the `email-change-taken.<language>.txt` mail (kind
+    `email_change_taken`: someone asked to move a GMshield account to this address, which already has one; nothing
+    changed) and no link, so the answer reveals nothing; a mail that cannot be sent is logged (`email_change.mail_failed`, the code).
+  - The link is 32 random bytes; Redis keeps `gmshield:email-change:<hex of vault.tokenHash("email-change", token)>` →
+    `{accountId, sealVersion, email}` (the new address as a vault ciphertext bound to the account under the field
+    `email_change`, Base64) for 24 hours, and `gmshield:email-change:account:<account id>` names the account's newest
+    link: a newer request removes and replaces the older one, and a link the pointer does not name is dead. A link made
+    before any change of the account (a seal-version rise) is dead too.
+  - `POST /api/v1/account/email/check` (`{token}`, no session): 204, or `request.email_change_invalid` (400) for a
+    malformed, unknown, expired, used, replaced or stale link. It changes nothing (mail scanners open links).
+  - `POST /api/v1/account/email/confirm` (`{token, language?}`, no session): as the account and in one transaction,
+    the link is taken (`GETDEL`: it works once, even if the transaction rolls back), no other account may hold the
+    address now (else `request.email_change_invalid`), `Accounts.changeEmail` replaces the encrypted address and its
+    fingerprint at the next seal version (a compare-and-set, `active` password accounts without a Google id; the V60
+    partial unique index is caught as a refusal), and `account.email_changed` (`{sealVersion}`) is audited: 204. After
+    the commit the notice `email-changed.<language>.txt` (kind `email_changed`, no link) goes to the old address in the
+    stored language, else the request's; one that cannot be sent is logged (`email_change.notice_failed`) and the
+    change stands. Sessions are not ended: they renew under the new seal version. The new address signs in, the old
+    one no longer does.
+  - The test-mode outbox (`/api/v1/test-mode/mail/latest`) recognises `/confirm-email?token=` links.
+  - Lines `email_change.requested` (`outcome` `link_sent` or `address_held`), `email_change.request_refused`
+    (`reason`), `email_change.refused` (`reason`), `email_change.confirmed` and `account.email_changed` carry ids,
+    codes and counts only: no address, token or password reaches a line, an audit entry or a problem body.
+  - Not here: rate limits (Story 8.5 counts these mails).
 - **Sessions that rotate and end (`accounts`, Story 1.10).** The accounts module's own Redis store;
   Spring Session is not used. Redis holds only ids, times, flags and token hashes:
   - `gmshield:session:<session id>`: the account id, the seal version the current token was issued

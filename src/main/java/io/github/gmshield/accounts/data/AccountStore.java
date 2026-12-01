@@ -58,8 +58,10 @@ public interface AccountStore {
     boolean updatePassword(AccountRow row, int expectedSealVersion);
 
     /**
-     * Replaces the email address and the seal of the row whose seal version is still {@code expectedSealVersion}.
-     * False when another change came first.
+     * Replaces the email address, its fingerprint and the seal of the row whose seal version is still
+     * {@code expectedSealVersion}. False when another change came first, or (an account without a Google id, Story 8.4
+     * part B) when another password account holds the address's fingerprint: on PostgreSQL that unique violation leaves
+     * the transaction failed, so the caller ends it.
      */
     boolean updateEmail(AccountRow row, int expectedSealVersion);
 
@@ -70,4 +72,11 @@ public interface AccountStore {
      * the same time leaves the transaction failed, so the caller ends it.
      */
     GoogleUpdate updateGoogle(AccountRow row, int expectedSealVersion);
+
+    /**
+     * Replaces the language and the theme of the row {@code id} (Story 8.4), by id only: they are not sealed, so no
+     * seal version is compared or raised. A null keeps the stored value, so two changes at once (one of each) both
+     * land. False when the row is gone.
+     */
+    boolean updatePreferences(UUID id, String language, String theme);
 }
