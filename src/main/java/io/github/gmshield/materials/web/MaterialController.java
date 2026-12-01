@@ -8,6 +8,8 @@ import io.github.gmshield.materials.service.Materials;
 import io.github.gmshield.materials.service.PageProblems;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.ApiProblem;
+import io.github.gmshield.shared.service.ContentDispositions;
+import io.github.gmshield.shared.service.OwnerContext;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
@@ -23,6 +25,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -72,6 +76,7 @@ class MaterialController {
     static final String DISCARD = "/api/v1/materials/{id}/discard";
     static final String DELETION = "/api/v1/materials/{id}/deletion";
     static final String VERSION = "/api/v1/materials/{id}/versions/{versionId}";
+    static final String ORIGINAL = "/api/v1/materials/{id}/original";
     static final String WEBP = "image/webp";
     /** A page number as text: 1 to 9,999,999, never a sign or a leading zero; anything else is a page nowhere. */
     private static final Pattern PAGE_NUMBER = Pattern.compile("[1-9][0-9]{0,6}");
@@ -81,6 +86,7 @@ class MaterialController {
     /** A page's position: 0, or up to six digits with no leading zero. */
     private static final Pattern OFFSET = Pattern.compile("0|[1-9][0-9]{0,5}");
     private static final String SESSION_SUMMARY = " session.required (401) without a session.";
+    private static final Logger log = LoggerFactory.getLogger(MaterialController.class);
 
     private final Materials materials;
     private final MaterialActions actions;
@@ -266,9 +272,22 @@ class MaterialController {
         }
     }
 
+    @Schema(name = "MaterialOriginal", requiredProperties = {"format", "sizeBytes"}, description = "The cleaned"
+            + " original GET /api/v1/materials/{id}/original serves (contract 1.75.0)")
+    record OriginalView(
+            @Schema(description = "Its format: pdf (a PDF with active content removed, or the PDF assembled from an"
+                    + " image set), txt or markdown (unchanged)", example = "pdf",
+                    allowableValues = {"pdf", "txt", "markdown"}) String format,
+            @Schema(description = "Its size in bytes", format = "int64", example = "134217728") long sizeBytes) {
+
+        static OriginalView of(Materials.OriginalFile original) {
+            return original == null ? null : new OriginalView(original.format(), original.sizeBytes());
+        }
+    }
+
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @Schema(name = "Material", requiredProperties = {"id", "name", "state", "actions", "version", "belonging",
-        "serving", "superseded"})
+        "serving", "superseded", "original"})
     record MaterialView(
             @Schema(description = "The material's id", format = "uuid", example = "0190a0b0-0000-7000-8000-000000000003")
             String id,
@@ -304,7 +323,12 @@ class MaterialController {
                     types = {"object", "null"}, implementation = ServingView.class) ServingView serving,
             @ArraySchema(arraySchema = @Schema(description = "The material's superseded versions, newest first; a"
                     + " version whose removal is recorded is left out; empty when there is none (contract 1.24.0)"),
-                    schema = @Schema(implementation = SupersededView.class)) List<SupersededView> superseded) {
+                    schema = @Schema(implementation = SupersededView.class)) List<SupersededView> superseded,
+            @JsonInclude(JsonInclude.Include.ALWAYS)
+            @Schema(description = "The cleaned original GET /api/v1/materials/{id}/original serves: the current"
+                    + " version's, else the ready version's; null when there is none. Only the answer for one material"
+                    + " carries it: a list row always has null (contract 1.75.0)",
+                    types = {"object", "null"}, implementation = OriginalView.class) OriginalView original) {
 
         static MaterialView of(Materials.Material material) {
             return new MaterialView(material.id().toString(), material.name(), material.state(), material.kind(),
@@ -313,7 +337,8 @@ class MaterialController {
                     material.failure(), material.actions(),
                     material.imageSet() == null ? null : ImageSetView.of(material.imageSet()), material.version(),
                     material.size(), BelongingView.of(material.belonging()), ServingView.of(material.serving()),
-                    material.superseded().stream().map(SupersededView::of).toList());
+                    material.superseded().stream().map(SupersededView::of).toList(),
+                    OriginalView.of(material.original()));
         }
 
         @Override
@@ -588,6 +613,52 @@ class MaterialController {
         try (OutputStream out = response.getOutputStream()) {
             picture.writeTo(out);
         }
+    }
+
+    // No `produces`: a refusal is problem JSON, which a file's Accept would otherwise turn into a 406.
+    @GetMapping(path = ORIGINAL)
+    @Operation(operationId = "getMaterialOriginal", summary = "The cleaned original of one of the account's materials"
+            + " (contract 1.75.0), streamed and decrypted one piece at a time, as an attachment named after the"
+            + " material with its format's extension (filename*), no-store and nosniff: a PDF with active content"
+            + " removed (also the PDF assembled from an image set), or a text or Markdown file unchanged. It is the"
+            + " current version's when that version has one, else the ready version's; never a superseded or"
+            + " discarded version's. No Range. request.not_found (404) for any other id, and for a material with no"
+            + " original (its first version not cleaned yet, or failed before);" + SESSION_SUMMARY,
+            parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER,
+                    description = "The session token", schema = @Schema(type = "string")),
+            responses = @ApiResponse(responseCode = "200", description = "The cleaned original, as an attachment",
+                    content = {
+                        @Content(mediaType = MediaType.APPLICATION_PDF_VALUE,
+                                schema = @Schema(type = "string", format = "binary")),
+                        @Content(mediaType = "text/plain;charset=utf-8",
+                                schema = @Schema(type = "string", format = "binary")),
+                        @Content(mediaType = "text/markdown;charset=utf-8",
+                                schema = @Schema(type = "string", format = "binary"))}))
+    void original(@Parameter(description = "The material's id", schema = @Schema(type = "string", format = "uuid"))
+                  @PathVariable("id") String id,
+                  @Parameter(hidden = true) HttpServletResponse response) throws IOException {
+        Materials.Original original = parse(id).flatMap(materials::original)
+                .orElseThrow(() -> new ApiException(ApiProblem.forStatus(404)));
+        response.setStatus(HttpStatus.OK.value());
+        response.setContentType(original.mediaType());
+        response.setContentLengthLong(original.size());
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, ContentDispositions.attachment(original.fileName()));
+        response.setHeader(HttpHeaders.CACHE_CONTROL, CacheControl.noStore().getHeaderValue());
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        UUID owner = OwnerContext.require();
+        try (OutputStream out = response.getOutputStream()) {
+            original.writeTo(out);
+        } catch (IOException | RuntimeException aborted) {
+            // The client went away mid-stream (a cancelled download), or a piece could not be read after the headers
+            // went (a deletion meanwhile): the answer is committed, so no problem is written into it.
+            log.atInfo().addKeyValue("ownerId", owner).addKeyValue("materialId", id)
+                    .addKeyValue("fileId", original.fileId()).log("material.original_aborted");
+            return;
+        }
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("materialId", id)
+                .addKeyValue("fileId", original.fileId())
+                .addKeyValue("format", original.format()).addKeyValue("sizeBytes", original.size())
+                .log("material.original_served");
     }
 
     @Schema(name = "ReportSection", requiredProperties = {"level", "title", "page"})

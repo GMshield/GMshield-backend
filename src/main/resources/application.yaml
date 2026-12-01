@@ -121,6 +121,13 @@ gmshield:
   # run again (a restart, a failure, or a one-shot pass that did not run); the first time right after the start.
   library:
     deletion-sweep-every: ${GMSHIELD_SYSTEM_DELETION_SWEEP_EVERY:10m}
+  # The data export (exports module, Story 8.6 part B), Spring durations: how often the exports still preparing are
+  # passed again (a restart, a failure, or a one-shot pass that did not run) and those past their time removed, the
+  # first time right after the start; and how long an export is kept after it was asked for (one complete download
+  # removes it before). DataExports refuses a start unless keep-for is positive.
+  exports:
+    sweep-every: ${GMSHIELD_EXPORT_SWEEP_EVERY:1m}
+    keep-for: ${GMSHIELD_EXPORT_KEEP_FOR:24h}
   # Ingestion (materials module, Story 1.15): a version may have at most steps-per-page x its pages + 1 steps; a report
   # whose next steps would pass that fails the version with ingestion.too_many_steps. IngestionSettings refuses a
   # start unless 1 <= steps-per-page <= 100.

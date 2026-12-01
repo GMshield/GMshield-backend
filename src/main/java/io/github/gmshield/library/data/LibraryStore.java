@@ -293,4 +293,10 @@ public interface LibraryStore {
      * transaction, which must exist.
      */
     int deleteRollsOf(UUID shieldId);
+
+    /**
+     * The current owner's rolls of every Shield (Story 8.6 part B: the data export), oldest stored first (ascending id,
+     * a UUID v7), only those after the roll {@code after} in that order when it is given, at most {@code limit}.
+     */
+    List<RollRow> ownerRolls(UUID after, int limit);
 }

@@ -113,6 +113,20 @@ public class Shields {
     }
 
     /**
+     * As {@link #shields}, by cursor only and read-only (Story 8.6 part B: the data export never writes): a campaign
+     * with no Shield lists none, and no unnamed first one is made.
+     */
+    public Optional<ShieldPage> existingShields(UUID campaignId, UUID cursor, int limit) {
+        Library.checkLimit(limit);
+        return reading(() -> store.findCampaign(campaignId).map(campaign -> {
+            List<ShieldRow> found = store.shields(campaign.id(), cursor, limit + 1);
+            List<ShieldRow> page = found.size() > limit ? found.subList(0, limit) : found;
+            UUID next = found.size() > limit ? page.getLast().id() : null;
+            return new ShieldPage(page.stream().map(this::open).toList(), next, store.shieldCount(campaign.id()));
+        }));
+    }
+
+    /**
      * The owner's Shield {@code shieldId} of the campaign {@code campaignId}; empty for an unknown or malformed id,
      * another owner's, a Shield of another campaign or one of a campaign being deleted.
      */

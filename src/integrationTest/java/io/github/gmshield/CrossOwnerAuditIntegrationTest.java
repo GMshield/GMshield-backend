@@ -2,6 +2,7 @@ package io.github.gmshield;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.gmshield.exports.service.DataExports;
 import io.github.gmshield.vault.service.Vault;
 import java.util.List;
 import java.util.Map;
@@ -35,7 +36,7 @@ import org.springframework.test.context.ActiveProfiles;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
             "gmshield.materials.upload-sweep.enabled=false", "gmshield.materials.version-removal-sweep.enabled=false",
-            "gmshield.library.deletion-sweep.enabled=false", "gmshield.materials.index-retry-sweep.enabled=false",
+            "gmshield.library.deletion-sweep.enabled=false", "gmshield.exports.sweep.enabled=false", "gmshield.materials.index-retry-sweep.enabled=false",
             "gmshield.files.dir=${java.io.tmpdir}/gmshield-cross-owner-it",
             "gmshield.conversations.keep-alive=400ms", "gmshield.conversations.poll=100ms",
             "spring.datasource.hikari.maximum-pool-size=4"})
@@ -51,13 +52,15 @@ class CrossOwnerAuditIntegrationTest {
     private StringRedisTemplate redis;
     @Autowired
     private Vault vault;
+    @Autowired
+    private DataExports exports;
 
     private PostgresCrossOwnerAuditStores stores;
     private CrossOwnerAuditFlowTest audit;
 
     @BeforeEach
     void start() {
-        stores = new PostgresCrossOwnerAuditStores(jdbc, redis, vault);
+        stores = new PostgresCrossOwnerAuditStores(jdbc, redis, vault, exports);
         audit = CrossOwnerAuditFlowTest.against(port, stores);
         audit.start();
     }

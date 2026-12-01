@@ -426,6 +426,18 @@ class JpaConversationStore implements ConversationStore {
     }
 
     @Override
+    public List<TurnRow> turnPage(UUID conversationId, int offset, int limit) {
+        if (limit < 1) {
+            return List.of();
+        }
+        List<TurnEntity> turns = em().createQuery("select t from Turn t where t.conversationId = :conversation"
+                        + " order by t.createdAt, t.id", TurnEntity.class).setParameter("conversation", conversationId)
+                .setFirstResult(Math.max(offset, 0)).setMaxResults(limit).getResultList();
+        Map<UUID, Set<UUID>> off = materialsOff(turns.stream().map(TurnEntity::id).toList());
+        return turns.stream().map(turn -> turn.row(off.getOrDefault(turn.id(), Set.of()))).toList();
+    }
+
+    @Override
     public List<TurnRow> turnsOf(UUID conversationId) {
         List<TurnEntity> turns = em().createQuery("select t from Turn t where t.conversationId = :conversation"
                         + " order by t.createdAt, t.id", TurnEntity.class).setParameter("conversation", conversationId)

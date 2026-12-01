@@ -1,5 +1,6 @@
 package io.github.gmshield;
 
+import io.github.gmshield.exports.service.DataExports;
 import io.github.gmshield.jobs.data.JobStream;
 import io.github.gmshield.jobs.service.Lane;
 import io.github.gmshield.vault.service.Vault;
@@ -51,11 +52,13 @@ final class PostgresCrossOwnerAuditStores implements CrossOwnerAuditStores {
     private final JdbcClient jdbc;
     private final StringRedisTemplate redis;
     private final Vault vault;
+    private final DataExports exports;
 
-    PostgresCrossOwnerAuditStores(JdbcClient jdbc, StringRedisTemplate redis, Vault vault) {
+    PostgresCrossOwnerAuditStores(JdbcClient jdbc, StringRedisTemplate redis, Vault vault, DataExports exports) {
         this.jdbc = jdbc;
         this.redis = redis;
         this.vault = vault;
+        this.exports = exports;
     }
 
     /**
@@ -177,6 +180,11 @@ final class PostgresCrossOwnerAuditStores implements CrossOwnerAuditStores {
                 .param("owners", List.copyOf(owners))
                 .query((row, number) -> new Search(row.getObject("id", UUID.class),
                         row.getObject("owner_id", UUID.class), row.getObject("campaign_id", UUID.class))).list();
+    }
+
+    @Override
+    public void prepareExport(UUID ownerId, UUID exportId) {
+        exports.run(ownerId, exportId);
     }
 
     /** A name of the schema, quoted (each comes from {@code information_schema}). */

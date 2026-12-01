@@ -21,6 +21,8 @@ import io.github.gmshield.conversations.data.InMemoryBalanceCheckStore;
 import io.github.gmshield.conversations.data.InMemoryRuleCheckStore;
 import io.github.gmshield.conversations.data.InMemorySearchStore;
 import io.github.gmshield.conversations.data.InMemoryTurnReferenceStore;
+import io.github.gmshield.exports.data.InMemoryDataExportStore;
+import io.github.gmshield.exports.service.DataExports;
 import io.github.gmshield.jobs.data.InMemoryJobStorage;
 import io.github.gmshield.jobs.data.InMemoryJobStream;
 import io.github.gmshield.jobs.data.JobMemoryStores;
@@ -382,6 +384,8 @@ class CrossOwnerAuditFlowTest {
             route("GET", "/api/v1/materials/{id}/pages/{page}", "id", "material", "page", "1").query("ground=review"),
             route("GET", "/api/v1/materials/{id}/pages/{page}/picture", "id", "material", "page", "1")
                     .query("ground=review").headers("Accept", "image/webp"),
+            // Story 8.6 part A: the cleaned original, streamed.
+            route("GET", "/api/v1/materials/{id}/original", "id", "material").headers("Accept", "application/pdf"),
             route("DELETE", "/api/v1/materials/{id}/versions/{versionId}", "id", "material", "versionId",
                     "superseded").own("id"),
             // searches
@@ -404,11 +408,20 @@ class CrossOwnerAuditFlowTest {
                     "page", "1"),
             route("GET", "/api/v1/turns/{turnId}/references/{number}/pages/{page}/picture", "turnId", "turn",
                     "number", "1", "page", "1").headers("Accept", "image/webp"),
+            // Story 8.6 part B: the account's ready data export, downloaded once (CONSUMED).
+            route("GET", "/api/v1/account/exports/{id}/file", "id", "export").headers("Accept", "application/zip"),
             // uploads (an image of the set, still open)
             route("HEAD", "/api/v1/uploads/{id}", "id", "upload").headers(TUS_HEADER),
             route("PATCH", "/api/v1/uploads/{id}", "id", "upload").tusPart().headers(TUS_HEADER),
             route("POST", "/api/v1/uploads/{id}/completion", "id", "upload")
                     .json("{\"sha256\":\"" + HexFormat.of().formatHex(sha256(PART)) + "\"}").headers(TUS_HEADER));
+
+    /**
+     * Routes that a complete read by the owner uses up (Story 8.6 part B: one download removes the export). The owner
+     * never reads them before or during the audit; the main test downloads the export once at its end, which proves it
+     * was live and that B's requests left it.
+     */
+    static final Set<String> CONSUMED = Set.of("GET /api/v1/account/exports/{id}/file");
 
     @TestConfiguration(proxyBeanMethods = false)
     @Import({LibraryTestStores.class, MaterialTestStores.class, JobMemoryStores.class, ConversationTestStores.class})
@@ -496,6 +509,10 @@ class CrossOwnerAuditFlowTest {
     private InMemoryRuleCheckStore ruleChecks;
     @Autowired
     private InMemoryBalanceCheckStore balanceChecks;
+    @Autowired
+    private InMemoryDataExportStore dataExports;
+    @Autowired
+    private DataExports exports;
     /** The passage each GM's finished drafts cite (Story 7.6 part B). */
     private final Map<UUID, UUID> drafted = new HashMap<>();
     @Autowired
@@ -559,7 +576,7 @@ class CrossOwnerAuditFlowTest {
                     library, deletions, scopes, knowledge, records, ontology, artifactVersions, artifactIndex,
                     artifactReferences, recordRelations, artifactShares, materials,
                     uploads, index, conversations, references, searches, ruleChecks, balanceChecks, clock,
-                    vault), START);
+                    vault, dataExports, exports), START);
         }
         stores.start();
     }
@@ -610,6 +627,11 @@ class CrossOwnerAuditFlowTest {
         softly.assertAll();
         assertUnchanged(a, readBefore);
         assertNoneOfTheirs(b, a);
+        // Story 8.6 part B: A's export was live and B's requests left it; A's one download then uses it up.
+        Request exportFile = new Request("GET", "/api/v1/account/exports/" + a.get("export") + "/file", null,
+                List.of());
+        assertThat(send(a.gm(), exportFile).status()).isEqualTo(200);
+        assertThat(code(send(a.gm(), exportFile))).isEqualTo("request.not_found");
     }
 
     // --- body and header ids
@@ -1119,6 +1141,13 @@ class CrossOwnerAuditFlowTest {
         items.put("waitingTurn", json(waiting).path("id").asString());
         items.put("rulesConversation", json(waiting).path("conversationId").asString());
 
+        // Story 8.6 part B: a ready export of A's data, prepared as the sweep would.
+        HttpResponse<String> exported = send(gm, "POST", "/api/v1/account/export", "{\"language\":\"pt-BR\"}");
+        assertThat(exported.statusCode()).as(exported.body()).isEqualTo(202);
+        items.put("export", json(exported).path("id").asString());
+        stores.prepareExport(gm.id(), UUID.fromString(items.get("export")));
+        assertThat(json(get(gm, "/api/v1/account/export")).path("state").asString()).isEqualTo("ready");
+
         items.put("systemVersion", version(gm, "/api/v1/systems/" + system));
         items.put("recordTypeVersion", version(gm, "/api/v1/record-types/" + items.get("recordType")));
         items.put("recordVersion", version(gm, "/api/v1/systems/" + system + "/records/" + items.get("record")));
@@ -1136,7 +1165,7 @@ class CrossOwnerAuditFlowTest {
         // Each id is live: A's own reads of the audited routes answer 200.
         SoftAssertions softly = new SoftAssertions();
         for (Route route : ROUTES) {
-            if (route.method().equals("GET") || route.method().equals("HEAD")) {
+            if ((route.method().equals("GET") || route.method().equals("HEAD")) && !CONSUMED.contains(route.key())) {
                 Answer read = send(gm, request(route, world.items(), world.items()));
                 softly.assertThat(read.status()).as("%s for its owner: %s", route.key(), read.body()).isEqualTo(200);
             }
@@ -1236,7 +1265,8 @@ class CrossOwnerAuditFlowTest {
         }
         if (world.get("turn") != null) {
             for (Route route : ROUTES) {
-                if (route.method().equals("GET") || route.method().equals("HEAD")) {
+                if ((route.method().equals("GET") || route.method().equals("HEAD"))
+                        && !CONSUMED.contains(route.key())) {
                     Request request = request(route, world.items(), world.items());
                     read.put(route.method() + " " + request.path(), send(world.gm(), request).toString());
                 }

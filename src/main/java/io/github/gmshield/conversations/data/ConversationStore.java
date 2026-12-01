@@ -192,6 +192,12 @@ public interface ConversationStore {
     List<TurnRow> turnsOf(UUID conversationId);
 
     /**
+     * One page of the current owner's turns of a conversation (Story 8.6 part B: the data export), oldest first,
+     * dismissed ones included: the first {@code offset} skipped, at most {@code limit}.
+     */
+    List<TurnRow> turnPage(UUID conversationId, int offset, int limit);
+
+    /**
      * Deletes the current owner's turn with its event batches (its references must be gone); false when there is no
      * such turn.
      */

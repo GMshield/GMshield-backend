@@ -50,6 +50,10 @@ gmshield:
     # Nor the warm-up at start (backend warm-up, 2026-12-01): it reads the database.
     warm-up:
       enabled: false
+  # Nor does the data export's sweep, nor its one-shot passes (Story 8.6 part B): the tests run them.
+  exports:
+    sweep:
+      enabled: false
   # Nor the conversations' warm-up at start (backend warm-up, 2026-12-01): it reads the database.
   conversations:
     warm-up:

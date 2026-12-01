@@ -127,6 +127,8 @@ class JpaLibraryStore implements LibraryStore {
             + " and r.shieldId = :shield";
     private static final String ROLL_COUNT = "select count(r) from LibraryRoll r where r.shieldId = :shield";
     private static final String ROLLS_OF = "select r from LibraryRoll r where r.shieldId in :shields";
+    private static final String OWNER_ROLLS = "select r from LibraryRoll r order by r.id";
+    private static final String OWNER_ROLLS_AFTER = "select r from LibraryRoll r where r.id > :after order by r.id";
 
     private final ObjectProvider<EntityManagerFactory> factory;
     private volatile EntityManager shared;
@@ -577,6 +579,19 @@ class JpaLibraryStore implements LibraryStore {
         }
         return query.setParameter("shield", shieldId).setMaxResults(limit).getResultList().stream()
                 .map(RollEntity::row).toList();
+    }
+
+    @Override
+    public List<RollRow> ownerRolls(UUID after, int limit) {
+        if (limit < 1) {
+            return List.of();
+        }
+        TypedQuery<RollEntity> query = em().createQuery(after == null ? OWNER_ROLLS : OWNER_ROLLS_AFTER,
+                RollEntity.class).setMaxResults(limit);
+        if (after != null) {
+            query.setParameter("after", after);
+        }
+        return query.getResultList().stream().map(RollEntity::row).toList();
     }
 
     @Override

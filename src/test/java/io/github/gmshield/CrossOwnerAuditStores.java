@@ -78,4 +78,10 @@ interface CrossOwnerAuditStores {
 
     /** The searches of {@code owners} at least. */
     List<Search> searches(Collection<UUID> owners);
+
+    /**
+     * Runs the pass of the owner's data export {@code exportId} (Story 8.6 part B), as the sweep would, so the export is
+     * ready: the audit's sweeps are off.
+     */
+    void prepareExport(UUID ownerId, UUID exportId);
 }
