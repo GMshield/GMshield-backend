@@ -155,7 +155,7 @@ class EmailChangeIntegrationTest {
         String email = "it-mail-" + suffix + "@example.test";
         String newEmail = "it-mail-novo-" + suffix + "@example.test";
         String username = "mail_" + suffix;
-        Account answered = signUp.signUp(username, email, PHRASE, true, Language.PT_BR);
+        Account answered = signUp.signUp(username, email, PHRASE, true, Language.PT_BR, null);
         Sessions.Grant session = signUp.confirm(link(CONFIRM_LINK, email), PHRASE);
 
         emailChange.request(sessions.account(session.token()), newEmail, PHRASE, "en");
@@ -181,8 +181,8 @@ class EmailChangeIntegrationTest {
         assertThat(redis.hasKey(key)).isFalse();
         assertThat(outbox.latest(email).orElseThrow().kind()).isEqualTo("email_changed");
         assertCode(() -> sessions.account(session.token()), "session.renewal_required");
-        assertThat(passwordSignIn.signIn(newEmail, PHRASE).session()).isPresent();
-        assertCode(() -> passwordSignIn.signIn(email, PHRASE), "request.credentials_wrong");
+        assertThat(passwordSignIn.signIn(newEmail, PHRASE, null).session()).isPresent();
+        assertCode(() -> passwordSignIn.signIn(email, PHRASE, null), "request.credentials_wrong");
         assertCode(() -> emailChange.confirm(token, "en"), "request.email_change_invalid");
     }
 
@@ -192,7 +192,7 @@ class EmailChangeIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "it-race-" + suffix + "@example.test";
         String newEmail = "it-race-novo-" + suffix + "@example.test";
-        Account answered = signUp.signUp("race_" + suffix, email, PHRASE, true, Language.PT_BR);
+        Account answered = signUp.signUp("race_" + suffix, email, PHRASE, true, Language.PT_BR, null);
         Sessions.Grant session = signUp.confirm(link(CONFIRM_LINK, email), PHRASE);
         emailChange.request(sessions.account(session.token()), newEmail, PHRASE, "pt-BR");
         String token = link(EMAIL_LINK, newEmail);

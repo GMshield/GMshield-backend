@@ -52,8 +52,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * whatever the account.
  *
  * <p>All of it exists only while the switch {@code GMSHIELD_PASSWORD_SIGN_UP} is on; otherwise every route answers
- * {@code request.sign_up_closed} (404). The rate counters of Story 8.5 go in front of {@link #signUp},
- * {@link #resend} and {@link #confirm}.
+ * {@code request.sign_up_closed} (404). Story 8.5's {@link Guard} goes in front of {@link #signUp} (the accepted
+ * sign-ups of one client address, and the day total of mails) and {@link #resend} (the day total); the mails
+ * themselves are limited per address by the {@link GuardedMailer}.
  */
 @Service
 public class SignUp {
@@ -92,12 +93,13 @@ public class SignUp {
     private final Vault vault;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final Clock clock;
+    private final Guard guard;
 
     @SuppressWarnings("java:S107") // the collaborators of one flow, each used by it
     SignUp(@Value("${gmshield.sign-up.password:false}") String open, Accounts accounts, PasswordRules passwords,
            AccountConfirmationStore confirmations, SignUpPendingStore pendings, AccountMails mails, Mailer mailer, Sessions sessions, Library library,
            AuditLog audit, Vault vault, ObjectProvider<PlatformTransactionManager> transactions,
-           ObjectProvider<Clock> clock) {
+           ObjectProvider<Clock> clock, Guard guard) {
         this.open = switchOn(open);
         this.accounts = accounts;
         this.passwords = passwords;
@@ -111,6 +113,7 @@ public class SignUp {
         this.vault = vault;
         this.transactions = transactions;
         this.clock = clock.getIfAvailable(Clock::systemUTC);
+        this.guard = guard;
     }
 
     /** Whether password sign-up is open (the switch {@code GMSHIELD_PASSWORD_SIGN_UP}). */
@@ -126,8 +129,22 @@ public class SignUp {
      * @return the account the answer concerned (created, retaken, or the one the address has), as it was once
      *     answered, for {@link #pending}; never sent to anyone
      */
-    public Account signUp(String username, String email, String password, boolean termsAccepted, Language language) {
+    public Account signUp(String username, String email, String password, boolean termsAccepted, Language language,
+                          ClientAddress client) {
         requireOpen();
+        // The guard (Story 8.5) before anything about the username or the address is read.
+        guard.checkMailDay();
+        Instant counted = guard.checkRequest(Guard.SIGN_UP, client);
+        try {
+            return answer(username, email, password, termsAccepted, language);
+        } catch (ApiException refused) {
+            // Refused for its input (or a race): the request gives its unit back.
+            guard.requestRefused(Guard.SIGN_UP, client, counted);
+            throw refused;
+        }
+    }
+
+    private Account answer(String username, String email, String password, boolean termsAccepted, Language language) {
         if (!Usernames.valid(username)) {
             throw new ApiException(AccountProblems.USERNAME_INVALID);
         }
@@ -171,8 +188,14 @@ public class SignUp {
             return toKnownAddress(accounts.byEmail(address), address, username, passwordHash, language)
                     .orElseThrow(() -> new IllegalStateException("a password account's address was taken, then not found"));
         }
-        log.atInfo().addKeyValue("accountId", accountId).addKeyValue("outcome", "created").log("sign_up.answered");
-        mailer.send(mails.confirmation(address, username, token, language));
+        // A new account's link is written with it, before its mail is reserved (Story 8.5): when the mail is held back,
+        // "Enviar de novo" sends a fresh link later.
+        boolean may = guard.mayMail(address, OutgoingMail.CONFIRMATION);
+        log.atInfo().addKeyValue("accountId", accountId).addKeyValue("outcome", may ? "created" : "created_held")
+                .log("sign_up.answered");
+        if (may) {
+            mailer.send(mails.confirmation(address, username, token, language).asReserved());
+        }
         return created.get();
     }
 
@@ -197,6 +220,7 @@ public class SignUp {
      */
     public void resend(String pending, Language language) {
         requireOpen();
+        guard.checkMailDay();
         if (!Tokens.wellFormed(pending)) {
             throw pendingInvalid("malformed");
         }
@@ -222,6 +246,11 @@ public class SignUp {
                     if (current.get().sealVersion() != found.sealVersion()) {
                         return new Resend(null, "superseded");
                     }
+                    // Reserved before the link is written (Story 8.5): a mail held back writes no link, so the last
+                    // link sent keeps working.
+                    if (!guard.mayMail(current.get().email(), OutgoingMail.CONFIRMATION)) {
+                        return new Resend(current.get(), "held");
+                    }
                     confirmations.replace(new AccountConfirmation(accountId, linkHash(token), now.plus(LINK_LIFETIME)));
                     return new Resend(current.get(), "link_replaced");
                 })), "a resend decides");
@@ -230,8 +259,11 @@ public class SignUp {
             throw pendingInvalid(decided.outcome());
         }
         log.atInfo().addKeyValue("accountId", accountId).addKeyValue("outcome", decided.outcome()).log("sign_up.resent");
+        if ("held".equals(decided.outcome())) {
+            return;
+        }
         if (unconfirmed(account)) {
-            mailer.send(mails.confirmation(account.email(), account.username(), token, language));
+            mailer.send(mails.confirmation(account.email(), account.username(), token, language).asReserved());
         } else {
             mailer.send(mails.accountExists(account.email(), account, language));
         }
@@ -323,6 +355,12 @@ public class SignUp {
                 return existing;
             }
             Account unconfirmed = current.getFirst();
+            if (!guard.mayMail(address, OutgoingMail.CONFIRMATION)) {
+                // Held back (Story 8.5): the account is not retaken, so its last link and password still confirm it.
+                log.atInfo().addKeyValue("accountId", unconfirmed.id()).addKeyValue("outcome", "held")
+                        .log("sign_up.answered");
+                return Optional.of(unconfirmed);
+            }
             String token = Tokens.newToken();
             Instant now = clock.instant();
             Optional<Account> retaken = OwnerContext.callAs(unconfirmed.id(), () -> new TransactionTemplate(
@@ -335,7 +373,7 @@ public class SignUp {
             if (retaken.isPresent()) {
                 log.atInfo().addKeyValue("accountId", unconfirmed.id()).addKeyValue("outcome", "address_unconfirmed")
                         .log("sign_up.answered");
-                mailer.send(mails.confirmation(address, username, token, language));
+                mailer.send(mails.confirmation(address, username, token, language).asReserved());
                 return retaken;
             }
             current = accounts.byEmail(address);

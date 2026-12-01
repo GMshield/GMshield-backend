@@ -8,6 +8,8 @@ import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.ApiProblem;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.headers.Header;
+import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -160,7 +162,12 @@ class AccountController {
             + " account ends and a new one starts, and a notice is mailed to the account's address."
             + " request.password_not_set (400) for an account that signs in only with Google; then"
             + " request.password_too_short, request.password_too_long or request.password_breached for the new one;"
-            + " then request.current_password_wrong (400). Nothing changes on a refusal")
+            + " then request.current_password_wrong (400). Nothing changes on a refusal",
+            responses = {@ApiResponse(responseCode = "200", description = "Changed; the new session"),
+                @ApiResponse(responseCode = GuardDocs.TOO_MANY, description = GuardDocs.CURRENT_PASSWORD,
+                    headers = @Header(name = GuardDocs.RETRY_AFTER, description = GuardDocs.RETRY_AFTER_DESCRIPTION,
+                            schema = @Schema(type = "integer")),
+                    content = @Content(mediaType = GuardDocs.PROBLEM_MEDIA_TYPE, schema = @Schema(ref = GuardDocs.PROBLEM)))})
     ResponseEntity<SignInController.SessionGrant> password(
             @RequestHeader(name = SessionController.HEADER, required = false) String sessionToken,
             @RequestBody PasswordChange request) {
@@ -178,7 +185,11 @@ class AccountController {
             + " request.email_invalid, request.email_unchanged (the address it has now, ignoring case) and"
             + " request.current_password_wrong (400). Then the same 202 whatever the address: one another account holds"
             + " gets a mail that says so and no link",
-            responses = @ApiResponse(responseCode = "202", description = "Answered; nothing is said about the address"))
+            responses = {@ApiResponse(responseCode = "202", description = "Answered; nothing is said about the address"),
+                @ApiResponse(responseCode = GuardDocs.TOO_MANY, description = GuardDocs.EMAIL_CHANGE,
+                    headers = @Header(name = GuardDocs.RETRY_AFTER, description = GuardDocs.RETRY_AFTER_DESCRIPTION,
+                            schema = @Schema(type = "integer")),
+                    content = @Content(mediaType = GuardDocs.PROBLEM_MEDIA_TYPE, schema = @Schema(ref = GuardDocs.PROBLEM)))})
     ResponseEntity<Void> email(@RequestHeader(name = SessionController.HEADER, required = false) String sessionToken,
                                @RequestBody(required = false) EmailChangeRequest request) {
         Account account = sessions.account(sessionToken);

@@ -123,9 +123,9 @@ class AccountSettingsIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "it-chg-" + suffix + "@example.test";
         String username = "chg_" + suffix;
-        Account answered = signUp.signUp(username, email, PHRASE, true, Language.PT_BR);
+        Account answered = signUp.signUp(username, email, PHRASE, true, Language.PT_BR, null);
         Sessions.Grant confirmed = signUp.confirm(link(email), PHRASE);
-        Sessions.Grant other = passwordSignIn.signIn(username, PHRASE).session().orElseThrow();
+        Sessions.Grant other = passwordSignIn.signIn(username, PHRASE, null).session().orElseThrow();
         Account account = sessions.account(confirmed.token());
         settings.storePreferences(account, null, "dark");
         String setKey = "gmshield:session:account:" + answered.id();
@@ -151,8 +151,8 @@ class AccountSettingsIntegrationTest {
                         + " and account_id = ?").param(answered.id()).query(String.class).single())
                 .isEqualTo("{\"sealVersion\": 3}");
         assertThat(outbox.latest(email).orElseThrow().kind()).isEqualTo("password_changed");
-        assertCode(() -> passwordSignIn.signIn(username, PHRASE), "request.credentials_wrong");
-        assertThat(passwordSignIn.signIn(email, NEW_PHRASE).session().orElseThrow().theme()).isEqualTo("dark");
+        assertCode(() -> passwordSignIn.signIn(username, PHRASE, null), "request.credentials_wrong");
+        assertThat(passwordSignIn.signIn(email, NEW_PHRASE, null).session().orElseThrow().theme()).isEqualTo("dark");
     }
 
     private static AccountRow passwordRow() {

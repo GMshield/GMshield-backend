@@ -11,6 +11,8 @@ import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.AccountStore;
 import io.github.gmshield.accounts.data.InMemoryAccountConfirmationStore;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
+import io.github.gmshield.accounts.data.GuardStore;
+import io.github.gmshield.accounts.data.InMemoryGuardStore;
 import io.github.gmshield.accounts.data.InMemoryRecoveryStore;
 import io.github.gmshield.accounts.data.InMemoryEmailChangeStore;
 import io.github.gmshield.accounts.data.EmailChangeStore;
@@ -148,6 +150,12 @@ class SignUpFlowTest {
 
         @Bean
         @Primary
+        GuardStore inMemoryGuard(SignInFlowTest.MovableClock clock) {
+            return new InMemoryGuardStore(clock);
+        }
+
+        @Bean
+        @Primary
         SessionStore inMemorySessions(SignInFlowTest.MovableClock clock) {
             return new InMemorySessionStore(clock);
         }
@@ -190,6 +198,9 @@ class SignUpFlowTest {
 
     @Autowired
     private SignInFlowTest.MovableClock clock;
+
+    @Autowired
+    private InMemoryGuardStore guard;
 
     @Autowired
     private Vault vault;
@@ -894,7 +905,9 @@ class SignUpFlowTest {
         String session = json(confirmed).path("sessionToken").asString();
         secrets.add(session);
         assertThat(me(session).path("username").asString()).isEqualTo(ownerUsername);
-        // Once the account is active, even the earlier pending gets the "account exists" mail, as any address does.
+        // Once the account is active, even the earlier pending gets the "account exists" mail, as any address does. The
+        // address had its 3 mails of the hour (Story 8.5): its counter is forgotten, as an hour later.
+        guard.mails.clear();
         assertThat(resend(earlier, "pt-BR").statusCode()).isEqualTo(202);
         assertThat(latestMail(email).path("kind").asString()).isEqualTo("account_exists");
     }

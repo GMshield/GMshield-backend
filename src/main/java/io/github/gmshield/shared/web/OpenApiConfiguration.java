@@ -31,7 +31,7 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 public class OpenApiConfiguration {
 
-    static final String PROBLEM_SCHEMA = "Problem";
+    static final String PROBLEM_SCHEMA = ProblemBody.SCHEMA;
 
     /** A fixed server entry: without it the document would name the host of whoever asked. */
     @Bean
@@ -115,6 +115,6 @@ public class OpenApiConfiguration {
         return new ApiResponse()
                 .description("Any error")
                 .content(new Content().addMediaType(ProblemBody.MEDIA_TYPE,
-                        new MediaType().schema(new Schema<>().$ref("#/components/schemas/" + PROBLEM_SCHEMA))));
+                        new MediaType().schema(new Schema<>().$ref(ProblemBody.SCHEMA_REF))));
     }
 }

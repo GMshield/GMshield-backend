@@ -31,7 +31,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * {@code active} accounts only) and {@code account.password_changed} ({@code {sealVersion}}) is audited. After the
  * commit every session of the account ends and a new one starts, and a notice goes to the account's address in its
  * stored language, else the request's; a notice that cannot be sent is logged as {@code mail.failed} and changes nothing. Story
- * 8.5 limits the tries of the current password.
+ * 8.5 limits the tries of the current password: they count on the account's own key of the {@link Guard}, and while
+ * it waits a try is {@code request.too_many_attempts} (429) without a password check.
  */
 @Service
 public class AccountSettings {
@@ -49,10 +50,11 @@ public class AccountSettings {
     private final AuditLog audit;
     private final Vault vault;
     private final ObjectProvider<PlatformTransactionManager> transactions;
+    private final Guard guard;
 
     @SuppressWarnings("java:S107") // the collaborators of one flow, each used by it
     AccountSettings(Accounts accounts, PasswordRules passwords, Sessions sessions, AccountMails mails, Mailer mailer,
-                    AuditLog audit, Vault vault, ObjectProvider<PlatformTransactionManager> transactions) {
+                    AuditLog audit, Vault vault, ObjectProvider<PlatformTransactionManager> transactions, Guard guard) {
         this.accounts = accounts;
         this.passwords = passwords;
         this.sessions = sessions;
@@ -61,6 +63,7 @@ public class AccountSettings {
         this.audit = audit;
         this.vault = vault;
         this.transactions = transactions;
+        this.guard = guard;
     }
 
     /**
@@ -86,13 +89,18 @@ public class AccountSettings {
         }
         String checked = passwords.checked(newPassword);
         String current = currentPassword == null ? "" : currentPassword;
+        // While the account waits (Story 8.5) the password is not checked, and the try does not count.
+        guard.checkCurrentPassword(accountId);
         if (current.length() > SignUp.CONFIRM_PASSWORD_MAX_CHARS) {
             // Longer than any password a sign-up accepts: wrong, without spending Argon2 time on it.
+            guard.currentPasswordFailed(accountId);
             throw refused(accountId, "too_long", AccountProblems.CURRENT_PASSWORD_WRONG);
         }
         if (!accounts.currentPasswordMatches(accountId, PasswordRules.normalized(current))) {
+            guard.currentPasswordFailed(accountId);
             throw refused(accountId, "current_password_wrong", AccountProblems.CURRENT_PASSWORD_WRONG);
         }
+        guard.currentPasswordMatched(accountId);
         String passwordHash = vault.hashPassword(checked);
         Optional<Account> changed = Objects.requireNonNull(OwnerContext.callAs(accountId,
                 () -> new TransactionTemplate(transactions.getObject()).execute(status -> {

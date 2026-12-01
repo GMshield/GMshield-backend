@@ -7,7 +7,9 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.AccountStore;
+import io.github.gmshield.accounts.data.GuardStore;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
+import io.github.gmshield.accounts.data.InMemoryGuardStore;
 import io.github.gmshield.accounts.data.InMemorySessionStore;
 import io.github.gmshield.accounts.data.InMemorySignInAttemptStore;
 import io.github.gmshield.accounts.data.SessionStore;
@@ -117,6 +119,12 @@ class SignInFlowTest {
         @Primary
         SessionStore inMemorySessions(MovableClock clock) {
             return new InMemorySessionStore(clock);
+        }
+
+        @Bean
+        @Primary
+        GuardStore inMemoryGuard(MovableClock clock) {
+            return new InMemoryGuardStore(clock);
         }
 
         @Bean

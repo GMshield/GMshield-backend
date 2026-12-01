@@ -12,6 +12,9 @@ public record ProblemBody(
         String traceId) {
 
     public static final String MEDIA_TYPE = "application/problem+json";
+    /** The name of this shape in the OpenAPI documents, and a reference to it (for a route's own error responses). */
+    public static final String SCHEMA = "Problem";
+    public static final String SCHEMA_REF = "#/components/schemas/" + SCHEMA;
     public static final String TYPE_PREFIX = "urn:gmshield:problem:";
 
     public static ProblemBody of(ApiProblem problem, String traceId) {
