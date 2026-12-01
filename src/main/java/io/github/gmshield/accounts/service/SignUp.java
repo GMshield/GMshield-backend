@@ -120,8 +120,8 @@ public class SignUp {
 
     /**
      * A sign-up: refused inline for an invalid username, address or password, unticked terms or a username held by
-     * another account; otherwise the one answer, whatever the address (see the class). {@code server.unavailable}
-     * (503) when the mail cannot be sent; the same form again then sends a fresh link.
+     * another account; otherwise the one answer, whatever the address (see the class). The mail is sent after the
+     * answer ({@link Mailer}): whether it is sent or not, the answer is the same; "Enviar de novo" sends a fresh link.
      *
      * @return the account the answer concerned (created, retaken, or the one the address has), as it was once
      *     answered, for {@link #pending}; never sent to anyone
@@ -192,8 +192,8 @@ public class SignUp {
      * Sends the mail of a pending sign-up again, in {@code language}: an unconfirmed account gets a fresh link (24
      * hours) that replaces the old one, any other the "account exists" mail. A malformed, unknown or expired pending,
      * an account that is gone, or an unconfirmed account retaken by a later sign-up (another seal version):
-     * {@code request.pending_invalid}. A mail that cannot be sent: {@code
-     * server.unavailable} (503). The pending keeps its time to live.
+     * {@code request.pending_invalid}. The mail is sent after the answer ({@link Mailer}), which is the same whether
+     * it is sent or not. The pending keeps its time to live.
      */
     public void resend(String pending, Language language) {
         requireOpen();

@@ -30,7 +30,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * the case). Then, in one transaction as the account: the hash is replaced at the next seal version (a compare-and-set,
  * {@code active} accounts only) and {@code account.password_changed} ({@code {sealVersion}}) is audited. After the
  * commit every session of the account ends and a new one starts, and a notice goes to the account's address in its
- * stored language, else the request's; a notice that cannot be sent is logged by its code and changes nothing. Story
+ * stored language, else the request's; a notice that cannot be sent is logged as {@code mail.failed} and changes nothing. Story
  * 8.5 limits the tries of the current password.
  */
 @Service
@@ -116,12 +116,7 @@ public class AccountSettings {
         Sessions.Grant grant = sessions.start(after);
         Language language = after.language() == null ? requestLanguage
                 : Language.fromTag(after.language()).orElse(requestLanguage);
-        try {
-            mailer.send(mails.passwordChanged(after.email(), after.username(), language));
-        } catch (ApiException failed) {
-            log.atWarn().addKeyValue("accountId", accountId).addKeyValue("code", failed.problem().code())
-                    .log("account_settings.notice_failed");
-        }
+        mailer.send(mails.passwordChanged(after.email(), after.username(), language));
         return grant;
     }
 

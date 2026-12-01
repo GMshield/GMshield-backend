@@ -136,6 +136,123 @@ class SignUpPartsTest {
                 .contains("\n/confirm?token=" + token + "\n");
     }
 
+    @Test
+    void everyMailHasAnHtmlVersionWithTheHeaderTheButtonTheFallbackLinkAndTheSignature() {
+        AccountMails mails = new AccountMails("https://gmshield.example/");
+        String token = "T".repeat(43);
+        String link = "https://gmshield.example/confirm?token=" + token;
+
+        // Matrix row "HTML part": confirmation, pt-BR, with a username that must stay text.
+        OutgoingMail pt = mails.confirmation("ana@example.test", "<b>ana&\"x'", token, Language.PT_BR);
+
+        assertThat(pt.text()).contains("\n" + link + "\n");
+        assertThat(pt.html()).startsWith("<!DOCTYPE html>").contains("<html lang=\"pt-BR\">")
+                .contains(">GMshield</td>")
+                .contains("Olá, &lt;b&gt;ana&amp;&quot;x&#39;!").doesNotContain("<b>ana")
+                .contains("<a href=\"" + link + "\"").contains(">Confirmar endereço</a>")
+                .contains("Se o botão não funcionar, copie este endereço:")
+                .contains("word-break:break-all;\">" + link + "</span>")
+                .contains("digite a senha que você escolheu")
+                .contains("font-weight:700;\">GMshield</p>")
+                .contains("#FAFAFA").contains("max-width:560px").contains("border:1px solid #D0D0D0")
+                .contains("background-color:#000000").contains("color:#FFFFFF").contains("'DM Sans',Arial,sans-serif")
+                .doesNotContain("{").doesNotContain("<img").doesNotContain("<script").doesNotContain("http://");
+        // The plain text keeps the raw username: it is no HTML.
+        assertThat(pt.text()).startsWith("Olá, <b>ana&\"x'!");
+
+        OutgoingMail en = mails.confirmation("ana@example.test", "ana", token, Language.EN);
+        assertThat(en.html()).contains("<html lang=\"en\">").contains(">Confirm address</a>")
+                .contains("If the button does not work, copy this address:").contains("Hello, ana!");
+
+        Account google = new Account(UUID.randomUUID(), "ordinary", "active", true, "sub", "ana@example.test", "ana", 1);
+        Account password = new Account(UUID.randomUUID(), "ordinary", "active", true, null, "ana@example.test", "ana", 2);
+        Account both = new Account(UUID.randomUUID(), "ordinary", "active", true, "sub", "ana@example.test", "ana", 3, true);
+        // Each template's button, in both languages.
+        assertButton(mails.recovery("a@example.test", "ana", token, Language.PT_BR), "Criar nova senha",
+                "https://gmshield.example/reset-password?token=" + token);
+        assertButton(mails.recovery("a@example.test", "ana", token, Language.EN), "Set a new password",
+                "https://gmshield.example/reset-password?token=" + token);
+        assertButton(mails.emailChange("a@example.test", "ana", token, Language.PT_BR), "Confirmar novo e-mail",
+                "https://gmshield.example/confirm-email?token=" + token);
+        assertButton(mails.emailChange("a@example.test", "ana", token, Language.EN), "Confirm new email",
+                "https://gmshield.example/confirm-email?token=" + token);
+        assertButton(mails.passwordChanged("a@example.test", "ana", Language.PT_BR), "Recuperar a senha",
+                "https://gmshield.example/forgot-password");
+        assertButton(mails.passwordChanged("a@example.test", "ana", Language.EN), "Recover the password",
+                "https://gmshield.example/forgot-password");
+        for (Language language : Language.values()) {
+            String open = language == Language.EN ? "Open GMshield" : "Abrir o GMshield";
+            String site = "https://gmshield.example/";
+            for (Account account : new Account[] {google, password, both}) {
+                assertButton(mails.accountExists("a@example.test", account, language), open, site);
+            }
+            assertButton(mails.googleLinked("a@example.test", both, false, language), open, site);
+            assertButton(mails.googleLinked("a@example.test", google, true, language), open, site);
+            assertButton(mails.recoveryGoogle("a@example.test", google, language), open, site);
+            // Matrix row "No-button kinds": no button and no fallback line.
+            for (OutgoingMail plain : new OutgoingMail[] {mails.emailChanged("a@example.test", "ana", language),
+                    mails.emailChangeTaken("a@example.test", "ana", language)}) {
+                assertThat(plain.html()).as(plain.kind()).contains(">GMshield</td>").contains("font-weight:700;\">GMshield</p>")
+                        .doesNotContain("<a ").doesNotContain("border-radius:999px").doesNotContain("copie este")
+                        .doesNotContain("copy this address").doesNotContain("{");
+            }
+        }
+    }
+
+    @Test
+    void theHiddenPreheaderHoldsTheFirstParagraphAfterTheGreeting() {
+        AccountMails mails = new AccountMails("https://gmshield.example");
+        OutgoingMail confirmation = mails.confirmation("a@example.test", "<ana>", "T".repeat(43), Language.PT_BR);
+        assertThat(preheader(confirmation.html())).isEqualTo("Para ativar sua conta no GMshield, abra este link nas "
+                + "próximas 24 horas e digite a senha que você escolheu no cadastro:");
+        // No greeting: the first paragraph, escaped.
+        Account password = new Account(UUID.randomUUID(), "ordinary", "active", true, null, "a@example.test", "ana", 2);
+        assertThat(preheader(mails.accountExists("a@example.test", password, Language.EN).html()))
+                .startsWith("Someone, perhaps you, tried to create a GMshield account");
+        assertThat(preheader(mails.emailChanged("a@example.test", "ana", Language.EN).html()))
+                .startsWith("The email address of your GMshield account was just changed").doesNotContain("\n");
+        assertThat(confirmation.html()).contains("display:none").contains("mso-hide:all");
+    }
+
+    @Test
+    void everyTemplateInBothLanguagesEndsWithTheGmshieldSignature() throws Exception {
+        String[] names = {"confirmation", "recovery", "email-change", "password-changed", "account-exists-password",
+                "account-exists-google", "account-exists-both", "google-linked", "google-took-unconfirmed",
+                "recovery-google", "email-change-taken", "email-changed"};
+        for (String name : names) {
+            for (Language language : Language.values()) {
+                String path = "/accounts/mail/" + name + "." + language.tag() + ".txt";
+                try (java.io.InputStream resource = AccountMails.class.getResourceAsStream(path)) {
+                    assertThat(resource).as(path).isNotNull();
+                    String text = new String(resource.readAllBytes(), java.nio.charset.StandardCharsets.UTF_8)
+                            .replace("\r\n", "\n").strip();
+                    assertThat(text).as(path).endsWith("\n\nGMshield");
+                }
+            }
+        }
+        // And the HTML renders it as the signature, not as a paragraph.
+        assertThat(new AccountMails("").emailChangeTaken("a@example.test", "ana", Language.EN).html())
+                .contains("font-weight:700;\">GMshield</p>").doesNotContain("<p style=\"margin:0 0 16px 0;\">GMshield</p>");
+    }
+
+    private static String preheader(String html) {
+        int start = html.indexOf("mso-hide:all;");
+        int open = html.indexOf('>', start) + 1;
+        return html.substring(open, html.indexOf("</div>", open));
+    }
+
+    @Test
+    void aMailsToStringShowsItsKindOnly() {
+        OutgoingMail mail = new AccountMails("").confirmation("ana@example.test", "ana", "T".repeat(43), Language.EN);
+        assertThat(mail.toString()).isEqualTo("OutgoingMail[kind=confirmation]");
+    }
+
+    private static void assertButton(OutgoingMail mail, String label, String link) {
+        assertThat(mail.text()).as(mail.kind()).contains("\n" + link + "\n");
+        assertThat(mail.html()).as(mail.kind()).contains("<a href=\"" + link + "\"").contains(">" + label + "</a>")
+                .contains(">" + link + "</span>").doesNotContain("{");
+    }
+
     private static void assertCode(org.assertj.core.api.ThrowableAssert.ThrowingCallable call, String code) {
         assertThatThrownBy(call).isInstanceOfSatisfying(ApiException.class,
                 failure -> assertThat(failure.problem().code()).isEqualTo(code));

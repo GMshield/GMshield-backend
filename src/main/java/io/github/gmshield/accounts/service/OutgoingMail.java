@@ -1,12 +1,13 @@
 package io.github.gmshield.accounts.service;
 
 /**
- * One plain-text mail of accounts (Story 8.1): its kind ({@value #CONFIRMATION}, {@value #ACCOUNT_EXISTS},
+ * One mail of accounts (Story 8.1): its kind ({@value #CONFIRMATION}, {@value #ACCOUNT_EXISTS},
  * {@value #GOOGLE_LINKED} (Story 8.2), {@value #RECOVERY} or {@value #RECOVERY_GOOGLE} (Story 8.3), {@value #PASSWORD_CHANGED}, {@value #EMAIL_CHANGE}, {@value #EMAIL_CHANGE_TAKEN} or {@value #EMAIL_CHANGED} (Story 8.4)), the
- * address, the subject and the text, in the visitor's language. Its {@code toString} shows the kind only, never the
- * address or the text (which may hold a link).
+ * address, the subject, the plain text and its HTML version (the same words in the shared layout, see
+ * {@link AccountMails}), in the visitor's language. Its {@code toString} shows the kind only, never the address or the
+ * text (which may hold a link).
  */
-public record OutgoingMail(String kind, String to, String subject, String text) {
+public record OutgoingMail(String kind, String to, String subject, String text, String html) {
 
     public static final String CONFIRMATION = "confirmation";
     public static final String ACCOUNT_EXISTS = "account_exists";

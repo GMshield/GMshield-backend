@@ -27,7 +27,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>A request names an address and always gets the same answer. An {@code active} or {@code unconfirmed} account with
  * a password at that address (compared without case) gets a link; an active account that signs in only with Google
  * gets a mail that says so, with no link; an unknown address, a blocked or a deleting account gets nothing. A mail that
- * cannot be sent is logged by its code and answered the same.
+ * cannot be sent is logged as {@code mail.failed} after the answer ({@link Mailer}), which stays the same.
  *
  * <p>A link is 32 random bytes; only its keyed hash ({@code vault.tokenHash("password-recovery", token)}) is kept, in
  * Redis for {@link #LINK_LIFETIME}, beside the account id and its seal version then. A link is refused once the
@@ -105,14 +105,14 @@ public class PasswordRecovery {
             String token = Tokens.newToken();
             links.save(linkHash(token), new RecoveryStore.Recovery(account.id(), account.sealVersion()), LINK_LIFETIME);
             answered(account.id(), "link_sent");
-            send(account.id(), mails.recovery(account.email(), account.username(), token, language));
+            mailer.send(mails.recovery(account.email(), account.username(), token, language));
             return;
         }
         Optional<Account> googleOnly = known.stream().filter(account -> account.active() && !account.hasPassword())
                 .findFirst();
         if (googleOnly.isPresent()) {
             answered(googleOnly.get().id(), "google_only");
-            send(googleOnly.get().id(), mails.recoveryGoogle(googleOnly.get().email(), googleOnly.get(), language));
+            mailer.send(mails.recoveryGoogle(googleOnly.get().email(), googleOnly.get(), language));
             return;
         }
         log.atInfo().addKeyValue("outcome", known.isEmpty() ? "no_account" : "not_recoverable")
@@ -197,16 +197,6 @@ public class PasswordRecovery {
     /** An account a link may be sent for and used on: it has a password and is active or unconfirmed. */
     private static boolean recoverable(Account account) {
         return account.hasPassword() && (account.active() || Account.STATE_UNCONFIRMED.equals(account.state()));
-    }
-
-    private void send(UUID accountId, OutgoingMail mail) {
-        try {
-            mailer.send(mail);
-        } catch (ApiException failed) {
-            // The answer stays the same: a 503 would only ever come for an address that has an account.
-            log.atWarn().addKeyValue("accountId", accountId).addKeyValue("code", failed.problem().code())
-                    .log("password_recovery.mail_failed");
-        }
     }
 
     private static void answered(UUID accountId, String outcome) {
