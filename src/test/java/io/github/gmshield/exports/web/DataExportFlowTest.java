@@ -10,16 +10,27 @@ import io.github.gmshield.exports.data.DataExportRow;
 import io.github.gmshield.exports.data.InMemoryDataExportStore;
 import io.github.gmshield.exports.service.DataExports;
 import io.github.gmshield.jobs.data.MutableClock;
+import io.github.gmshield.knowledge.data.InMemoryKnowledgeStore;
+import io.github.gmshield.knowledge.data.InMemoryOntologyStore;
+import io.github.gmshield.knowledge.data.InMemoryRecordStore;
+import io.github.gmshield.knowledge.data.ProposalRow;
+import io.github.gmshield.knowledge.data.RecordRow;
+import io.github.gmshield.knowledge.data.RecordTypeRow;
+import io.github.gmshield.knowledge.data.TermAliasRow;
+import io.github.gmshield.knowledge.data.TermRow;
+import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.data.InMemoryLibraryStore;
 import io.github.gmshield.library.data.RollRow;
 import io.github.gmshield.materials.data.InMemoryMaterialStore;
 import io.github.gmshield.materials.data.MaterialRow;
+import io.github.gmshield.materials.data.MaterialSystemRow;
 import io.github.gmshield.materials.data.VersionFileRow;
 import io.github.gmshield.materials.data.VersionRow;
 import io.github.gmshield.materials.service.TestMaterials;
 import io.github.gmshield.materials.web.MaterialFlowStores;
 import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
+import io.github.gmshield.vault.service.Binding;
 import io.github.gmshield.vault.service.FileStore;
 import io.github.gmshield.vault.service.Vault;
 import java.io.ByteArrayInputStream;
@@ -41,6 +52,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
@@ -72,6 +84,8 @@ class DataExportFlowTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final String CREDENTIAL = "gmshield-test-mode-frontend-credential-not-a-secret";
     private static final Instant START = Instant.parse("2026-12-01T12:00:00Z");
+    /** A low-entropy password of at least 12 characters, not on the breached list, so Gitleaks reads no secret. */
+    private static final String PHRASE = "aaaa bbbb cccc";
     private static final String ROLL = "{\"key\":\"%s\",\"formula\":\"2d6+%d\",\"results\":[4,5],"
             + "\"label\":\"Ataque %d\",\"rolledAt\":\"2026-12-01T11:00:00Z\"}";
 
@@ -89,6 +103,12 @@ class DataExportFlowTest {
     private InMemoryLibraryStore library;
     @Autowired
     private InMemoryDataExportStore exportRows;
+    @Autowired
+    private InMemoryKnowledgeStore knowledge;
+    @Autowired
+    private InMemoryOntologyStore ontology;
+    @Autowired
+    private InMemoryRecordStore records;
     @Autowired
     private DataExports exports;
     @Autowired
@@ -336,12 +356,30 @@ class DataExportFlowTest {
         String id = json(post(gm, "/api/v1/account/export", null)).path("id").asString();
         exports.sweep();
         Map<String, byte[]> archive = unzip(download(gm, id).body());
-        for (String list : List.of("artifacts.json", "conversations.json", "materials.json", "rolls.json")) {
+        for (String list : List.of("artifacts.json", "conversations.json", "materials.json", "rolls.json",
+                "records.json")) {
             JsonNode read = JSON.readTree(archive.get(list));
             assertThat(read.isArray()).as(list).isTrue();
             assertThat(read.size()).as(list).isZero();
         }
-        assertThat(text(archive, "LEIA-ME.md")).contains("Você não tem materiais.");
+        assertThat(text(archive, "LEIA-ME.md")).contains("Você não tem materiais.").contains("`account.json`")
+                .contains("`systems.json`").contains("`campaigns.json`").contains("`records.json`");
+        // The starter system and campaign, with nothing approved, corrected or switched off.
+        JsonNode systems = JSON.readTree(archive.get("systems.json"));
+        assertThat(systems.size()).isEqualTo(1);
+        assertThat(systems.get(0).path("recordTypes").size()).isZero();
+        assertThat(systems.get(0).path("terms").size()).isZero();
+        JsonNode campaigns = JSON.readTree(archive.get("campaigns.json"));
+        assertThat(campaigns.size()).isEqualTo(1);
+        assertThat(campaigns.get(0).path("id").asString()).isEqualTo(gm.campaign().toString());
+        assertThat(campaigns.get(0).path("archived").asBoolean()).isFalse();
+        assertThat(campaigns.get(0).path("scope").path("materialsOff").size()).isZero();
+        // A Google account: its methods, no language or theme chosen yet.
+        JsonNode account = JSON.readTree(archive.get("account.json"));
+        assertThat(account.path("username").asString()).isNotBlank();
+        assertThat(account.path("email").asString()).endsWith("@example.test");
+        assertThat(account.path("signInMethods").toString()).isEqualTo("[\"google\"]");
+        assertThat(account.path("tier").asString()).isEqualTo("ordinary");
     }
 
     @Test
@@ -495,7 +533,387 @@ class DataExportFlowTest {
         assertThat(json(get(gm, "/api/v1/account/export")).path("state").asString()).isEqualTo("ready");
     }
 
+    // --- what the user typed in (Story 8.6 part C)
+
+    @Test
+    void anArchiveHoldsTheAccountSystemsCampaignsCorrectedRecordsOverridesAndSavedAnswers() throws Exception {
+        Both both = both();
+        Gm gm = both.gm();
+        HttpResponse<String> preferences = send(gm, "PATCH", "/api/v1/account/preferences",
+                "{\"language\":\"en\",\"theme\":\"dark\"}");
+        assertThat(preferences.statusCode()).as(preferences.body()).isEqualTo(204);
+
+        // A system with an edition and a description, two campaigns in it.
+        JsonNode systemMade = json(post(gm, "/api/v1/systems", "{\"name\":\"Tormenta\",\"edition\":\"20\","
+                + "\"description\":\"Regras da casa\"}"));
+        UUID system = UUID.fromString(systemMade.path("id").asString());
+        UUID table = UUID.fromString(json(post(gm, "/api/v1/campaigns", "{\"systemId\":\"" + system
+                + "\",\"name\":\"Mesa de quinta\"}")).path("id").asString());
+        UUID archived = UUID.fromString(json(post(gm, "/api/v1/campaigns", "{\"systemId\":\"" + system
+                + "\",\"name\":\"Mesa antiga\"}")).path("id").asString());
+
+        // Two books of the system, ready; the first read 6 records, one of them corrected.
+        UUID book = material(gm, "Livro Básico.pdf", "ready", "pdf", START.minusSeconds(500));
+        UUID other = material(gm, "Bestiário.pdf", "ready", "pdf", START.minusSeconds(400));
+        attach(gm, book, system);
+        attach(gm, other, system);
+        UUID version = versionOf(book);
+        UUID corrected = null;
+        for (int i = 0; i < 6; i++) {
+            UUID id = record(gm, version, i, "Registro " + i, i == 0);
+            if (i == 0) {
+                corrected = id;
+            }
+        }
+
+        // Two approved record types and three terms (one with an alias), from the first book.
+        UUID proposal = proposal(gm, system, book, version);
+        UUID potion = approvedType(gm, system, "Poção", "pocao", proposal);
+        UUID trap = approvedType(gm, system, "Armadilha", "armadilha", proposal);
+        List<UUID> termIds = new ArrayList<>();
+        for (String name : List.of("PV", "PM", "CD")) {
+            termIds.add(term(gm, system, name, "Definição de " + name, proposal));
+        }
+        alias(gm, system, termIds.getFirst(), "Pontos de Vida", proposal);
+
+        // An artifact of the first campaign overriding the corrected record.
+        HttpResponse<String> made = post(gm, "/api/v1/campaigns/" + table + "/artifacts",
+                "{\"recordType\":\"spell\",\"name\":\"Minha Bola de Fogo\",\"fields\":[],\"content\":\"\"}");
+        assertThat(made.statusCode()).as(made.body()).isEqualTo(201);
+        String artifact = json(made).path("id").asString();
+        HttpResponse<String> marked = send(gm, "PUT", "/api/v1/campaigns/" + table + "/artifacts/" + artifact
+                + "/override", "{\"recordId\":\"" + corrected + "\"}");
+        assertThat(marked.statusCode()).as(marked.body()).isEqualTo(200);
+
+        // The second campaign: a party of 4 at level 5, the second book off, then archived.
+        HttpResponse<String> party = send(gm, "PUT", "/api/v1/campaigns/" + archived + "/party",
+                "{\"version\":0,\"size\":4,\"level\":5}");
+        assertThat(party.statusCode()).as(party.body()).isEqualTo(200);
+        HttpResponse<String> scope = send(gm, "PUT", "/api/v1/campaigns/" + archived + "/scope",
+                "{\"version\":0,\"campaignTier\":true,\"systemTier\":true,\"otherTier\":true,"
+                        + "\"modelKnowledge\":true,\"materialsOff\":[\"" + other + "\"]}");
+        assertThat(scope.statusCode()).as(scope.body()).isEqualTo(200);
+        long campaignVersion = json(get(gm, "/api/v1/campaigns/" + archived)).path("version").asLong();
+        HttpResponse<String> archiving = send(gm, "PATCH", "/api/v1/campaigns/" + archived,
+                "{\"version\":" + campaignVersion + ",\"archived\":true}");
+        assertThat(archiving.statusCode()).as(archiving.body()).isEqualTo(200);
+
+        // A saved answer and one not saved.
+        UUID conversation = as(gm.id(), () -> TestTurns.conversation(conversations, gm.id(), table, "questions",
+                START.minusSeconds(100)));
+        UUID saved = as(gm.id(), () -> TestTurns.answered(conversations, vault, gm.id(), conversation, "Salva?",
+                "Sim", START.minusSeconds(90)));
+        as(gm.id(), () -> TestTurns.answered(conversations, vault, gm.id(), conversation, "Não salva?", "Não",
+                START.minusSeconds(80)));
+        // Saved as the bookmark route saves it (the stored test turn has no finished job for the route's check).
+        assertThat(as(gm.id(), () -> conversations.markBookmarked(saved, START))).isTrue();
+
+        String id = json(post(gm, "/api/v1/account/export", "{\"language\":\"en\"}")).path("id").asString();
+        exports.sweep();
+        HttpResponse<byte[]> answer = download(gm, id);
+        assertThat(answer.statusCode()).isEqualTo(200);
+        Map<String, byte[]> archive = unzip(answer.body());
+        assertThat(archive).containsKeys("README.md", "account.json", "systems.json", "campaigns.json",
+                "records.json");
+
+        // account.json: both methods, the stored language and theme; no credential.
+        String accountText = text(archive, "account.json");
+        JsonNode account = JSON.readTree(accountText);
+        assertThat(account.path("username").asString()).isEqualTo(both.username());
+        assertThat(account.path("email").asString()).isEqualTo(both.email());
+        assertThat(account.path("signInMethods").toString()).isEqualTo("[\"password\",\"google\"]");
+        assertThat(account.path("tier").asString()).isEqualTo("ordinary");
+        assertThat(account.path("language").asString()).isEqualTo("en");
+        assertThat(account.path("theme").asString()).isEqualTo("dark");
+        assertThat(account.propertyNames()).containsExactly("username", "email", "signInMethods", "tier", "language",
+                "theme");
+        AccountRow row = accounts.findById(gm.id()).orElseThrow();
+        assertThat(accountText).doesNotContain(row.passwordHash()).doesNotContain(both.sub());
+
+        // systems.json: the two approved types (no core one), three terms, the edition and the description.
+        JsonNode tormenta = null;
+        for (JsonNode item : JSON.readTree(archive.get("systems.json"))) {
+            if (item.path("id").asString().equals(system.toString())) {
+                tormenta = item;
+            }
+        }
+        assertThat(tormenta).isNotNull();
+        assertThat(tormenta.path("name").asString()).isEqualTo("Tormenta");
+        assertThat(tormenta.path("edition").asString()).isEqualTo("20");
+        assertThat(tormenta.path("description").asString()).isEqualTo("Regras da casa");
+        JsonNode types = tormenta.path("recordTypes");
+        assertThat(types.size()).isEqualTo(2);
+        assertThat(List.of(types.get(0).path("id").asString(), types.get(1).path("id").asString()))
+                .containsExactlyInAnyOrder(potion.toString(), trap.toString());
+        for (JsonNode type : types) {
+            assertThat(type.path("origin").path("material").path("id").asString()).isEqualTo(book.toString());
+            assertThat(type.path("origin").path("material").path("name").asString()).isEqualTo("Livro Básico.pdf");
+            assertThat(type.path("key").asString()).isIn("pocao", "armadilha");
+        }
+        JsonNode terms = tormenta.path("terms");
+        assertThat(terms.size()).isEqualTo(3);
+        JsonNode pv = null;
+        for (JsonNode term : terms) {
+            if (term.path("name").asString().equals("PV")) {
+                pv = term;
+            }
+        }
+        assertThat(pv).isNotNull();
+        assertThat(pv.path("definition").asString()).isEqualTo("Definição de PV");
+        assertThat(pv.path("aliases").toString()).isEqualTo("[\"Pontos de Vida\"]");
+        assertThat(pv.path("origin").path("material").path("id").asString()).isEqualTo(book.toString());
+
+        // campaigns.json: the archived campaign with its party and the second book off.
+        JsonNode old = null;
+        for (JsonNode item : JSON.readTree(archive.get("campaigns.json"))) {
+            if (item.path("id").asString().equals(archived.toString())) {
+                old = item;
+            }
+        }
+        assertThat(old).isNotNull();
+        assertThat(old.path("name").asString()).isEqualTo("Mesa antiga");
+        assertThat(old.path("archived").asBoolean()).isTrue();
+        assertThat(old.path("partySize").asInt()).isEqualTo(4);
+        assertThat(old.path("partyLevel").asInt()).isEqualTo(5);
+        assertThat(old.path("system").path("id").asString()).isEqualTo(system.toString());
+        assertThat(old.path("scope").path("materialsOff").size()).isEqualTo(1);
+        assertThat(old.path("scope").path("materialsOff").get(0).path("id").asString()).isEqualTo(other.toString());
+        assertThat(old.path("scope").path("materialsOff").get(0).path("name").asString()).isEqualTo("Bestiário.pdf");
+        assertThat(old.path("scope").path("campaignTier").asBoolean()).isTrue();
+        assertThat(old.path("scope").path("systemTier").asBoolean()).isTrue();
+        assertThat(old.path("scope").path("otherTier").asBoolean()).isTrue();
+        assertThat(old.path("scope").path("modelKnowledge").asBoolean()).isTrue();
+        // The first campaign keeps the starting settings.
+        JsonNode first = null;
+        for (JsonNode item : JSON.readTree(archive.get("campaigns.json"))) {
+            if (item.path("id").asString().equals(table.toString())) {
+                first = item;
+            }
+        }
+        assertThat(first).isNotNull();
+        assertThat(first.path("scope").path("otherTier").asBoolean()).isFalse();
+        assertThat(first.path("scope").path("modelKnowledge").asBoolean()).isFalse();
+
+        // records.json: only the corrected record, with its first type and when it was corrected.
+        JsonNode recordsJson = JSON.readTree(archive.get("records.json"));
+        assertThat(recordsJson.size()).isEqualTo(1);
+        JsonNode fixed = recordsJson.get(0);
+        assertThat(fixed.path("id").asString()).isEqualTo(corrected.toString());
+        assertThat(fixed.path("name").asString()).isEqualTo("Registro 0");
+        assertThat(fixed.path("recordType").asString()).isEqualTo("spell");
+        assertThat(fixed.path("recordTypeName").asString()).isEqualTo("Spell");
+        assertThat(fixed.path("extractedType").asString()).isEqualTo("item");
+        assertThat(fixed.path("correctedAt").asString()).isEqualTo(START.minusSeconds(60).toString());
+        assertThat(fixed.path("fields").get(0).path("value").asString()).isEqualTo("Valor 0");
+        assertThat(fixed.path("system").path("id").asString()).isEqualTo(system.toString());
+
+        // artifacts.json names the overridden record.
+        JsonNode overriding = JSON.readTree(archive.get("artifacts.json")).get(0);
+        assertThat(overriding.path("id").asString()).isEqualTo(artifact);
+        assertThat(overriding.path("overrides").path("id").asString()).isEqualTo(corrected.toString());
+        assertThat(overriding.path("overrides").path("name").asString()).isEqualTo("Registro 0");
+
+        // conversations.json: savedAt on the saved turn only.
+        JsonNode turns = JSON.readTree(archive.get("conversations.json")).get(0).path("turns");
+        assertThat(turns.get(0).path("savedAt").asString()).isEqualTo(START.toString());
+        assertThat(turns.get(1).path("savedAt").isNull()).isTrue();
+
+        // The README describes every file and names what is left out.
+        String readme = text(archive, "README.md");
+        for (String file : List.of("account.json", "systems.json", "campaigns.json", "records.json", "artifacts.json",
+                "conversations.json", "materials.json", "rolls.json", "savedAt")) {
+            assertThat(readme).as(file).contains("`" + file + "`");
+        }
+        assertThat(readme).contains("search history").contains("did not correct");
+    }
+
+    @Test
+    void longListsArePagedThroughAndASharedRecordAndAnOriginWithNoMaterialAreWritten() throws Exception {
+        Gm gm = signUp();
+        UUID starter = UUID.fromString(json(get(gm, "/api/v1/campaigns/current")).path("system").path("id")
+                .asString());
+        UUID second = UUID.fromString(json(post(gm, "/api/v1/systems", "{\"name\":\"Segundo\"}")).path("id")
+                .asString());
+
+        // 55 corrected records and 3 uncorrected ones of a book of the starter system: more than one page.
+        UUID book = material(gm, "Livro Grande.pdf", "ready", "pdf", START.minusSeconds(500));
+        attach(gm, book, starter);
+        UUID version = versionOf(book);
+        List<String> corrected = new ArrayList<>();
+        for (int i = 0; i < 58; i++) {
+            UUID id = record(gm, version, i, "Registro " + i, i < 55);
+            if (i < 55) {
+                corrected.add(id.toString());
+            }
+        }
+        // One corrected record of a book both systems share: once, under the first system of the list (newest first:
+        // the second one).
+        UUID shared = material(gm, "Livro Comum.pdf", "ready", "pdf", START.minusSeconds(400));
+        attach(gm, shared, starter);
+        attach(gm, shared, second);
+        String common = record(gm, versionOf(shared), 0, "Comum", true).toString();
+        corrected.add(common);
+
+        // 55 terms of the second system, more than one page; one approved type and one term whose proposal names no
+        // material.
+        UUID proposal = proposal(gm, second, null, null);
+        List<String> termNames = new ArrayList<>();
+        for (int i = 0; i < 55; i++) {
+            term(gm, second, "Termo " + i, "Definição " + i, proposal);
+            termNames.add("Termo " + i);
+        }
+        UUID vehicle = approvedType(gm, second, "Veículo", "veiculo", proposal);
+
+        String id = json(post(gm, "/api/v1/account/export", null)).path("id").asString();
+        exports.sweep();
+        assertThat(json(get(gm, "/api/v1/account/export")).path("state").asString()).isEqualTo("ready");
+        Map<String, byte[]> archive = unzip(download(gm, id).body());
+
+        JsonNode records = JSON.readTree(archive.get("records.json"));
+        List<String> written = new ArrayList<>();
+        records.forEach(item -> written.add(item.path("id").asString()));
+        assertThat(written).containsExactlyInAnyOrderElementsOf(corrected);
+        for (JsonNode item : records) {
+            assertThat(item.path("system").path("id").asString()).as(item.path("name").asString())
+                    .isEqualTo(item.path("id").asString().equals(common) ? second.toString() : starter.toString());
+        }
+
+        JsonNode secondSystem = null;
+        for (JsonNode item : JSON.readTree(archive.get("systems.json"))) {
+            if (item.path("id").asString().equals(second.toString())) {
+                secondSystem = item;
+            }
+        }
+        assertThat(secondSystem).isNotNull();
+        List<String> terms = new ArrayList<>();
+        secondSystem.path("terms").forEach(term -> terms.add(term.path("name").asString()));
+        assertThat(terms).containsExactlyInAnyOrderElementsOf(termNames);
+        assertThat(secondSystem.path("terms").get(0).path("origin").has("material")).isTrue();
+        assertThat(secondSystem.path("terms").get(0).path("origin").path("material").isNull()).isTrue();
+        JsonNode type = secondSystem.path("recordTypes").get(0);
+        assertThat(type.path("id").asString()).isEqualTo(vehicle.toString());
+        assertThat(type.path("origin").path("material").isNull()).isTrue();
+    }
+
     // --- helpers
+
+    /** A confirmed password account that Google then reached with the same address: both sign-in methods. */
+    private record Both(UUID id, String session, UUID campaign, String username, String email, String sub) {
+        Gm gm() {
+            return new Gm(id, session, campaign);
+        }
+    }
+
+    private Both both() throws Exception {
+        String tag = UUID.randomUUID().toString().replace("-", "").substring(0, 10);
+        // Google hosts the address, so a Google sign-in links the password account (Story 8.2 part B).
+        String email = "export-" + tag + "@gmail.com";
+        String username = "exp_" + tag;
+        Map<String, Object> signUp = new LinkedHashMap<>();
+        signUp.put("username", username);
+        signUp.put("email", email);
+        signUp.put("password", PHRASE);
+        signUp.put("termsAccepted", true);
+        signUp.put("language", "pt-BR");
+        HttpResponse<String> answered = anonymous("/api/v1/sign-up", signUp);
+        assertThat(answered.statusCode()).as(answered.body()).isEqualTo(202);
+        HttpResponse<String> mail = client.send(HttpRequest.newBuilder(uri("/api/v1/test-mode/mail/latest?to="
+                + java.net.URLEncoder.encode(email, StandardCharsets.UTF_8)))
+                .header("Authorization", "Bearer " + CREDENTIAL).GET().build(), HttpResponse.BodyHandlers.ofString());
+        assertThat(mail.statusCode()).as(mail.body()).isEqualTo(200);
+        String link = json(mail).path("link").asString();
+        Map<String, Object> confirm = new LinkedHashMap<>();
+        confirm.put("token", link.substring("/confirm?token=".length()));
+        confirm.put("password", PHRASE);
+        HttpResponse<String> confirmed = anonymous("/api/v1/sign-up/confirm", confirm);
+        assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(200);
+
+        String sub = "mexp-" + UUID.randomUUID();
+        JsonNode started = json(anonymous("/api/v1/sign-in/google", null));
+        Map<String, Object> callback = new LinkedHashMap<>();
+        callback.put("attemptToken", started.path("attemptToken").asString());
+        callback.put("state", stateOf(started));
+        callback.put("code", "stand-in." + sub + "." + email);
+        HttpResponse<String> reached = anonymous("/api/v1/sign-in/google/callback", callback);
+        assertThat(reached.statusCode()).as(reached.body()).isEqualTo(200);
+        assertThat(json(reached).path("outcome").asString()).isEqualTo("signed_in");
+        String session = json(reached).path("session").path("sessionToken").asString();
+        AccountRow row = accounts.findByEmailFingerprint(vault.fingerprint("account", "email",
+                email.toLowerCase(Locale.ROOT))).getFirst();
+        assertThat(row.googleIdFingerprint()).isNotNull();
+        assertThat(row.passwordHash()).isNotNull();
+        HttpResponse<String> current = client.send(HttpRequest.newBuilder(uri("/api/v1/campaigns/current"))
+                .header("Authorization", "Bearer " + CREDENTIAL).header("X-Session-Token", session).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        return new Both(row.id(), session, UUID.fromString(json(current).path("id").asString()), username, email,
+                sub);
+    }
+
+    private static String stateOf(JsonNode started) {
+        for (String pair : URI.create(started.path("authorizationUrl").asString()).getRawQuery().split("&")) {
+            String[] parts = pair.split("=", 2);
+            if (parts[0].equals("state")) {
+                return URLDecoder.decode(parts[1], StandardCharsets.UTF_8);
+            }
+        }
+        throw new AssertionError("no state");
+    }
+
+    private void attach(Gm gm, UUID materialId, UUID systemId) {
+        as(gm.id(), () -> {
+            materials.insertMaterialSystem(new MaterialSystemRow(Ids.newId(), gm.id(), materialId, systemId, START));
+            return null;
+        });
+    }
+
+    /** A record of the version as its extraction stores it, of the type {@code item}; corrected to a spell. */
+    private UUID record(Gm gm, UUID versionId, int ordinal, String name, boolean corrected) {
+        UUID id = Ids.newId();
+        byte[] fields = ("[{\"name\":\"Campo\",\"value\":\"Valor " + ordinal + "\"}]")
+                .getBytes(StandardCharsets.UTF_8);
+        byte[] fingerprint = vault.fingerprint("record", "name", Library.uniqueForm(name));
+        RecordRow row = new RecordRow(id, gm.id(), versionId, ordinal, 1, corrected ? "spell" : "item",
+                vault.encryptText(new Binding("record", "name", id, gm.id()), name), fingerprint,
+                vault.encrypt(new Binding("record", "fields", id, gm.id()), fields), List.of(), START.minusSeconds(600),
+                corrected ? 1 : 0, corrected ? START.minusSeconds(60) : null, corrected ? "item" : null,
+                corrected ? fingerprint : null);
+        // Straight into the store: its insert wants passages, which an export never reads.
+        records.records.put(id, row);
+        return id;
+    }
+
+    private UUID proposal(Gm gm, UUID systemId, UUID materialId, UUID versionId) {
+        UUID id = Ids.newId();
+        ontology.proposals.put(id, new ProposalRow(id, gm.id(), systemId, materialId, versionId,
+                ProposalRow.RECORD_TYPE, vault.encryptText(new Binding("proposal", "name", id, gm.id()), "Poção"),
+                vault.fingerprint("proposal", "name", "pocao"), null, new byte[0], ProposalRow.APPROVED, START,
+                1, START));
+        return id;
+    }
+
+    private UUID approvedType(Gm gm, UUID systemId, String name, String key, UUID proposalId) {
+        UUID id = Ids.newId();
+        OwnerContext.runAs(gm.id(), () -> knowledge.insertRecordTypes(List.of(new RecordTypeRow(id, gm.id(), systemId,
+                null, key, proposalId, vault.encryptText(new Binding("record_type", "name", id, gm.id()), name),
+                vault.fingerprint("record_type", "name", Library.uniqueForm(name)), 0, START))));
+        return id;
+    }
+
+    private UUID term(Gm gm, UUID systemId, String name, String definition, UUID proposalId) {
+        UUID id = Ids.newId();
+        ontology.terms.put(id, new TermRow(id, gm.id(), systemId,
+                vault.encryptText(new Binding("term", "name", id, gm.id()), name),
+                vault.fingerprint("term", "name", Library.uniqueForm(name)),
+                vault.encryptText(new Binding("term", "definition", id, gm.id()), definition), proposalId, 0, START));
+        return id;
+    }
+
+    private void alias(Gm gm, UUID systemId, UUID termId, String name, UUID proposalId) {
+        UUID id = Ids.newId();
+        ontology.aliases.put(id, new TermAliasRow(id, gm.id(), systemId, termId,
+                vault.encryptText(new Binding("term_alias", "name", id, gm.id()), name),
+                vault.fingerprint("term_alias", "name", Library.uniqueForm(name)), proposalId, START));
+    }
 
     private UUID material(Gm gm, String name, String state, String format, Instant at) {
         UUID materialId = Ids.newId();

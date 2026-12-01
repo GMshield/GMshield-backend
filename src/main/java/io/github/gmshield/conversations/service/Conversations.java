@@ -565,11 +565,14 @@ public class Conversations {
         }));
     }
 
-    /** A stored turn of a conversation's whole history (Story 8.6 part B), and whether the GM dismissed it. */
-    public record HistoryTurn(StoredTurn turn, boolean dismissed) {
+    /**
+     * A stored turn of a conversation's whole history (Story 8.6 part B), whether the GM dismissed it, and (Story 8.6
+     * part C) when the GM saved its answer ({@code turn.bookmarked_at}; null while it is not saved).
+     */
+    public record HistoryTurn(StoredTurn turn, boolean dismissed, Instant savedAt) {
         @Override
         public String toString() {
-            return "HistoryTurn[turn=" + turn + ", dismissed=" + dismissed + "]";
+            return "HistoryTurn[turn=" + turn + ", dismissed=" + dismissed + ", saved=" + (savedAt != null) + "]";
         }
     }
 
@@ -587,7 +590,8 @@ public class Conversations {
             List<TurnRow> rows = store.turnPage(conversation.id(), offset, limit);
             Set<UUID> gone = scopes.removedArtifacts(conversation.campaignId(), rows.stream()
                     .map(TurnRow::savedRecordId).filter(Objects::nonNull).collect(Collectors.toUnmodifiableSet()));
-            return rows.stream().map(row -> new HistoryTurn(stored(row, gone), row.dismissedAt() != null)).toList();
+            return rows.stream().map(row -> new HistoryTurn(stored(row, gone), row.dismissedAt() != null,
+                    row.bookmarkedAt())).toList();
         }));
     }
 

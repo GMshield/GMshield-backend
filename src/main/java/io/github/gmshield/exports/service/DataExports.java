@@ -338,6 +338,8 @@ public class DataExports {
                 .addKeyValue("artifacts", counts.artifacts).addKeyValue("versions", counts.versions)
                 .addKeyValue("conversations", counts.conversations).addKeyValue("turns", counts.turns)
                 .addKeyValue("materials", counts.materials).addKeyValue("rolls", counts.rolls)
+                .addKeyValue("systems", counts.systems).addKeyValue("campaigns", counts.campaigns)
+                .addKeyValue("records", counts.records)
                 .addKeyValue("millis", Duration.between(started, now()).toMillis()).log("export.ready");
         return true;
     }

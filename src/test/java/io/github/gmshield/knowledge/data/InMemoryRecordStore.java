@@ -118,6 +118,16 @@ public class InMemoryRecordStore implements RecordStore {
     }
 
     @Override
+    public List<RecordRow> corrected(Collection<UUID> versionIds, UUID after, int limit) {
+        UUID owner = OwnerContext.require();
+        return records.values().stream().filter(row -> row.ownerId().equals(owner)
+                && versionIds.contains(row.versionId()) && row.correctedAt() != null && !row.deleted()
+                && (after == null || row.id().compareTo(after) > 0))
+                .sorted(Comparator.comparing(RecordRow::id)).limit(Math.max(limit, 0))
+                .map(row -> withLinks(row, List.of())).toList();
+    }
+
+    @Override
     public List<UUID> passagesOf(UUID recordId) {
         return find(recordId).map(RecordRow::passageIds).orElse(List.of());
     }
