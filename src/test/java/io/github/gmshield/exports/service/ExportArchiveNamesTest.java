@@ -48,4 +48,13 @@ class ExportArchiveNamesTest {
     void aMaterialNameInTheReadmeShowsAsItself() {
         assertThat(ExportArchive.markdownText("*Livro* [1]\n# capa")).isEqualTo("\\*Livro\\* \\[1\\] \\# capa");
     }
+
+    @Test
+    void leadingAndTrailingDotsAndSpacesGoAndInnerOnesStay() {
+        assertThat(ExportArchive.trimDotsAndSpaces(". .Livro. do .Mestre. .")).isEqualTo("Livro. do .Mestre");
+        assertThat(ExportArchive.trimDotsAndSpaces(" . . ")).isEmpty();
+        assertThat(ExportArchive.trimDotsAndSpaces("")).isEmpty();
+        // Many dots and spaces with no other character: linear, unlike the regular expression it replaces.
+        assertThat(ExportArchive.trimDotsAndSpaces(". ".repeat(50_000) + "x")).isEqualTo("x");
+    }
 }

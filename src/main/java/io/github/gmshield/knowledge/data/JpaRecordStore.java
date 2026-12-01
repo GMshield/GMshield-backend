@@ -51,6 +51,10 @@ class JpaRecordStore implements RecordStore {
     private static final String VERSION_OF = "select r.versionId from Record r where r.id = :id" + EXTRACTED + LIVE;
     private static final String OF_TYPE = "select r from Record r where r.versionId in :versions"
             + " and r.recordType = :type" + LIVE;
+    private static final String CORRECTED = "select r from Record r where r.versionId in :versions"
+            + " and r.correctedAt is not null" + LIVE + " order by r.id";
+    private static final String CORRECTED_AFTER = "select r from Record r where r.versionId in :versions"
+            + " and r.correctedAt is not null and r.id > :after" + LIVE + " order by r.id";
     private static final String LINKS_OF = "select l.passageId from RecordPassage l where l.recordId = :record"
             + " order by l.passageId";
     private static final String BY_IDS = "select r from Record r where r.id in :ids" + EXTRACTED;
@@ -213,6 +217,18 @@ class JpaRecordStore implements RecordStore {
         }
         return em().createQuery(OF_TYPE, RecordEntity.class).setParameter("versions", versionIds)
                 .setParameter("type", type).getResultList().stream().map(entity -> entity.row(List.of())).toList();
+    }
+
+    @Override
+    public List<RecordRow> corrected(Collection<UUID> versionIds, UUID after, int limit) {
+        if (versionIds.isEmpty() || limit < 1) {
+            return List.of();
+        }
+        TypedQuery<RecordEntity> query = after == null
+                ? em().createQuery(CORRECTED, RecordEntity.class)
+                : em().createQuery(CORRECTED_AFTER, RecordEntity.class).setParameter("after", after);
+        return query.setParameter("versions", versionIds).setMaxResults(limit).getResultList().stream()
+                .map(entity -> entity.row(List.of())).toList();
     }
 
     @Override

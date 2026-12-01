@@ -305,10 +305,14 @@ public class DataExports {
         }
         Instant started = now();
         ExportArchive.Counts counts;
-        PieceOutputStream out = new PieceOutputStream(files, owner, fileId);
-        try {
+        long size;
+        int pieces;
+        try (PieceOutputStream out = new PieceOutputStream(files, owner, fileId)) {
             counts = archive.write(out, Language.fromTag(row.language()).orElse(Language.DEFAULT), started);
+            // Closed here (it stores the last piece) so the size and piece count are final; closing again is a no-op.
             out.close();
+            size = out.size();
+            pieces = out.pieces();
         } catch (RuntimeException failure) {
             fail(owner, exportId, fileId, failure);
             return false;
@@ -319,8 +323,7 @@ public class DataExports {
         }
         boolean ready;
         try {
-            ready = Boolean.TRUE.equals(writing(() -> store.ready(owner, exportId, fileId, out.size(), out.pieces(),
-                    now())));
+            ready = Boolean.TRUE.equals(writing(() -> store.ready(owner, exportId, fileId, size, pieces, now())));
         } catch (RuntimeException failure) {
             fail(owner, exportId, fileId, failure);
             return false;
@@ -334,10 +337,12 @@ public class DataExports {
             return false;
         }
         log.atInfo().addKeyValue("ownerId", owner).addKeyValue("exportId", exportId).addKeyValue("fileId", fileId)
-                .addKeyValue("sizeBytes", out.size()).addKeyValue("pieces", out.pieces())
+                .addKeyValue("sizeBytes", size).addKeyValue("pieces", pieces)
                 .addKeyValue("artifacts", counts.artifacts).addKeyValue("versions", counts.versions)
                 .addKeyValue("conversations", counts.conversations).addKeyValue("turns", counts.turns)
                 .addKeyValue("materials", counts.materials).addKeyValue("rolls", counts.rolls)
+                .addKeyValue("systems", counts.systems).addKeyValue("campaigns", counts.campaigns)
+                .addKeyValue("records", counts.records)
                 .addKeyValue("millis", Duration.between(started, now()).toMillis()).log("export.ready");
         return true;
     }

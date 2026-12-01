@@ -52,7 +52,8 @@ use `shared`, `library`, `materials` and `vault`), `limits` (the model setting a
 `scope`, `library` and `vault`), `knowledge` (each system's ontology, Story 4.1, and the extracted records, Story 4.2, below; it may
 use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `library` nor `materials` may use it), `artifacts` (what the GM writes and keeps in a campaign, Story 5.1, below; it may use `shared`, `vault`, `library` and `knowledge`) `accounts` (sign-in with Google, accounts and sessions, below; it may use `shared`, `vault`, `audit` and
 `library`) and, from Story 8.6 part B, `exports` (the export of an account's data, below; it may use `shared`, `vault`,
-`library`, `artifacts`, `conversations` and `materials`). `ModuleBoundaryTest` also fails the build when a class outside
+`library`, `artifacts`, `conversations`, `materials` and, from part C, `accounts`, `knowledge` and `scope`).
+`ModuleBoundaryTest` also fails the build when a class outside
 `materials` and `scope` depends on `materials.service.ScopeReads` (AD-9, Story 2.2).
 
 - **APIs.** Public under `/api/v1`, internal under `/internal/v1`, camelCase JSON.
@@ -448,8 +449,9 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
 - **Export my data (`exports`, Story 8.6 part B, public contract 1.76.0, migration V62).** LGPD's right to data
   portability: on the Account page the user asks for one ZIP archive of what they put in. A module of its own, because
   it reads four modules at once (`artifacts` already uses `conversations`, so neither `accounts` nor `artifacts` could
-  hold it without a cycle): `exports` may use `shared`, `vault`, `library`, `artifacts`, `conversations` and `materials`
-  (each `:: service`), and nothing uses it yet.
+  hold it without a cycle): `exports` may use `shared`, `vault`, `library`, `artifacts`, `conversations`, `materials`
+  and, from part C, `accounts`, `knowledge` and `scope` (each `:: service`), and nothing uses it, so there is no
+  cycle.
   - **Routes** (under `LibraryOwnerFilter`, so the owner is the session's account; every answer `no-store`):
     `POST /api/v1/account/export` (body optional `{language: pt-BR|en}`, the README's; 202 with the export),
     `GET /api/v1/account/export` (the export, or `request.not_found` when there is none) and
@@ -467,8 +469,10 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     that fails marks it `failed` and keeps no file. Two passes of one export never run at once in this backend.
   - **Writing and reading** (`ExportArchive`, `PieceOutputStream`): the ZIP is written into a stream that stores
     encrypted 4 MiB pieces through `FileStore` as it fills, so memory holds one piece plus the deflater, whatever the
-    library's size; every list is read a page at a time (only the campaigns' ids and names, each artifact's folder and
-    the version numbers written there, and an account's Shield names when it has rolls, are kept). The archive is read
+    library's size; every list is read a page at a time. While it writes it keeps the system list and ids, nothing else
+    (the systems' and campaigns' fields, each artifact's folder and the version numbers written there, the ids of the
+    corrected records written, and an account's Shield names when it has rolls); the system list and the record ids
+    grow with the library. The archive is read
     back piece by piece as part A's original is (`DataExportIntegrationTest` writes and serves 320 MiB in the 512 MiB
     test heap). The download is an attachment `gmshield-export-<date it was asked for>.zip` with `Content-Length`,
     `application/zip`, `no-store` and `nosniff`; no `Range`. Once the whole archive was written to the client, the file
@@ -479,18 +483,33 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     one artifact writes it (`artifacts.service.ArtifactMarkdown`, not `ArtifactExports` and its gate), the folder names
     made safe (NFC, no character a file system refuses, at most 60 code points, no Windows device name) and unique
     (`Name (2)`); `artifacts.json` (every artifact the account owns, Shield notes included and none shared into a
-    campaign, with every version oldest first: fields, content, date and file; its campaign, system, Shield and
-    references), `conversations.json` (every conversation of every campaign, archived ones too, with all its turns
-    oldest first through `Conversations.turnPage`, dismissed ones marked: question, answer text, references as stored,
-    quotes from books included), `materials.json` (`MaterialExports`: name, state, kind, format, size, systems and
+    campaign, with every version oldest first: fields, content, date and file; its campaign, system, Shield,
+    references and, from part C, `overrides`, the record it overrides `{id, name}` or null, through
+    `RecordRelations.overrides` and `mark`), `conversations.json` (every conversation of every campaign, archived ones
+    too, with all its turns oldest first through `Conversations.turnPage`, dismissed ones marked: question, answer text,
+    references as stored, quotes from books included, `bookmarked` for a saved answer and from part C `savedAt`, when it
+    was saved (the turn's `bookmarked_at`) or null),
+    `materials.json` (`MaterialExports`: name, state, kind, format, size, systems and
     campaign, and the original's format and size or null) and `rolls.json` (`Rolls.everyRoll`: every stored roll of a
     live Shield, with its Shield, campaign and system). UTF-8 JSON, each one list (empty for none), ids, ISO 8601 dates,
     systems and campaigns named. Never extracted page text, passages, index data or another account's item.
-  - **Not in the archive** (the README says so too): the account's details (shown on the Account page), systems and
-    campaigns as items of their own (only named), approved record types and edited records, saved answers, rule and
-    balance checks and ontology proposals, extracted page text, and the originals (downloaded from each material's
-    page).
-  - Lines `export.requested`, `export.ready` (sizes, piece count and counts by kind), `export.failed`,
+  - **What the user typed in** (Story 8.6 part C, `ExportLibraryFiles`, for LGPD portability; no contract change, no
+    migration): `account.json`, one object from `Accounts.byId` (an owner with no account fails the pass; username,
+    email, `signInMethods` `password` and/or `google`, tier, the stored language and theme or null; never a password
+    hash, a Google id, a seal or a key); `systems.json` (every system with name, edition and description, its record
+    types approved from a proposal, never a core type, through `Ontology.recordTypes`: id, name, key and
+    `origin.material` `{id, name}` or null once the material is gone; its terms through `Terms.terms`: name, definition,
+    aliases and origin); `campaigns.json` (every campaign, archived ones included: system, `archived`, `partySize`,
+    `partyLevel`, and `scope` from `CampaignScopes.settings`: the three tiers, `modelKnowledge` and `materialsOff`
+    `[{id, name}]`); `records.json` (`Records.corrected`, a page by id of the system's live records whose `corrected_at`
+    is set: name, type and fields as corrected, `extractedType` (the type first read), `correctedAt` and where it was
+    read from; a record of a material two systems share goes once, under the first in the systems list, newest first).
+  - **Not in the archive** (the README says so too): sessions, sign-in history, the security log (audit entries), the
+    acceptance of the terms, ontology proposals still pending, rule and balance check results, search history, extracted
+    page text and passages, records read from books and never corrected, and the originals (downloaded from each
+    material's page).
+  - Lines `export.requested`, `export.ready` (sizes, piece count and counts by kind, from part C systems, campaigns
+    and records too), `export.failed`,
     `export.failure_not_recorded`, `export.partial_removed`, `export.pass_deferred`, `export.not_scheduled`,
     `export.sweep_failed`, `export.delivered`, `export.removal_deferred`, `export.download_aborted`,
     `export.download_cut`, `export.expired` carry ids, counts and sizes only. No mail is sent when an export is ready.

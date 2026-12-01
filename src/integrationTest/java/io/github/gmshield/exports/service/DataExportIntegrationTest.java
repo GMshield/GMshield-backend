@@ -3,17 +3,32 @@ package io.github.gmshield.exports.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.gmshield.accounts.service.Sessions;
+import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.artifacts.service.Artifacts;
 import io.github.gmshield.exports.data.DataExportRow;
 import io.github.gmshield.exports.data.DataExportStore;
+import io.github.gmshield.knowledge.data.KnowledgeStore;
+import io.github.gmshield.knowledge.data.RecordCorrection;
+import io.github.gmshield.knowledge.data.RecordStore;
+import io.github.gmshield.knowledge.data.RecordTypeRow;
+import io.github.gmshield.knowledge.service.Records;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.materials.data.MaterialRow;
+import io.github.gmshield.materials.data.MaterialStore;
+import io.github.gmshield.materials.data.MaterialSystemRow;
+import io.github.gmshield.materials.data.PassageRow;
+import io.github.gmshield.materials.data.VersionRow;
+import io.github.gmshield.materials.service.ExtractedRecords;
 import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
+import io.github.gmshield.vault.service.Binding;
 import io.github.gmshield.vault.service.FileStore;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.OutputStream;
+import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
@@ -26,6 +41,8 @@ import java.util.Map;
 import java.util.SplittableRandom;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 import java.util.zip.ZipOutputStream;
@@ -42,7 +59,8 @@ import tools.jackson.databind.json.JsonMapper;
 /**
  * The data export of Story 8.6 part B on PostgreSQL: V62's table and its keys, a whole export (asked for, prepared,
  * downloaded once, removed), the pass after a restart that removes the partial file and starts over, and an archive of
- * several hundred MiB written and served piece by piece in the default 512 MiB test heap. It shares the cached context
+ * several hundred MiB written and served piece by piece in the default 512 MiB test heap; from part C, a corrected record
+ * and an approved record type read into the archive through their PostgreSQL queries. It shares the cached context
  * of the deletion integration classes (same properties, profile and files folder).
  */
 @SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
@@ -75,6 +93,142 @@ class DataExportIntegrationTest {
     private io.github.gmshield.conversations.data.ConversationStore conversationStore;
     @Autowired
     private io.github.gmshield.vault.service.Vault vault;
+    @Autowired
+    private SignIn signIn;
+    @Autowired
+    private Sessions sessions;
+    @Autowired
+    private MaterialStore materials;
+    @Autowired
+    private ExtractedRecords extracted;
+    @Autowired
+    private RecordStore recordStore;
+    @Autowired
+    private KnowledgeStore knowledge;
+    @Autowired
+    private Records records;
+
+    @Test
+    void aPassForAnOwnerWithNoAccountFailsAndKeepsNoFile() throws Exception {
+        UUID orphan = Ids.newId();
+        as(orphan, () -> {
+            new TransactionTemplate(transactions).executeWithoutResult(status -> library.createStarter(Language.PT_BR));
+            return null;
+        });
+        DataExports.View asked = as(orphan, () -> exports.request(Language.PT_BR));
+        assertThat(exports.run(orphan, asked.id())).isFalse();
+        DataExportRow failed = store.find(orphan).orElseThrow();
+        assertThat(failed.state()).isEqualTo("failed");
+        assertThat(failed.fileId()).isNull();
+    }
+
+    @Test
+    void anExportHoldsTheCorrectedRecordAndTheApprovedTypeButNotTheUncorrectedRecord() throws Exception {
+        UUID owner = owner();
+        UUID system = as(owner, () -> library.currentCampaign().orElseThrow().system().id());
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        UUID material = Ids.newId();
+        UUID version = Ids.newId();
+        List<UUID> passages = List.of(Ids.newId(), Ids.newId());
+        write(owner, () -> {
+            materials.insertMaterial(new MaterialRow(material, owner, vault.encryptText(new Binding("material", "name",
+                    material, owner), "Livro"), now, "rulebook", null, null));
+            materials.insertMaterialSystem(new MaterialSystemRow(Ids.newId(), owner, material, system, now));
+            materials.insertVersion(new VersionRow(version, owner, material, "ready", "pdf", 1000L, now, now));
+            byte[] place = "{\"sectionPath\":[\"Magias\"],\"range\":[0,4]}".getBytes(StandardCharsets.UTF_8);
+            for (int i = 0; i < passages.size(); i++) {
+                UUID passage = passages.get(i);
+                materials.insertPassages(List.of(new PassageRow(passage, owner, version, i, i + 1,
+                        vault.encryptText(new Binding("passage", "text", passage, owner), "Texto."),
+                        vault.encrypt(new Binding("passage", "place", passage, owner), place), now)));
+            }
+            extracted.replaceRange(version, 1, 2, List.of(
+                    new ExtractedRecords.Extracted("spell", "Luz", List.of(), List.of(passages.get(0)), 1),
+                    new ExtractedRecords.Extracted("spell", "Sombra", List.of(), List.of(passages.get(1)), 2)));
+            return null;
+        });
+        UUID light = jdbc.sql("select id from record where version_id = ? and first_page = 1").param(version)
+                .query(UUID.class).single();
+        Instant correctedAt = now.minusSeconds(30);
+        write(owner, () -> recordStore.correct(light, 0, new RecordCorrection("creature",
+                vault.encryptText(new Binding("record", "name", light, owner), "Luz Viva"),
+                vault.fingerprint("record", "name", Library.uniqueForm("Luz Viva")),
+                vault.encrypt(new Binding("record", "fields", light, owner),
+                        "[{\"name\":\"Alcance\",\"value\":\"Toque\"}]".getBytes(StandardCharsets.UTF_8)),
+                correctedAt)).orElseThrow());
+
+        // A record type approved from a proposal of that book.
+        UUID proposal = Ids.newId();
+        jdbc.sql("insert into proposal (id, owner_id, system_id, material_id, version_id, kind, name, name_fingerprint,"
+                + " examples, state, decided_at, created_at) values (?, ?, ?, ?, ?, 'record_type', ?, ?, ?, 'approved',"
+                + " now(), now())").params(proposal, owner, system, material, version,
+                vault.encryptText(new Binding("proposal", "name", proposal, owner), "Veículo"),
+                vault.fingerprint("record_type", "name", Library.uniqueForm("Veículo")),
+                vault.encrypt(new Binding("proposal", "examples", proposal, owner),
+                        "[]".getBytes(StandardCharsets.UTF_8))).update();
+        UUID vehicle = Ids.newId();
+        write(owner, () -> {
+            knowledge.insertRecordTypes(List.of(new RecordTypeRow(vehicle, owner, system, null, "veiculo", proposal,
+                    vault.encryptText(new Binding("record_type", "name", vehicle, owner), "Veículo"),
+                    vault.fingerprint("record_type", "name", Library.uniqueForm("Veículo")), 0, now)));
+            return null;
+        });
+
+        DataExports.View asked = as(owner, () -> exports.request(Language.PT_BR));
+        assertThat(exports.run(owner, asked.id())).isTrue();
+        DataExports.Download download = as(owner, () -> exports.download(asked.id())).orElseThrow();
+        ByteArrayOutputStream archive = new ByteArrayOutputStream();
+        download.writeTo(archive);
+        Map<String, byte[]> entries = unzip(archive.toByteArray());
+
+        JsonNode systems = JSON.readTree(entries.get("systems.json"));
+        assertThat(systems.size()).isEqualTo(1);
+        JsonNode types = systems.get(0).path("recordTypes");
+        assertThat(types.size()).isEqualTo(1);
+        assertThat(types.get(0).path("id").asString()).isEqualTo(vehicle.toString());
+        assertThat(types.get(0).path("name").asString()).isEqualTo("Veículo");
+        assertThat(types.get(0).path("key").asString()).isEqualTo("veiculo");
+        assertThat(types.get(0).path("origin").path("material").path("name").asString()).isEqualTo("Livro");
+
+        JsonNode records = JSON.readTree(entries.get("records.json"));
+        assertThat(records.size()).isEqualTo(1);
+        JsonNode record = records.get(0);
+        assertThat(record.path("id").asString()).isEqualTo(light.toString());
+        assertThat(record.path("name").asString()).isEqualTo("Luz Viva");
+        assertThat(record.path("recordType").asString()).isEqualTo("creature");
+        assertThat(record.path("recordTypeName").asString()).isEqualTo("Criatura");
+        assertThat(record.path("extractedType").asString()).isEqualTo("spell");
+        assertThat(record.path("extractedTypeName").asString()).isEqualTo("Magia");
+        assertThat(Instant.parse(record.path("correctedAt").asString())).isEqualTo(correctedAt);
+        assertThat(record.path("fields").get(0).path("value").asString()).isEqualTo("Toque");
+        assertThat(record.path("references").get(0).path("materialName").asString()).isEqualTo("Livro");
+        assertThat(record.path("references").get(0).path("page").asInt()).isEqualTo(1);
+
+        JsonNode account = JSON.readTree(entries.get("account.json"));
+        assertThat(account.path("signInMethods").toString()).isEqualTo("[\"google\"]");
+        assertThat(account.path("username").asString()).startsWith("exp_");
+        OwnerContext.runAs(owner, () -> exports.delivered(download));
+
+        // With the second record corrected too, the read pages by id on PostgreSQL (its query after a cursor).
+        UUID shadow = jdbc.sql("select id from record where version_id = ? and first_page = 2").param(version)
+                .query(UUID.class).single();
+        write(owner, () -> recordStore.correct(shadow, 0, new RecordCorrection("spell",
+                vault.encryptText(new Binding("record", "name", shadow, owner), "Sombra Viva"),
+                vault.fingerprint("record", "name", Library.uniqueForm("Sombra Viva")),
+                vault.encrypt(new Binding("record", "fields", shadow, owner), "[]".getBytes(StandardCharsets.UTF_8)),
+                correctedAt)).orElseThrow());
+        Records.CorrectedPage first = as(owner, () -> this.records.corrected(system, null, 1)).orElseThrow();
+        assertThat(first.items()).hasSize(1);
+        assertThat(first.nextCursor()).isNotNull();
+        Records.CorrectedPage second = as(owner, () -> this.records.corrected(system, first.nextCursor(), 1))
+                .orElseThrow();
+        assertThat(second.items()).hasSize(1);
+        assertThat(second.nextCursor()).isNull();
+        assertThat(List.of(first.items().getFirst().id(), second.items().getFirst().id()))
+                .containsExactlyInAnyOrder(light, shadow);
+        assertThat(first.items().getFirst().id()).isNotEqualTo(second.items().getFirst().id());
+        assertThat(second.items().getFirst().references()).isNotEmpty();
+    }
 
     @Test
     void theTableKeepsOneExportPerAccountAndOnlyItsStates() throws Exception {
@@ -290,14 +444,20 @@ class DataExportIntegrationTest {
 
     // --- helpers
 
-    /** An owner with the starter system and campaign, as a first sign-in makes them. */
+    /**
+     * An account made by a first Google sign-in through test mode's stand-in, with its starter system and campaign: the
+     * export's {@code account.json} reads it (Story 8.6 part C), and a pass for an owner with no account fails.
+     */
     private UUID owner() throws Exception {
-        UUID id = Ids.newId();
-        as(id, () -> {
-            new TransactionTemplate(transactions).executeWithoutResult(status -> library.createStarter(Language.PT_BR));
-            return null;
-        });
-        return id;
+        String tag = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
+        SignIn.Started started = signIn.start();
+        Matcher state = Pattern.compile("[?&]state=([^&]+)").matcher(started.authorizationUrl());
+        assertThat(state.find()).isTrue();
+        assertThat(signIn.callback(started.attemptToken(), URLDecoder.decode(state.group(1), StandardCharsets.UTF_8),
+                "stand-in.export-" + tag + ".export-" + tag + "@example.test", null, Language.PT_BR).session())
+                .isEmpty();
+        Sessions.Grant grant = signIn.complete(started.attemptToken(), "exp_" + tag, true, Language.PT_BR);
+        return sessions.account(grant.token()).id();
     }
 
     private static Map<String, byte[]> unzip(byte[] archive) throws Exception {
