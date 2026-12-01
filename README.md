@@ -163,7 +163,8 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     sent changes nothing in the answer: still 202 with `pending`, and `mail.failed` is the record. A sign-up whose
     address's accounts keep changing under it (the same form sent at once twice over) is `server.unavailable` (503,
     `sign_up.refused` with reason `account_changed`). Lines `sign_up.answered`
-    (`accountId`, `outcome` `created`, `address_unconfirmed` or `address_exists`) and `sign_up.refused` carry ids and
+    (`accountId`, `outcome` `created`, `address_unconfirmed` or `address_exists`, and from Story 8.5 `created_held` or
+    `held`) and `sign_up.refused` carry ids and
     codes only. The address must be one plain addr-spec in printable ASCII: atext runs
     split by single dots (none leading or trailing), and a domain of letter, digit and hyphen labels with a dot; the same stripped text is fingerprinted and mailed.
   - "Enviar de novo" (part B, 1.69.0): every 202 of `POST /api/v1/sign-up` carries `pending`, 32 random bytes in
@@ -178,9 +179,9 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     account retaken by a later sign-up since (another seal version, so an earlier signer cannot keep replacing the
     owner's newest link) is `request.pending_invalid` (400); a mail that cannot be sent
     gets the same 202 (`mail.failed` is the record). The resend only reads the key, so the pending keeps its time to live. Mails are in the
-    request's language (pt-BR by default). Lines `sign_up.resent` (`accountId`, `outcome` `link_replaced` or
-    `address_exists`) and `sign_up.resend_refused` (`reason`: `malformed`, `unknown`, `account_gone`, `superseded`) carry ids and codes only. Only the frontend reads
-    `pending`, from a `__Host-` cookie; Story 8.5 adds the resend's rate limits.
+    request's language (pt-BR by default). Lines `sign_up.resent` (`accountId`, `outcome` `link_replaced`,
+    `address_exists` or, Story 8.5, `held`) and `sign_up.resend_refused` (`reason`: `malformed`, `unknown`, `account_gone`, `superseded`) carry ids and codes only. Only the frontend reads
+    `pending`, from a `__Host-` cookie; Story 8.5 limits its mails (below).
   - Breach check (Q1, a local list): `accounts/breached-passwords.txt.gz`, the first 100,000 distinct passwords of 12
     to 128 code points of SecLists' `xato-net-10-million-passwords.txt` (MIT; source and license in
     `src/main/resources/accounts/NOTICE`), compared without case, read at the first sign-up. No outbound call.
@@ -190,8 +191,8 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     `account_confirmation` (one row per account, 24 hours; a new link replaces the old one). The frontend's
     `GET /confirm?token=` changes nothing: it asks for the password chosen at sign-up, and its same-origin Server
     Action calls `POST /api/v1/sign-up/confirm` (`{token, password}`). The backend checks the link, then the password
-    against the account's hash: a wrong one is `request.password_wrong` (400) and the link stays usable (Story 8.5
-    limits the tries). The right one, as that owner and in one transaction, takes the link out, makes the account
+    against the account's hash: a wrong one is `request.password_wrong` (400) and the link stays usable (the link's
+    32 random bytes are the guard; Story 8.5 does not count these tries). The right one, as that owner and in one transaction, takes the link out, makes the account
     `active` with `confirmed=true` at the next seal version and appends `account.confirmed` (`{sealVersion}`); a
     session then starts (`SessionGrant`). A malformed, unknown, expired or used link, or an account that is no longer
     unconfirmed, is `request.confirmation_invalid` (400).
@@ -206,7 +207,7 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     `smtp.gmail.com:587` with STARTTLS required and 10 s timeouts, from `GMshield <resenhasecretarpg@gmail.com>`
     (`gmshield.mail.from-name`), authenticated with `GMSHIELD_MAIL_APP_PASSWORD`. A request answers the same whether
     the mail is later sent or not: `mail.sent` or `mail.failed` (`kind` and the failure class only, never the address
-    or the text) is the record. The queue holds at most 500 waiting mails (no limits before Story 8.5); one more is
+    or the text) is the record. The queue holds at most 500 waiting mails (behind Story 8.5's guard: notices may pass the day total, and a mail the guard counted may still be dropped here); one more is
     refused and logged as `mail.dropped` (`kind`). On shutdown the queue gets 20 s to drain; what is left, the mail
     being sent included, is logged as `mail.dropped` (`count`). The queue is in memory: a link mail lost to a crash,
     a shutdown or a full queue can be asked for again ("Enviar de novo", which also resends "account exists", or a new
@@ -223,12 +224,13 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     it keeps the newest 200 mails in memory, read through `GET
     /api/v1/test-mode/mail/latest?to=<address>` (`{kind, to, subject, text, link}`, `link` the path
     `/confirm?token=…` or, Story 8.3, `/reset-password?token=…`), which exists only under the test-mode profile and is left out of both OpenAPI documents.
-  - The switch must stay off in production until Story 8.5's limits exist: without them a visitor can flood an
-    inbox, hold usernames with unconfirmed accounts, spend the server's Argon2 time, and, knowing an address that is
-    still pending, sign up to it again and again so each new link and password replaces the last and its owner never
-    confirms. `GMSHIELD_PASSWORD_SIGN_UP` set but empty is off.
-  - Not here: password sign-in and Google linking (8.2), recovery (8.3, below), rate counters
-    (8.5), and removing stale unconfirmed accounts. The stored language and theme are Story 8.4's (below).
+  - The switch stays off in production until the frontend's `GMSHIELD_CLIENT_ADDRESS_HEADER` is set: without the
+    per-address counters of Story 8.5's guard (below), which need that header, a visitor can flood an inbox, hold
+    usernames with unconfirmed accounts, spend the server's Argon2 time, and, knowing an address that is still pending,
+    sign up to it again and again so each new link and password replaces the last and its owner never confirms.
+    `GMSHIELD_PASSWORD_SIGN_UP` set but empty is off.
+  - Not here: password sign-in and Google linking (8.2), recovery (8.3, below), the guard (8.5, below), and
+    removing stale unconfirmed accounts. The stored language and theme are Story 8.4's (below).
 - **Sign in with a password (`accounts`, Story 8.2 part A, public contract 1.70.0).** Only while
   `GMSHIELD_PASSWORD_SIGN_UP` is on; otherwise `request.sign_up_closed` (404), checked first. `POST
   /api/v1/sign-in/password` (`{login, password, language?}`, `no-store`, under the service credential) is
@@ -248,8 +250,8 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
   - A Google sign-in of a `blocked` account is `request.account_blocked` (403) as well; a `deleting` one stays
     `request.sign_in_refused`.
   - Lines `sign_in.password` (`accountId`, and `outcome` `unconfirmed`) and `sign_in.refused` (`method` `password`,
-    `reason`, and `accountId` only once the password was right) carry ids and codes only. Story 8.5 adds the rate
-    limits.
+    `reason`, and `accountId` only once the password was right) carry ids and codes only. Story 8.5's guard (below)
+    goes in front of it.
   - A Google sign-in that reaches an unconfirmed account is refused with `request.account_unconfirmed` (403), which
     Story 8.2 shows.
 - **Google sign-in reaches the password account at the same address (`accounts`, Story 8.2 part B, public contract
@@ -323,10 +325,10 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     current and previous token pointers, then the set; each logged `session.ended` with reason `password_reset`), and
     a new session starts: 200 `SessionGrant`. A seal-version rise alone would not end them, since a renewal issues a
     token under the new version.
-  - Lines `password_recovery.answered` (`outcome` `link_sent`, `google_only`, `no_account` or `not_recoverable`),
+  - Lines `password_recovery.answered` (`outcome` `link_sent`, `google_only`, `no_account`, `not_recoverable` or, Story 8.5, `held`),
     `password_recovery.refused` (`reason`), `password_recovery.reset` and `account.password_reset` carry ids, codes and
     counts only: no address, token or password reaches a line, an audit entry or a problem body.
-  - Not here: rate limits (Story 8.5 puts them in front of the request and the reset), a reset by an administrator,
+  - Not here: a reset by an administrator,
     and recovery by username. Changing the password while signed in is Story 8.4's (below).
 - **The Account page (`accounts`, Story 8.4 part A, public contract 1.72.0).** `AccountSettings` behind
   `AccountController`; the session token in `X-Session-Token`, every answer `no-store`, under the service credential
@@ -359,8 +361,8 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
   - Lines `account.preferences_stored`, `account.preferences_refused`, `account.password_changed`,
     `account_settings.password_changed` and `account_settings.password_refused` (`reason`) carry ids, codes and counts
     only: no address, password or token reaches a line, an audit entry or a problem body.
-  - Not here: rate limits on the current-password check (Story 8.5 must add them, and count the notice mail), usage
-    meters, export (8.6) and deletion (8.7).
+  - Story 8.5 (below) limits the current-password tries and counts the notice. Not here: usage meters, export (8.6) and
+    deletion (8.7).
 - **Change the email address (`accounts`, Story 8.4 part B, public contract 1.73.0).** `EmailChange` behind
   `AccountController`; every answer `no-store`, not behind the sign-up switch. The change takes effect only when a
   link mailed to the new address is confirmed.
@@ -390,10 +392,58 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     change stands. Sessions are not ended: they renew under the new seal version. The new address signs in, the old
     one no longer does.
   - The test-mode outbox (`/api/v1/test-mode/mail/latest`) recognises `/confirm-email?token=` links.
-  - Lines `email_change.requested` (`outcome` `link_sent` or `address_held`), `email_change.request_refused`
+  - Lines `email_change.requested` (`outcome` `link_sent`, `address_held` or, Story 8.5, `held`), `email_change.request_refused`
     (`reason`), `email_change.refused` (`reason`), `email_change.confirmed` and `account.email_changed` carry ids,
     codes and counts only: no address, token or password reaches a line, an audit entry or a problem body.
-  - Not here: rate limits (Story 8.5 counts these mails).
+  - Story 8.5 (below) refuses a request at the day total of mails (after the Google, address and unchanged checks,
+    before the current password), counts the current password's tries on the account's own key, and limits the mails
+    per address.
+- **Slow down guessing and message abuse (`accounts`, Story 8.5, public contract 1.74.0).** `Guard`, with counters in
+  Redis under `gmshield:guard:` (`GuardStore`, `RedisGuardStore`) and thresholds from `gmshield.guard.*`
+  (`GuardSettings`, below in Settings). No limit on Google sign-in or on signed-in API use, no CAPTCHA, no permanent
+  lock.
+  - Client address: the frontend sets `X-Client-Address` (trusted only beside its service credential, which every
+    `/api/v1` call carries; it never forwards a browser's). `ClientAddress` reads only a literal IPv4 address (four
+    dotted decimal parts) or IPv6 address, never a name; IPv6 counts by its /64 and an IPv4-mapped address as IPv4.
+    Absent or anything else: only the address counters are skipped.
+  - Guessing: every password sign-in counts on the login as typed, stripped and lower-cased
+    (`sign-in:login:<hex of vault.tokenHash("guard-login", login)>`, whether or not it names an account, so a username
+    and an address are separate counters and a 429 never links an address to an account), and on the client address
+    (`sign-in:address:<hex of vault.tokenHash("guard-address", IP or /64)>`). A current password on
+    `/api/v1/account/password` or `/api/v1/account/email` counts on the account's own key (`sign-in:account:<id>`),
+    which only those checks read. Check and count are one Lua script over all the attempt's keys: at 5 counted attempts
+    or more, the next is refused until `last + 1 min x 2^(count - 5)` (at most the forget-after time) and neither
+    checks the password (no Argon2) nor counts, so attempts sent at once cannot pass the threshold together. The right
+    password clears the login key (or the account key) and gives back its unit on the address key (`HINCRBY -1`; when
+    no attempt was counted since, the last time goes back to the epoch, so a give-back never starts a wait), so one
+    owned account cannot reset an address; wrong, over-long and deleting-account answers stay
+    counted. A successful recovery reset clears the account key and the login keys of its username and address. Each
+    key is a hash (`count`, `last`) and expires 24 h after its last count. Anyone who knows a login can keep it waiting
+    (at most the forget-after time, 24 h); a recovery reset or a Google sign-in is the owner's way out.
+  - Requests: each sign-up (`sign-up:address:<hash>`) and recovery request (`recovery:address:<hash>`) is checked and
+    counted per client address in the same script, with the same waits; one refused for its input (a taken username,
+    an invalid address) gives its unit back.
+  - Mails: `Guard.mayMail` reserves a mail in one script over the day window and the address's counter. Each address
+    gets at most 3 mails per hour (`mail:<hex of vault.tokenHash("guard-mail", lower-cased address)>`, `INCR` then
+    `PEXPIRE NX`); a further one is not sent, logged `mail.limited` (`kind`, `limit`), and the answer is unchanged. A
+    flow whose mail carries a link (confirmation, recovery, email change) reserves first and writes the link only when
+    the mail may go, so a held mail never replaces the last link sent (a held repeat sign-up does not retake the
+    account either). The one exception is a brand-new account: its link is written with it, and its mail is reserved
+    after; a held one is logged `sign_up.answered` `created_held`, and "Enviar de novo" sends a fresh link later; the mail is then sent marked reserved, so `GuardedMailer` (the primary `Mailer`, around the
+    `QueuedMailer`) does not count it twice. Other mails are reserved by `GuardedMailer`. The notices
+    `password_changed`, `email_changed` and `google_linked` are exempt from the per-address limit and from the day
+    total's hold, but count toward it. The day window is the sorted set `gmshield:guard:mail-day` (scores are send
+    times, members a time and a random id), and a mail is added only while it holds fewer than 400, except a notice, which is added past the total. At 400, sign-up,
+    "Enviar de novo", recovery and email-change requests are refused before any lookup (logged at warn), until the
+    oldest mail leaves the window. When the counters cannot be read, `GuardedMailer` does not send (`mail.failed`). A
+    counted mail may still be dropped by the queue (`mail.dropped`).
+  - Refusal: 429, `request.too_many_attempts` (guessing and requests) or `request.mail_limit` (the day total), with
+    `params.retryAfterSeconds` and a `Retry-After` header (the same whole seconds, rounded up), `no-store`. It comes
+    before anything that reveals an account, so it is the same whether or not one exists. The OpenAPI document
+    declares the 429 on the guarded routes and the `X-Client-Address` header on sign-in, sign-up and recovery.
+  - Lines `guard.failed` (`kind`, `failures`, `accountId` for the current password), `guard.refused` (`kind`,
+    `retryAfterSeconds`) and `mail.limited` carry ids, kinds and counts only; no key or line holds an address, a login
+    or an IP.
 - **Sessions that rotate and end (`accounts`, Story 1.10).** The accounts module's own Redis store;
   Spring Session is not used. Redis holds only ids, times, flags and token hashes:
   - `gmshield:session:<session id>`: the account id, the seal version the current token was issued
@@ -2782,7 +2832,7 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_FILES_DIR` | the encrypted file store (default `/var/lib/gmshield/files`, where the pipeline mounts the volume `gmshield-backend-files`) |
 | `GMSHIELD_GOOGLE_CLIENT_ID` | the Google OAuth client id (required, secret): entered by hand in `backend.env` |
 | `GMSHIELD_GOOGLE_CLIENT_SECRET` | the Google OAuth client secret (required, secret): entered by hand in `backend.env` |
-| `GMSHIELD_PASSWORD_SIGN_UP` | `true` or `false` (default `false` outside test mode, `true` in test mode; set but empty is off): password sign-up (Story 8.1); outside test mode `true` requires `GMSHIELD_MAIL_APP_PASSWORD`. Keep it off in production until Story 8.5's limits exist |
+| `GMSHIELD_PASSWORD_SIGN_UP` | `true` or `false` (default `false` outside test mode, `true` in test mode; set but empty is off): password sign-up (Story 8.1); outside test mode `true` requires `GMSHIELD_MAIL_APP_PASSWORD`. Keep it off in production until the frontend's `GMSHIELD_CLIENT_ADDRESS_HEADER` is set: Story 8.5's per-address counters need it |
 | `GMSHIELD_MAIL_APP_PASSWORD` | the Gmail app password of `resenhasecretarpg@gmail.com` (secret; required when password sign-up is on): entered by hand in `backend.env`; test mode refuses to start beside it |
 | `GMSHIELD_PUBLIC_URL` | the frontend's origin as the browser sees it, `https` with no path, or `http` only on `localhost`, `127.0.0.1` or `[::1]` (required; `.gmshield/pipeline.toml`): Google redirects to `<it>/auth/google/callback`, which must be a redirect URI of the OAuth client |
 | `GMSHIELD_FRONTEND_CREDENTIAL` | the frontend's service credential (required, secret): 32 to 512 characters of `A-Z a-z 0-9 . _ ~ + / = -`; written by GMshield-pipeline's `deploy/data-credentials.sh` into `backend.env` and `frontend.env` |
@@ -2807,6 +2857,11 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_SESSION_OVERLAP` | how long the previous token still serves after a renewal (default `60s`) |
 | `GMSHIELD_SESSION_IDLE_TIMEOUT` | a session ends after this long without a call (default `24h`) |
 | `GMSHIELD_SESSION_ABSOLUTE_TIMEOUT` | a session ends this long after sign-in (default `7d`) |
+| `GMSHIELD_GUARD_FAILURES_BEFORE_WAIT` | counted sign-ins with one typed login or from one client address (and current passwords for one account on the Account page), or sign-ups or recovery requests from one address, before a wait (default `5`, 1 to 1000; Story 8.5) |
+| `GMSHIELD_GUARD_FIRST_WAIT` | the first wait, doubled with each further attempt (default `1m`; at least 1 ms and at most the forget-after time) |
+| `GMSHIELD_GUARD_FORGET_AFTER` | a counter is forgotten this long after its last count, and no wait is longer (default `24h`; 1 ms to 30 days) |
+| `GMSHIELD_GUARD_MAILS_PER_ADDRESS_PER_HOUR` | mails one address gets per hour, notices of a change made exempt (default `3`; at most the day total) |
+| `GMSHIELD_GUARD_MAILS_PER_DAY` | mails sent in a rolling 24 h before the requests that mail are refused (default `400`, at most 2000; Gmail allows about 500) |
 | `GMSHIELD_MODE` | unset, or `test` |
 
 `GMSHIELD_MODE=test` is set only by the pipeline, never in `.gmshield/pipeline.toml`. It uses

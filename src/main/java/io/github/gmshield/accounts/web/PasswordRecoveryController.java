@@ -1,11 +1,15 @@
 package io.github.gmshield.accounts.web;
 
 import io.github.gmshield.accounts.service.AccountProblems;
+import io.github.gmshield.accounts.service.ClientAddress;
 import io.github.gmshield.accounts.service.PasswordRecovery;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.ApiProblem;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.headers.Header;
+import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -15,6 +19,7 @@ import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -73,10 +78,16 @@ class PasswordRecoveryController {
     @Operation(operationId = "requestPasswordRecovery", summary = "Ask for a password-recovery link: the same 202 whatever"
             + " the address; an account with a password gets a link that works once for 30 minutes, an account that signs"
             + " in only with Google a mail that says so",
-            responses = @ApiResponse(responseCode = "202", description = "Answered; nothing is said about the address"))
-    ResponseEntity<Void> request(@RequestBody RecoveryRequest request) {
+            responses = {@ApiResponse(responseCode = "202", description = "Answered; nothing is said about the address"),
+                @ApiResponse(responseCode = GuardDocs.TOO_MANY, description = GuardDocs.REQUESTS,
+                    headers = @Header(name = GuardDocs.RETRY_AFTER, description = GuardDocs.RETRY_AFTER_DESCRIPTION,
+                            schema = @Schema(type = "integer")),
+                    content = @Content(mediaType = GuardDocs.PROBLEM_MEDIA_TYPE, schema = @Schema(ref = GuardDocs.PROBLEM)))})
+    ResponseEntity<Void> request(@RequestBody RecoveryRequest request,
+            @Parameter(description = GuardDocs.CLIENT_ADDRESS)
+            @RequestHeader(name = ClientAddress.HEADER, required = false) String clientAddress) {
         requireOpen();
-        recovery.request(request.email(), language(request.language()));
+        recovery.request(request.email(), language(request.language()), ClientAddress.of(clientAddress));
         return ResponseEntity.status(HttpStatus.ACCEPTED).cacheControl(CacheControl.noStore()).build();
     }
 

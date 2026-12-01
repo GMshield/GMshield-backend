@@ -4,12 +4,13 @@ import io.github.gmshield.shared.service.StartupSettings;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.context.annotation.Primary;
 import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
 
 /**
- * Where the mails of accounts go (Story 8.1), as {@link GoogleConfiguration} chooses Google. The {@link Mailer} is
- * always a {@link QueuedMailer}. Outside test mode it sends in the background through Gmail's SMTP from
+ * Where the mails of accounts go (Story 8.1), as {@link GoogleConfiguration} chooses Google. The {@link Mailer} every
+ * flow gets is a {@link GuardedMailer} (Story 8.5: the limits per address and per day) around a {@link QueuedMailer}. Outside test mode it sends in the background through Gmail's SMTP from
  * {@code gmshield.mail.from}, shown as {@code gmshield.mail.from-name}, with the app password
  * {@code GMSHIELD_MAIL_APP_PASSWORD} (required by {@link StartupSettings} whenever password sign-up is on). In test mode
  * it runs inline into the in-memory outbox (or another {@link MailTransport} a test puts first), only when the pipeline
@@ -19,8 +20,14 @@ import org.springframework.core.env.Environment;
 class MailConfiguration {
 
     @Bean
+    @Primary
+    Mailer guardedMailer(QueuedMailer queued, Guard guard) {
+        return new GuardedMailer(queued, guard);
+    }
+
+    @Bean
     @Profile("!" + StartupSettings.TEST_MODE_PROFILE)
-    Mailer mailer(@Value("${gmshield.mail.host}") String host, @Value("${gmshield.mail.port}") int port,
+    QueuedMailer mailer(@Value("${gmshield.mail.host}") String host, @Value("${gmshield.mail.port}") int port,
                   @Value("${gmshield.mail.from}") String from,
                   @Value("${gmshield.mail.from-name:GMshield}") String fromName,
                   @Value("${gmshield.mail.app-password:}") String appPassword) {
@@ -44,7 +51,7 @@ class MailConfiguration {
 
     @Bean
     @Profile(StartupSettings.TEST_MODE_PROFILE)
-    Mailer testModeMailer(MailTransport transport) {
+    QueuedMailer testModeMailer(MailTransport transport) {
         return QueuedMailer.inline(transport);
     }
 }

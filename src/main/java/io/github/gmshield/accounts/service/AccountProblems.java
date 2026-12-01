@@ -5,11 +5,15 @@ import java.util.Map;
 
 /**
  * The problems of sign-up, sign-in and sessions. None carries content: the params are the username's and the
- * password's limits only.
+ * password's limits, and the seconds to wait, only.
  */
 public final class AccountProblems {
 
     public static final String CATEGORY_SESSION = "session";
+    /** The reasons of the two refusals of Story 8.5 (429), and their one param. */
+    public static final String TOO_MANY_ATTEMPTS = "too_many_attempts";
+    public static final String MAIL_LIMIT = "mail_limit";
+    public static final String RETRY_AFTER_SECONDS = "retryAfterSeconds";
 
     /** No attempt, a wrong state, an expired or reused attempt: nothing is created. */
     public static final ApiProblem SIGN_IN_EXPIRED =
@@ -97,6 +101,25 @@ public final class AccountProblems {
      * about the address is said. A mail that cannot be sent never answers this: mails go after the answer ({@link Mailer}).
      */
     public static final ApiProblem MAIL_UNAVAILABLE = ApiProblem.forStatus(503);
+    /**
+     * Too many sign-in attempts with one typed login, too many current passwords for one account on the Account page, or
+     * too many attempts or requests from one client address (Story 8.5): {@code params.retryAfterSeconds} says when to
+     * try again, as does {@code Retry-After}. The same whether or not the login names an account.
+     */
+    public static ApiProblem tooManyAttempts(long retryAfterSeconds) {
+        return ApiProblem.of(429, ApiProblem.CATEGORY_REQUEST, TOO_MANY_ATTEMPTS, "Too many attempts")
+                .withParams(Map.<String, Object>of(RETRY_AFTER_SECONDS, retryAfterSeconds));
+    }
+
+    /**
+     * The day total of mails is reached (Story 8.5): a request that would mail is refused before any lookup until the
+     * oldest mail of the last 24 hours leaves the window, {@code params.retryAfterSeconds} from now.
+     */
+    public static ApiProblem mailLimit(long retryAfterSeconds) {
+        return ApiProblem.of(429, ApiProblem.CATEGORY_REQUEST, MAIL_LIMIT, "Mail limit reached")
+                .withParams(Map.<String, Object>of(RETRY_AFTER_SECONDS, retryAfterSeconds));
+    }
+
     /** No session, an unknown, ended, stale or reused one, or an account that is no longer active. */
     public static final ApiProblem SESSION_REQUIRED =
             ApiProblem.of(401, CATEGORY_SESSION, "required", "Session required");

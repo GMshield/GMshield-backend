@@ -3,6 +3,7 @@ package io.github.gmshield.accounts.service;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.ApiProblem;
 import java.util.Optional;
+import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -15,21 +16,27 @@ import org.springframework.stereotype.Service;
  * answer, {@code request.credentials_wrong} (400), and one Argon2 verify each (see {@link Accounts#withPassword}); a
  * password longer than any sign-up accepts gets it at once. Only the right password reveals the account's state: an
  * active account gets a session, as Google sign-in does; an unconfirmed one gets a pending token for "Enviar de novo"
- * (Story 8.1 part B); a blocked one is {@code request.account_blocked} (403). Story 8.5's counters go in front of it.
+ * (Story 8.1 part B); a blocked one is {@code request.account_blocked} (403). Story 8.5's {@link Guard} goes in front
+ * of it: repeated failures for one login or from one client address are refused for a while, the wait doubling.
  */
 @Service
 public class PasswordSignIn {
 
     private static final Logger log = LoggerFactory.getLogger(PasswordSignIn.class);
+    /** The states the right password reveals; any other is answered as a wrong password. */
+    private static final Set<String> ANSWERED_STATES =
+            Set.of(Account.STATE_ACTIVE, Account.STATE_UNCONFIRMED, Account.STATE_BLOCKED);
 
     private final SignUp signUp;
     private final Accounts accounts;
     private final Sessions sessions;
+    private final Guard guard;
 
-    PasswordSignIn(SignUp signUp, Accounts accounts, Sessions sessions) {
+    PasswordSignIn(SignUp signUp, Accounts accounts, Sessions sessions, Guard guard) {
         this.signUp = signUp;
         this.accounts = accounts;
         this.sessions = sessions;
+        this.guard = guard;
     }
 
     /** A session for an active account, or the pending token of an unconfirmed one; exactly one is present. */
@@ -45,21 +52,35 @@ public class PasswordSignIn {
         return signUp.open();
     }
 
-    /** Signs in with a login (a username, or an address when it holds "@") and a password; see the class. */
-    public Outcome signIn(String login, String password) {
+    /**
+     * Signs in with a login (a username, or an address when it holds "@") and a password; see the class. The guard
+     * (Story 8.5) comes first: while the login or the client address waits, the attempt is
+     * {@code request.too_many_attempts} (429) and neither checks the password nor counts. Otherwise it is counted on both
+     * keys first, atomically; the right password then clears the login's and gives back the address's unit.
+     */
+    public Outcome signIn(String login, String password, ClientAddress client) {
         if (!signUp.open()) {
             throw new ApiException(AccountProblems.SIGN_UP_CLOSED);
         }
+        Guard.Attempt attempt = guard.checkSignIn(login, client);
         if (password != null && password.length() > SignUp.CONFIRM_PASSWORD_MAX_CHARS) {
             // Longer than any password a sign-up accepts: wrong, without spending Argon2 time on it.
+            guard.signInFailed(attempt);
             throw refused("too_long", null, AccountProblems.CREDENTIALS_WRONG);
         }
         Optional<Account> matched = accounts.withPassword(login == null ? "" : login,
                 PasswordRules.normalized(password == null ? "" : password));
         if (matched.isEmpty()) {
+            guard.signInFailed(attempt);
             throw refused("credentials_wrong", null, AccountProblems.CREDENTIALS_WRONG);
         }
         Account account = matched.get();
+        if (!ANSWERED_STATES.contains(account.state())) {
+            // A deleting account (or a state this version does not know) is answered as a wrong password: it counts.
+            guard.signInFailed(attempt);
+            throw refused("account_" + account.state(), account, AccountProblems.CREDENTIALS_WRONG);
+        }
+        guard.signInSucceeded(attempt);
         return switch (account.state()) {
             case Account.STATE_ACTIVE -> {
                 log.atInfo().addKeyValue("accountId", account.id()).log("sign_in.password");
@@ -70,8 +91,7 @@ public class PasswordSignIn {
                         .log("sign_in.password");
                 yield new Outcome(Optional.empty(), Optional.of(signUp.pending(account)));
             }
-            case Account.STATE_BLOCKED -> throw refused("account_blocked", account, AccountProblems.ACCOUNT_BLOCKED);
-            default -> throw refused("account_" + account.state(), account, AccountProblems.CREDENTIALS_WRONG);
+            default -> throw refused("account_blocked", account, AccountProblems.ACCOUNT_BLOCKED);
         };
     }
 

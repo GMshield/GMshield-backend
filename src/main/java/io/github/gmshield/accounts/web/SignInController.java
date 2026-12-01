@@ -2,6 +2,7 @@ package io.github.gmshield.accounts.web;
 
 import com.fasterxml.jackson.annotation.JsonInclude;
 import io.github.gmshield.accounts.service.AccountProblems;
+import io.github.gmshield.accounts.service.ClientAddress;
 import io.github.gmshield.accounts.service.PasswordSignIn;
 import io.github.gmshield.accounts.service.Sessions;
 import io.github.gmshield.accounts.service.SignIn;
@@ -9,13 +10,18 @@ import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.ApiProblem;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.headers.Header;
+import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
+import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.CacheControl;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -184,8 +190,15 @@ class SignInController {
     @Operation(operationId = "signInWithPassword", summary = "Sign in with a username or an email address and a"
             + " password: a session, or a pending token when the address is not confirmed yet. One answer"
             + " (request.credentials_wrong) for an unknown login, a wrong password or an account without a password; a"
-            + " blocked account, with the right password, is request.account_blocked")
-    ResponseEntity<PasswordSignInOutcome> password(@RequestBody PasswordSignInRequest request) {
+            + " blocked account, with the right password, is request.account_blocked",
+            responses = {@ApiResponse(responseCode = "200", description = "Signed in, or the address is not confirmed yet"),
+                @ApiResponse(responseCode = GuardDocs.TOO_MANY, description = GuardDocs.ATTEMPTS,
+                    headers = @Header(name = GuardDocs.RETRY_AFTER, description = GuardDocs.RETRY_AFTER_DESCRIPTION,
+                            schema = @Schema(type = "integer")),
+                    content = @Content(mediaType = GuardDocs.PROBLEM_MEDIA_TYPE, schema = @Schema(ref = GuardDocs.PROBLEM)))})
+    ResponseEntity<PasswordSignInOutcome> password(@RequestBody PasswordSignInRequest request,
+            @Parameter(description = GuardDocs.CLIENT_ADDRESS)
+            @RequestHeader(name = ClientAddress.HEADER, required = false) String clientAddress) {
         // The switch first: a closed sign-up answers request.sign_up_closed whatever the body holds.
         if (!passwordSignIn.open()) {
             throw new ApiException(AccountProblems.SIGN_UP_CLOSED);
@@ -193,7 +206,8 @@ class SignInController {
         if (request.language() != null && !request.language().isBlank() && Language.fromTag(request.language()).isEmpty()) {
             throw new ApiException(ApiProblem.forStatus(400));
         }
-        PasswordSignIn.Outcome outcome = passwordSignIn.signIn(request.login(), request.password());
+        PasswordSignIn.Outcome outcome = passwordSignIn.signIn(request.login(), request.password(),
+                ClientAddress.of(clientAddress));
         PasswordSignInOutcome body = outcome.session()
                 .map(grant -> new PasswordSignInOutcome("signed_in", SessionGrant.of(grant), null))
                 .orElseGet(() -> new PasswordSignInOutcome("unconfirmed", null, outcome.pending().orElseThrow()));

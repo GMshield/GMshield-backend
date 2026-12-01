@@ -67,6 +67,19 @@ gmshield:
     from: resenhasecretarpg@gmail.com
     from-name: GMshield
     app-password: ${GMSHIELD_MAIL_APP_PASSWORD:}
+  # The guard (accounts module, Story 8.5): after failures-before-wait counted sign-ins with one typed login or from one
+  # client address (or current passwords for one account on the Account page), or as many sign-ups or recovery requests
+  # from one address, the next try waits first-wait, doubled with each further one; a counter is forgotten forget-after
+  # its last count. Each address gets at most mails-per-address-per-hour mails (the notices of a change made are exempt),
+  # and once mails-per-day mails went out in 24 h the requests that mail are refused (429) and other mails held; notices
+  # still go out and are added past the total. GuardSettings refuses a start with a value out of range (waits 1 ms to
+  # 30 days).
+  guard:
+    failures-before-wait: ${GMSHIELD_GUARD_FAILURES_BEFORE_WAIT:5}
+    first-wait: ${GMSHIELD_GUARD_FIRST_WAIT:1m}
+    forget-after: ${GMSHIELD_GUARD_FORGET_AFTER:24h}
+    mails-per-address-per-hour: ${GMSHIELD_GUARD_MAILS_PER_ADDRESS_PER_HOUR:3}
+    mails-per-day: ${GMSHIELD_GUARD_MAILS_PER_DAY:400}
   # The frontend's service credential (Story 1.10): every /api/v1 call carries Authorization: Bearer <it>
   # (shared.web.ServiceCredentialFilter). A secret, written by GMshield-pipeline deploy/data-credentials.sh into
   # backend.env and frontend.env. Test mode uses the fixed value in application-test-mode.yaml.

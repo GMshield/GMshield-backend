@@ -2,11 +2,15 @@ package io.github.gmshield.accounts.web;
 
 import io.github.gmshield.accounts.service.Account;
 import io.github.gmshield.accounts.service.AccountProblems;
+import io.github.gmshield.accounts.service.ClientAddress;
 import io.github.gmshield.accounts.service.SignUp;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.ApiProblem;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.headers.Header;
+import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -17,6 +21,7 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
+import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
@@ -107,12 +112,18 @@ class SignUpController {
     @PostMapping(path = SIGN_UP, consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "signUp", summary = "Sign up with a password: the same 202 whatever the address, and a"
             + " mail to it (a confirmation link, or a notice that the address has an account)",
-            responses = @ApiResponse(responseCode = "202", description = "The mail is sent; the answer is the same whatever"
-                    + " the address, with a pending token for the resend"))
-    ResponseEntity<SignUpAccepted> signUp(@RequestBody SignUpRequest request) {
+            responses = {@ApiResponse(responseCode = "202", description = "The mail is sent; the answer is the same"
+                    + " whatever the address, with a pending token for the resend"),
+                @ApiResponse(responseCode = GuardDocs.TOO_MANY, description = GuardDocs.REQUESTS,
+                    headers = @Header(name = GuardDocs.RETRY_AFTER, description = GuardDocs.RETRY_AFTER_DESCRIPTION,
+                            schema = @Schema(type = "integer")),
+                    content = @Content(mediaType = GuardDocs.PROBLEM_MEDIA_TYPE, schema = @Schema(ref = GuardDocs.PROBLEM)))})
+    ResponseEntity<SignUpAccepted> signUp(@RequestBody SignUpRequest request,
+            @Parameter(description = GuardDocs.CLIENT_ADDRESS)
+            @RequestHeader(name = ClientAddress.HEADER, required = false) String clientAddress) {
         requireOpen();
         Account answered = signUp.signUp(request.username(), request.email(), request.password(),
-                Boolean.TRUE.equals(request.termsAccepted()), language(request.language()));
+                Boolean.TRUE.equals(request.termsAccepted()), language(request.language()), ClientAddress.of(clientAddress));
         return ResponseEntity.status(HttpStatus.ACCEPTED).cacheControl(CacheControl.noStore())
                 .body(new SignUpAccepted(signUp.pending(answered)));
     }
@@ -120,7 +131,11 @@ class SignUpController {
     @PostMapping(path = RESEND, consumes = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "resendSignUp", summary = "Send a pending sign-up's mail again: a fresh link that replaces"
             + " the old one, or the notice that the address has an account; the answer is the same whatever the account",
-            responses = @ApiResponse(responseCode = "202", description = "The mail is sent again"))
+            responses = {@ApiResponse(responseCode = "202", description = "The mail is sent again"),
+                @ApiResponse(responseCode = GuardDocs.TOO_MANY, description = GuardDocs.MAIL_DAY,
+                    headers = @Header(name = GuardDocs.RETRY_AFTER, description = GuardDocs.RETRY_AFTER_DESCRIPTION,
+                            schema = @Schema(type = "integer")),
+                    content = @Content(mediaType = GuardDocs.PROBLEM_MEDIA_TYPE, schema = @Schema(ref = GuardDocs.PROBLEM)))})
     ResponseEntity<Void> resend(@RequestBody ResendSignUp request) {
         requireOpen();
         signUp.resend(request.pending(), language(request.language()));

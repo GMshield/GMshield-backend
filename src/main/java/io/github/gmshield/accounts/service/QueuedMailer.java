@@ -17,7 +17,9 @@ import org.slf4j.LoggerFactory;
  * The mails of accounts, sent after the answer: {@link #send} queues the mail and returns at once, and one background
  * sender (a single virtual thread) hands the mails to the {@link MailTransport} in the order queued. A mail that cannot
  * be sent is logged as {@code mail.failed} by its kind and failure class only (never the address or the text) and the
- * next one goes on. The queue holds at most {@link #CAPACITY} mails waiting (no limits stand before Story 8.5): one
+ * next one goes on. The queue holds at most {@link #CAPACITY} mails waiting (behind the {@link GuardedMailer} of Story 8.5,
+ * which holds most mails back at the day total; notices may still pass it, and a mail it counted may still be dropped
+ * here): one
  * more is refused and logged as {@code mail.dropped} with its kind, and {@link #send} still returns. On shutdown the
  * queue gets {@link #DRAIN} to empty; what is left, the mail being sent included, is logged as a count
  * ({@code mail.dropped}). The queue is in memory: a mail lost to a crash, a shutdown or a full queue can be asked for

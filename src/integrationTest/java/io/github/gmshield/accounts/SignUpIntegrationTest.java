@@ -174,11 +174,11 @@ class SignUpIntegrationTest {
     void aLaterSignUpOfAnUnconfirmedAddressTakesItAndOnlyTheLaterPasswordConfirms() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "it-take-" + suffix + "@example.test";
-        signUp.signUp("first_" + suffix, email, INTRUDER_PHRASE, true, Language.EN);
+        signUp.signUp("first_" + suffix, email, INTRUDER_PHRASE, true, Language.EN, null);
         String firstToken = token(email);
         String owner = "owner_" + suffix;
 
-        signUp.signUp(owner, email, PASSWORD, true, Language.EN);
+        signUp.signUp(owner, email, PASSWORD, true, Language.EN, null);
 
         String token = token(email);
         assertCode(() -> signUp.confirm(firstToken, INTRUDER_PHRASE), "request.confirmation_invalid");
@@ -196,7 +196,7 @@ class SignUpIntegrationTest {
         String email = "it-" + suffix + "@example.test";
         String username = "it_" + suffix;
 
-        signUp.signUp(username, email, PASSWORD, true, Language.EN);
+        signUp.signUp(username, email, PASSWORD, true, Language.EN, null);
 
         AccountRow row = store.findByEmailFingerprint(vault.fingerprint("account", "email", email.toLowerCase(Locale.ROOT)))
                 .getFirst();
@@ -245,7 +245,7 @@ class SignUpIntegrationTest {
 
         assertCode(() -> signUp.confirm(token, PASSWORD), "request.confirmation_invalid");
         // A sign-up of the address now gets the "account exists" mail and changes nothing.
-        signUp.signUp("other_" + suffix, email.toUpperCase(Locale.ROOT), "Outra-Senha-Longa-3", true, Language.PT_BR);
+        signUp.signUp("other_" + suffix, email.toUpperCase(Locale.ROOT), "Outra-Senha-Longa-3", true, Language.PT_BR, null);
         assertThat(outbox.latest(email).orElseThrow().kind()).isEqualTo("account_exists");
         assertThat(jdbc.sql("select count(*) from account where email_fingerprint = ?").param(row.emailFingerprint())
                 .query(Long.class).single()).isEqualTo(1);
@@ -256,7 +256,7 @@ class SignUpIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "it-resend-" + suffix + "@example.test";
         String username = "resend_" + suffix;
-        Account answered = signUp.signUp(username, email, PASSWORD, true, Language.PT_BR);
+        Account answered = signUp.signUp(username, email, PASSWORD, true, Language.PT_BR, null);
         UUID accountId = answered.id();
         String firstToken = token(email);
 
@@ -295,11 +295,11 @@ class SignUpIntegrationTest {
         String username = "Entra_" + suffix;
         // A low-entropy phrase, so Gitleaks reads no secret.
         String phrase = "aaaa bbbb cccc";
-        Account answered = signUp.signUp(username, email, phrase, true, Language.PT_BR);
+        Account answered = signUp.signUp(username, email, phrase, true, Language.PT_BR, null);
         String firstToken = token(email);
 
         // Unconfirmed: the right password gets a pending, kept in Redis, that sends the link again.
-        PasswordSignIn.Outcome unconfirmed = passwordSignIn.signIn(email.toUpperCase(Locale.ROOT), phrase);
+        PasswordSignIn.Outcome unconfirmed = passwordSignIn.signIn(email.toUpperCase(Locale.ROOT), phrase, null);
         assertThat(unconfirmed.session()).isEmpty();
         String pending = unconfirmed.pending().orElseThrow();
         String key = "gmshield:sign-up:pending:" + HexFormat.of().formatHex(vault.tokenHash("sign-up-pending", pending));
@@ -310,13 +310,13 @@ class SignUpIntegrationTest {
         signUp.confirm(token, phrase);
 
         for (String login : new String[] {username, username.toLowerCase(Locale.ROOT), " " + email.toUpperCase(Locale.ROOT)}) {
-            Sessions.Grant grant = passwordSignIn.signIn(login, phrase).session().orElseThrow();
+            Sessions.Grant grant = passwordSignIn.signIn(login, phrase, null).session().orElseThrow();
             assertThat(sessions.account(grant.token()).id()).as(login).isEqualTo(answered.id());
         }
         assertThat(accounts.byUsername(username.toUpperCase(Locale.ROOT)).orElseThrow().id()).isEqualTo(answered.id());
-        assertCode(() -> passwordSignIn.signIn(username, "aaaa bbbb dddd"), "request.credentials_wrong");
-        assertCode(() -> passwordSignIn.signIn("ninguem_" + suffix, phrase), "request.credentials_wrong");
-        assertCode(() -> passwordSignIn.signIn("ninguem-" + suffix + "@example.test", phrase), "request.credentials_wrong");
+        assertCode(() -> passwordSignIn.signIn(username, "aaaa bbbb dddd", null), "request.credentials_wrong");
+        assertCode(() -> passwordSignIn.signIn("ninguem_" + suffix, phrase, null), "request.credentials_wrong");
+        assertCode(() -> passwordSignIn.signIn("ninguem-" + suffix + "@example.test", phrase, null), "request.credentials_wrong");
     }
 
     @Test
@@ -348,7 +348,7 @@ class SignUpIntegrationTest {
         String username = "link_" + suffix;
         // A low-entropy phrase, so Gitleaks reads no secret.
         String phrase = "aaaa bbbb cccc";
-        Account answered = signUp.signUp(username, email, phrase, true, Language.PT_BR);
+        Account answered = signUp.signUp(username, email, phrase, true, Language.PT_BR, null);
         Sessions.Grant confirmed = signUp.confirm(token(email), phrase);
         String sub = "it-link-" + suffix;
 
@@ -375,7 +375,7 @@ class SignUpIntegrationTest {
         assertThat(notice.kind()).isEqualTo("google_linked");
         assertThat(notice.subject()).isEqualTo("Your account now also signs in with Google");
 
-        Sessions.Grant byPassword = passwordSignIn.signIn(username, phrase).session().orElseThrow();
+        Sessions.Grant byPassword = passwordSignIn.signIn(username, phrase, null).session().orElseThrow();
         assertThat(sessions.account(byPassword.token()).id()).isEqualTo(answered.id());
         Sessions.Grant again = googleCallback(sub, email, Language.EN).session().orElseThrow();
         assertThat(sessions.account(again.token()).id()).isEqualTo(answered.id());
@@ -385,7 +385,7 @@ class SignUpIntegrationTest {
     void aGoogleSignInAtAnUnconfirmedAddressTakesTheAccountAndRemovesItsPasswordAndLink() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "it-squat-" + suffix + "@gmail.com";
-        Account answered = signUp.signUp("squat_" + suffix, email, INTRUDER_PHRASE, true, Language.PT_BR);
+        Account answered = signUp.signUp("squat_" + suffix, email, INTRUDER_PHRASE, true, Language.PT_BR, null);
         String link = token(email);
 
         Sessions.Grant grant = googleCallback("it-squat-" + suffix, email, Language.PT_BR).session().orElseThrow();
@@ -403,7 +403,7 @@ class SignUpIntegrationTest {
                 .param(answered.id()).query(String.class).list())
                 .containsExactlyInAnyOrder("account.google_linked", "account.confirmed");
         assertThat(accounts.byId(answered.id()).orElseThrow().active()).isTrue();
-        assertCode(() -> passwordSignIn.signIn(email, INTRUDER_PHRASE), "request.credentials_wrong");
+        assertCode(() -> passwordSignIn.signIn(email, INTRUDER_PHRASE, null), "request.credentials_wrong");
         assertCode(() -> signUp.confirm(link, INTRUDER_PHRASE), "request.confirmation_invalid");
         assertThat(outbox.latest(email).orElseThrow().subject()).isEqualTo("Sua conta agora entra com Google");
     }

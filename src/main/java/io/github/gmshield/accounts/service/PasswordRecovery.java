@@ -8,6 +8,7 @@ import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.OwnerContext;
 import io.github.gmshield.vault.service.Vault;
 import java.time.Duration;
+import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -40,8 +41,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * account then ends, and a new one starts.
  *
  * <p>All of it exists only while password sign-up is open ({@code GMSHIELD_PASSWORD_SIGN_UP}); otherwise every route
- * answers {@code request.sign_up_closed} (404). The rate counters of Story 8.5 go in front of {@link #request} and
- * {@link #reset}.
+ * answers {@code request.sign_up_closed} (404). Story 8.5's {@link Guard} goes in front of {@link #request}: the
+ * accepted requests of one client address, and the day total of mails; the mails themselves are limited per address by
+ * the {@link GuardedMailer}.
  */
 @Service
 public class PasswordRecovery {
@@ -63,11 +65,12 @@ public class PasswordRecovery {
     private final AuditLog audit;
     private final Vault vault;
     private final ObjectProvider<PlatformTransactionManager> transactions;
+    private final Guard guard;
 
     @SuppressWarnings("java:S107") // the collaborators of one flow, each used by it
     PasswordRecovery(SignUp signUp, Accounts accounts, PasswordRules passwords, RecoveryStore links,
                      AccountConfirmationStore confirmations, AccountMails mails, Mailer mailer, Sessions sessions,
-                     AuditLog audit, Vault vault, ObjectProvider<PlatformTransactionManager> transactions) {
+                     AuditLog audit, Vault vault, ObjectProvider<PlatformTransactionManager> transactions, Guard guard) {
         this.signUp = signUp;
         this.accounts = accounts;
         this.passwords = passwords;
@@ -79,6 +82,7 @@ public class PasswordRecovery {
         this.audit = audit;
         this.vault = vault;
         this.transactions = transactions;
+        this.guard = guard;
     }
 
     /** Whether recovery exists: exactly while password sign-up is open. */
@@ -90,8 +94,21 @@ public class PasswordRecovery {
      * A recovery request: {@code request.email_invalid} for an address sign-up would refuse; otherwise nothing is said
      * and nothing thrown, whatever the address (see the class).
      */
-    public void request(String email, Language language) {
+    public void request(String email, Language language, ClientAddress client) {
         requireOpen();
+        // The guard (Story 8.5) before anything about the address is read.
+        guard.checkMailDay();
+        Instant counted = guard.checkRequest(Guard.RECOVERY, client);
+        try {
+            answer(email, language);
+        } catch (ApiException refused) {
+            // Refused for its input: the request gives its unit back.
+            guard.requestRefused(Guard.RECOVERY, client, counted);
+            throw refused;
+        }
+    }
+
+    private void answer(String email, Language language) {
         String address = email == null ? "" : email.strip();
         if (!SignUp.validAddress(address)) {
             throw new ApiException(AccountProblems.EMAIL_INVALID);
@@ -102,10 +119,15 @@ public class PasswordRecovery {
         Optional<Account> withPassword = known.stream().filter(PasswordRecovery::recoverable).findFirst();
         if (withPassword.isPresent()) {
             Account account = withPassword.get();
+            if (!guard.mayMail(account.email(), OutgoingMail.RECOVERY)) {
+                // Held back (Story 8.5): no new link, so the last one sent keeps working.
+                answered(account.id(), "held");
+                return;
+            }
             String token = Tokens.newToken();
             links.save(linkHash(token), new RecoveryStore.Recovery(account.id(), account.sealVersion()), LINK_LIFETIME);
             answered(account.id(), "link_sent");
-            mailer.send(mails.recovery(account.email(), account.username(), token, language));
+            mailer.send(mails.recovery(account.email(), account.username(), token, language).asReserved());
             return;
         }
         Optional<Account> googleOnly = known.stream().filter(account -> account.active() && !account.hasPassword())
@@ -173,6 +195,8 @@ public class PasswordRecovery {
             throw new ApiException(AccountProblems.RECOVERY_INVALID);
         }
         int ended = sessions.endAll(accountId, SESSION_END_REASON);
+        // The owner proved the address (Story 8.5): a lock on the account or its logins no longer holds them back.
+        guard.accountReset(reset.get());
         log.atInfo().addKeyValue("accountId", accountId).addKeyValue("sealVersion", reset.get().sealVersion())
                 .addKeyValue("sessionsEnded", ended).log("password_recovery.reset");
         return sessions.start(reset.get());

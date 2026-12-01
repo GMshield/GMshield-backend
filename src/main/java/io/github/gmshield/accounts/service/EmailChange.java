@@ -40,7 +40,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * address and its fingerprint at the next seal version (a compare-and-set) and audits {@code account.email_changed}
  * ({@code {sealVersion}}). After the commit a notice goes to the old address, in the account's stored language else the
  * request's; a notice that cannot be sent is logged as {@code mail.failed} and changes nothing. Sessions are not ended: they renew
- * under the new seal version. Story 8.5 counts these mails.
+ * under the new seal version. Story 8.5: once the day total of mails is reached, a request that passed the
+ * three checks above is refused before the current password ({@code request.mail_limit}), and the current password's tries count on the account's key of the {@link Guard}
+ * ({@code request.too_many_attempts}); the mails are limited per address by the {@link GuardedMailer}.
  */
 @Service
 public class EmailChange {
@@ -57,10 +59,11 @@ public class EmailChange {
     private final AuditLog audit;
     private final Vault vault;
     private final ObjectProvider<PlatformTransactionManager> transactions;
+    private final Guard guard;
 
     @SuppressWarnings("java:S107") // the collaborators of one flow, each used by it
     EmailChange(Accounts accounts, EmailChangeStore links, AccountMails mails, Mailer mailer, AuditLog audit, Vault vault,
-                ObjectProvider<PlatformTransactionManager> transactions) {
+                ObjectProvider<PlatformTransactionManager> transactions, Guard guard) {
         this.accounts = accounts;
         this.links = links;
         this.mails = mails;
@@ -68,6 +71,7 @@ public class EmailChange {
         this.audit = audit;
         this.vault = vault;
         this.transactions = transactions;
+        this.guard = guard;
     }
 
     /**
@@ -86,14 +90,21 @@ public class EmailChange {
         if (lower(address).equals(lower(account.email()))) {
             throw refused(accountId, "email_unchanged", AccountProblems.EMAIL_UNCHANGED);
         }
+        // The day total of mails (Story 8.5), before the current password and any lookup of the new address.
+        guard.checkMailDay();
         String current = currentPassword == null ? "" : currentPassword;
+        // While the account waits (Story 8.5) the password is not checked, and the try does not count.
+        guard.checkCurrentPassword(accountId);
         if (current.length() > SignUp.CONFIRM_PASSWORD_MAX_CHARS) {
             // Longer than any password a sign-up accepts: wrong, without spending Argon2 time on it.
+            guard.currentPasswordFailed(accountId);
             throw refused(accountId, "too_long", AccountProblems.CURRENT_PASSWORD_WRONG);
         }
         if (!accounts.currentPasswordMatches(accountId, PasswordRules.normalized(current))) {
+            guard.currentPasswordFailed(accountId);
             throw refused(accountId, "current_password_wrong", AccountProblems.CURRENT_PASSWORD_WRONG);
         }
+        guard.currentPasswordMatched(accountId);
         Language language = language(languageTag);
         Optional<Account> holder = holder(address, accountId);
         if (holder.isPresent()) {
@@ -101,11 +112,16 @@ public class EmailChange {
             mailer.send(mails.emailChangeTaken(address, holder.get().username(), language));
             return;
         }
+        if (!guard.mayMail(address, OutgoingMail.EMAIL_CHANGE)) {
+            // Held back (Story 8.5): no new link, so the last one sent keeps working.
+            answered(accountId, "held");
+            return;
+        }
         String token = Tokens.newToken();
         links.save(linkHash(token), new EmailChangeStore.EmailChange(accountId, account.sealVersion(),
                 accounts.encryptEmailChange(accountId, address)), LINK_LIFETIME);
         answered(accountId, "link_sent");
-        mailer.send(mails.emailChange(address, account.username(), token, language));
+        mailer.send(mails.emailChange(address, account.username(), token, language).asReserved());
     }
 
     /**

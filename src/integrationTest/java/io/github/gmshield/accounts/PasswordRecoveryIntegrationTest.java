@@ -88,9 +88,9 @@ class PasswordRecoveryIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "it-rec-" + suffix + "@example.test";
         String username = "rec_" + suffix;
-        Account answered = signUp.signUp(username, email, PHRASE, true, Language.PT_BR);
+        Account answered = signUp.signUp(username, email, PHRASE, true, Language.PT_BR, null);
         Sessions.Grant confirmed = signUp.confirm(link(CONFIRM_LINK, email), PHRASE);
-        Sessions.Grant second = passwordSignIn.signIn(username, PHRASE).session().orElseThrow();
+        Sessions.Grant second = passwordSignIn.signIn(username, PHRASE, null).session().orElseThrow();
         // A renewed session has a previous token too.
         Sessions.Grant renewed = sessions.renew(second.token());
         String setKey = "gmshield:session:account:" + answered.id();
@@ -111,7 +111,7 @@ class PasswordRecoveryIntegrationTest {
         String oldHash = jdbc.sql("select password_hash from account where id = ?").param(answered.id())
                 .query(String.class).single();
 
-        recovery.request(email.toUpperCase(java.util.Locale.ROOT), Language.EN);
+        recovery.request(email.toUpperCase(java.util.Locale.ROOT), Language.EN, null);
 
         String token = link(RECOVERY_LINK, email);
         String linkKey = "gmshield:recovery:" + HexFormat.of().formatHex(vault.tokenHash("password-recovery", token));
@@ -139,18 +139,18 @@ class PasswordRecoveryIntegrationTest {
                 .param(answered.id()).query(String.class).single()).isEqualTo("{\"sealVersion\": 3}");
         assertThat(redis.hasKey(linkKey)).isFalse();
         assertCode(() -> recovery.reset(token, NEW_PHRASE), "request.recovery_invalid");
-        assertCode(() -> passwordSignIn.signIn(username, PHRASE), "request.credentials_wrong");
-        assertThat(passwordSignIn.signIn(email, NEW_PHRASE).session()).isPresent();
+        assertCode(() -> passwordSignIn.signIn(username, PHRASE, null), "request.credentials_wrong");
+        assertThat(passwordSignIn.signIn(email, NEW_PHRASE, null).session()).isPresent();
     }
 
     @Test
     void aResetOfAnUnconfirmedAccountConfirmsItAndRemovesItsConfirmationLink() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "it-recu-" + suffix + "@example.test";
-        Account answered = signUp.signUp("recu_" + suffix, email, PHRASE, true, Language.PT_BR);
+        Account answered = signUp.signUp("recu_" + suffix, email, PHRASE, true, Language.PT_BR, null);
         String confirmation = link(CONFIRM_LINK, email);
 
-        recovery.request(email, Language.PT_BR);
+        recovery.request(email, Language.PT_BR, null);
         Sessions.Grant grant = recovery.reset(link(RECOVERY_LINK, email), NEW_PHRASE);
 
         assertThat(sessions.account(grant.token()).id()).isEqualTo(answered.id());

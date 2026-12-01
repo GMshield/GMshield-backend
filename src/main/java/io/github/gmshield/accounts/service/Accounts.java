@@ -74,11 +74,7 @@ public class Accounts {
      * and a wrong password never reaches the seal. Empty for an unknown login or a wrong password.
      */
     Optional<Account> withPassword(String login, String password) {
-        String stripped = login.strip();
-        Optional<AccountRow> found = stripped.indexOf('@') >= 0
-                ? store.findByEmailFingerprint(emailFingerprint(stripped)).stream()
-                        .filter(row -> row.passwordHash() != null).findFirst()
-                : store.findByUsernameFingerprint(usernameFingerprint(stripped)).filter(row -> row.passwordHash() != null);
+        Optional<AccountRow> found = passwordRow(login.strip());
         if (found.isEmpty()) {
             vault.passwordMatches(password, dummyHash);
             return Optional.empty();
@@ -87,6 +83,14 @@ public class Accounts {
             return Optional.empty();
         }
         return Optional.of(open(found.get()));
+    }
+
+    /** The row with a password hash a stripped login names: an address when it holds "@", else a username. */
+    private Optional<AccountRow> passwordRow(String stripped) {
+        return stripped.indexOf('@') >= 0
+                ? store.findByEmailFingerprint(emailFingerprint(stripped)).stream()
+                        .filter(row -> row.passwordHash() != null).findFirst()
+                : store.findByUsernameFingerprint(usernameFingerprint(stripped)).filter(row -> row.passwordHash() != null);
     }
 
     /**
