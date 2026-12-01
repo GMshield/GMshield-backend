@@ -649,6 +649,16 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
   - JPA settings (`application.yaml`): the dialect is given and Hibernate never reads the database's
     metadata at start, `ddl-auto: none` (the schema is Flyway's), `open-in-view: false`. The unit tests
     start without a database and use in-memory stores (`@Primary`).
+  - Warm-up at start (2026-12-01): Hibernate prepares a query on its first use, and the first page after a start asked
+    for campaigns, systems, the current conversation and materials at once and waited 3 to 4 s, past the frontend's
+    2 s limit. `library.service.LibraryWarmUp`, `materials.service.MaterialsWarmUp` and
+    `conversations.service.ConversationsWarmUp` run those reads once before the web server opens its port
+    (`SmartInitializingSingleton`), for a random owner that holds nothing, so nothing is found or written; the
+    conversations' stops at the missing campaign, so its scope reads wait for the first real request. Each logs
+    `warm_up.done` with `module` and `ms`, or `warm_up.failed` with the failure's class, and never fails the start (it
+    delays it, about 1.4 s in all on the temporary stack). Measured there on 2026-12-01: the first page after a start
+    went from 3.0-3.8 s per library request to 0.2-0.35 s.
+    `gmshield.<module>.warm-up.enabled=false` switches one off (the unit tests).
 - **Materials and the resumable upload (`materials`, Story 1.13, AD-16).** The backend's own tus 1.0.0
   server (no tus library): four requests under `/api/v1/uploads`, behind the session's owner
   (`LibraryOwnerFilter`) and `materials.web.UploadProtocolFilter`, which puts `Tus-Resumable: 1.0.0` and
