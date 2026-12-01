@@ -29,6 +29,8 @@ class DeletionLedgerTest {
         DeletionLedger ledger = new DeletionLedger(folder, new MockEnvironment());
         UUID confirmed = UUID.randomUUID();
         UUID pending = UUID.randomUUID();
+        // The file is there, empty, from the start: the volume always holds it (the develop pipeline's NFR-1 check).
+        assertThat(folder.resolve(DeletionLedger.FILE)).isEmptyFile();
         assertThat(ledger.entries()).isEmpty();
 
         ledger.pending(confirmed, AT);
