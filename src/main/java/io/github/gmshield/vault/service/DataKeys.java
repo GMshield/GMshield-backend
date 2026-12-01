@@ -74,6 +74,23 @@ class DataKeys {
         return unwrapAndCache(stored);
     }
 
+    /** Whether the owner has a data key stored (Story 8.7); never creates one. */
+    boolean exists(UUID ownerId) {
+        return store.latest(ownerId).isPresent();
+    }
+
+    /**
+     * Destroys the owner's data keys (Story 8.7): dropped from memory, deleted from the store, and dropped again (a use
+     * that read one meanwhile). Answers how many stored keys went.
+     */
+    int destroy(UUID ownerId) {
+        forget(ownerId);
+        int deleted = store.deleteAll(ownerId);
+        forget(ownerId);
+        log.atInfo().addKeyValue("ownerId", ownerId).addKeyValue("keys", deleted).log("vault.data_keys_destroyed");
+        return deleted;
+    }
+
     /** Drops the owner's keys from memory, so the next use reads them from the store again. */
     void forget(UUID ownerId) {
         current.remove(ownerId);

@@ -221,6 +221,18 @@ final class InMemoryCrossOwnerAuditStores implements CrossOwnerAuditStores {
         twins.exports().run(ownerId, exportId);
     }
 
+    @Override
+    public int endAccountDeletion(UUID ownerId) {
+        int ended = 0;
+        for (io.github.gmshield.library.data.DeletionRow row : List.copyOf(twins.deletions().rows.values())) {
+            if (row.ownerId().equals(ownerId) && row.kind().equals("account")
+                    && twins.deletions().done(ownerId, row.id(), java.time.Instant.now())) {
+                ended++;
+            }
+        }
+        return ended;
+    }
+
     private static Map<Object, Object> copy(Map<?, ?> table) {
         return new HashMap<>(table);
     }

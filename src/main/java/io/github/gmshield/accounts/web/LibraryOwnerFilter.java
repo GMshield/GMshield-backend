@@ -17,18 +17,18 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 /**
- * The request edge of the library routes (Story 1.11): the owner of a request to {@code /api/v1/systems/**},
- * {@code /api/v1/campaigns/**}, {@code /api/v1/uploads/**} (Story 1.13), {@code /api/v1/materials/**} (Story 1.14) or
- * {@code /api/v1/image-sets/**} (Story 1.21), {@code /api/v1/conversations/**} or {@code /api/v1/turns/**} (Story 2.4)
- * or {@code /api/v1/searches/**} (Story 3.9) or {@code /api/v1/saved-answers} (Story 3.12) or
- * {@code /api/v1/record-types/**} (Story 4.1) or {@code /api/v1/proposals/**} (Story 4.4) or
- * {@code /api/v1/rule-checks/**} (Story 7.5 part B) or {@code /api/v1/balance-checks/**} (Story 7.6 part B) or
- * {@code /api/v1/account/export} and {@code /api/v1/account/exports/**} (Story 8.6 part B: the account's data export)
- * is the account of its session ({@code X-Session-Token}), and nothing else.
- * The owner is bound for the rest of the request through {@link OwnerContext#callAs} and unbound afterwards,
- * whatever happens. Without a session the request ends here with the session's problem
- * ({@code session.required}, {@code session.renewal_required}), answered as the service-credential filter
- * answers, before any controller runs.
+ * The request edge of the library routes (Story 1.11): the owner of a request to {@code /api/v1/systems/**}, {@code
+ * /api/v1/campaigns/**}, {@code /api/v1/uploads/**} (Story 1.13), {@code /api/v1/materials/**} (Story 1.14) or {@code
+ * /api/v1/image-sets/**} (Story 1.21), {@code /api/v1/conversations/**} or {@code /api/v1/turns/**} (Story 2.4) or
+ * {@code /api/v1/searches/**} (Story 3.9) or {@code /api/v1/saved-answers} (Story 3.12) or {@code
+ * /api/v1/record-types/**} (Story 4.1) or {@code /api/v1/proposals/**} (Story 4.4) or {@code /api/v1/rule-checks/**}
+ * (Story 7.5 part B) or {@code /api/v1/balance-checks/**} (Story 7.6 part B) or {@code /api/v1/account/export} and
+ * {@code /api/v1/account/exports/**} (Story 8.6 part B: the account's data export) or {@code /api/v1/account/deletion}
+ * (Story 8.7: what a deletion of the account takes) is the account of its session ({@code X-Session-Token}), and
+ * nothing else. The owner is bound for the rest of the request through {@link OwnerContext#callAs} and unbound
+ * afterwards, whatever happens. Without a session the request ends here with the session's problem ({@code
+ * session.required}, {@code session.renewal_required}), answered as the service-credential filter answers, before any
+ * controller runs.
  */
 @Component
 @Order(Ordered.HIGHEST_PRECEDENCE + 30)
@@ -38,7 +38,7 @@ class LibraryOwnerFilter extends OncePerRequestFilter {
             "/api/v1/materials", "/api/v1/image-sets", "/api/v1/conversations", "/api/v1/turns",
             "/api/v1/searches", "/api/v1/saved-answers", "/api/v1/record-types",
             "/api/v1/proposals", "/api/v1/rule-checks", "/api/v1/balance-checks", "/api/v1/account/export",
-            "/api/v1/account/exports");
+            "/api/v1/account/exports", "/api/v1/account/deletion");
 
     private final Sessions sessions;
 

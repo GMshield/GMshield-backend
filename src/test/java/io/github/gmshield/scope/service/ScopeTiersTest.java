@@ -335,7 +335,8 @@ class ScopeTiersTest {
                 new CampaignScopes.Change(0, true, true, true, false, List.of(offB, materialOf(w.c())))));
         as(w.gm().owner(), () -> campaignScopes.change(w.otherCampaign(),
                 new CampaignScopes.Change(0, true, true, true, false, List.of(offB))));
-        ScopeDeletion deletion = new ScopeDeletion(store, beans.getBeanProvider(PlatformTransactionManager.class));
+        ScopeDeletion deletion = new ScopeDeletion(store, beans.getBeanProvider(PlatformTransactionManager.class),
+                org.mockito.Mockito.mock(io.github.gmshield.scope.data.ScopeOwnerRows.class));
 
         assertThat(deletion.count(new SystemDeletionHandler.Going(null, List.of(w.gm().campaign())))).isZero();
         assertThat(deletion.prepare(SystemDeletionHandler.Going.ofMaterial(offB))).isEmpty();

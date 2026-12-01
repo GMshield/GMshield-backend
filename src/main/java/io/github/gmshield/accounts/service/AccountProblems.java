@@ -126,6 +126,12 @@ public final class AccountProblems {
     /** The account's seal version rose since the token was issued: renew, then call again (Story 1.10). */
     public static final ApiProblem RENEWAL_REQUIRED =
             ApiProblem.of(401, CATEGORY_SESSION, "renewal_required", "Session renewal required");
+    /**
+     * An account deletion (Story 8.7) from a session signed in longer ago than the window
+     * ({@code gmshield.accounts.reauthentication-within}, 10 minutes): sign in again, then delete. Nothing changes.
+     */
+    public static final ApiProblem REAUTHENTICATION_REQUIRED =
+            ApiProblem.of(403, CATEGORY_SESSION, "reauthentication_required", "Fresh sign-in required");
     /** A renewal with the previous token within the overlap: another renewal came first; the session continues. */
     public static final ApiProblem ALREADY_RENEWED =
             ApiProblem.of(409, CATEGORY_SESSION, "already_renewed", "Session already renewed");

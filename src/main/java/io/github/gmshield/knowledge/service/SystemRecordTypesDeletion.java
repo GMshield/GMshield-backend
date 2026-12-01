@@ -1,5 +1,6 @@
 package io.github.gmshield.knowledge.service;
 
+import io.github.gmshield.knowledge.data.KnowledgeOwnerRows;
 import io.github.gmshield.knowledge.data.KnowledgeStore;
 import io.github.gmshield.knowledge.data.OntologyStore;
 import io.github.gmshield.library.service.SystemDeletionHandler;
@@ -10,6 +11,7 @@ import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -19,9 +21,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * types, before the system's own row (the key on (owner, system) needs it). From Story 4.4 its term aliases, terms,
  * record types and proposals, in that order (each names the ones after it). A campaign's deletion, a material's, a
  * version's or a conversation's takes nothing here. It counts nothing (no dialog names record types) and cancels
- * nothing (no job is the ontology's), and its removal, in one transaction, is safe to repeat.
+ * nothing (no job is the ontology's), and its removal, in one transaction, is safe to repeat. Story 8.7: an account's
+ * deletion takes every row of the module of the owner ({@link KnowledgeOwnerRows}): its records of every kind (extracted
+ * ones, tombstones and artifacts) with their relations and passage links, its terms, record types and proposals.
  */
 @Service
+@Order(SystemDeletionHandler.ORDER_KNOWLEDGE)
 class SystemRecordTypesDeletion implements SystemDeletionHandler {
 
     /** The part this handler names; no dialog shows it, so it always counts 0. */
@@ -31,9 +36,11 @@ class SystemRecordTypesDeletion implements SystemDeletionHandler {
     private final KnowledgeStore store;
     private final OntologyStore ontology;
     private final ObjectProvider<PlatformTransactionManager> transactions;
+    private final KnowledgeOwnerRows ownerRows;
 
     SystemRecordTypesDeletion(KnowledgeStore store, OntologyStore ontology,
-                              ObjectProvider<PlatformTransactionManager> transactions) {
+                              ObjectProvider<PlatformTransactionManager> transactions, KnowledgeOwnerRows ownerRows) {
+        this.ownerRows = ownerRows;
         this.store = store;
         this.ontology = ontology;
         this.transactions = transactions;
@@ -57,6 +64,13 @@ class SystemRecordTypesDeletion implements SystemDeletionHandler {
     @Override
     public void remove(Going going) {
         UUID owner = OwnerContext.require();
+        if (going.ofAccount()) {
+            Integer removed = new TransactionTemplate(transactions.getObject())
+                    .execute(status -> ownerRows.deleteAll(owner));
+            going.about(log.atInfo().addKeyValue("ownerId", owner)).addKeyValue("rows", removed)
+                    .log("knowledge.deletion_removed");
+            return;
+        }
         if (going.systemId() == null) {
             return;
         }

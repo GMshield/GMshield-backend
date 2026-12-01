@@ -191,7 +191,9 @@ class ModuleBoundaryTest {
      * a conversation's deletion reads and takes its saved artifacts through its own port, {@code ConversationArtifacts},
      * which {@code artifacts} implements, so that rule still holds. Story 5.5 part A: {@code scope} reads a campaign's
      * overrides through its own port, {@code CampaignOverrides}, which {@code knowledge} implements, so {@code scope}
-     * depends on no module that holds them either.
+     * depends on no module that holds them either. Story 8.7: an account's deletion reaches {@code jobs},
+     * {@code limits} and {@code exports} through handlers of their own too, and {@code accounts} through the
+     * {@code AccountRemoval} port it implements, so {@code library} still depends on none of them.
      */
     @Test
     void theLibraryDeletesThroughHandlersAndUsesNoFeatureModule() {
@@ -219,8 +221,8 @@ class ModuleBoundaryTest {
         List<String> handlers = application.get(io.github.gmshield.library.service.SystemDeletionHandler.class)
                 .getAllSubclasses().stream().map(JavaClass::getPackageName).sorted().toList();
         assertThat(handlers).containsExactly(base + ".artifacts.service", base + ".conversations.service",
-                base + ".knowledge.service",
-                base + ".materials.service", base + ".scope.service");
+                base + ".exports.service", base + ".jobs.service", base + ".knowledge.service",
+                base + ".limits.service", base + ".materials.service", base + ".scope.service");
     }
 
     @Test

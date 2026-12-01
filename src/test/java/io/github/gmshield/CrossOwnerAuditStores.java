@@ -84,4 +84,10 @@ interface CrossOwnerAuditStores {
      * ready: the audit's sweeps are off.
      */
     void prepareExport(UUID ownerId, UUID exportId);
+
+    /**
+     * Ends the pending account deletion of {@code ownerId} without running it (Story 8.7): the account stays
+     * {@code deleting} with its rows, and no later sweep of another test runs its pass. Answers how many it ended.
+     */
+    int endAccountDeletion(UUID ownerId);
 }

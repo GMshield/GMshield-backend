@@ -6,8 +6,10 @@
  * and gets a grant it sends back on every renewal and on the outcome; the backend alone decides retries,
  * re-offers jobs Redis lost, offers one ingestion job at a time, alternating between owners, and trims the streams.
  * Feature modules register what a kind of job does through {@link io.github.gmshield.jobs.service.JobHandler}:
- * this module depends on no feature module.
+ * this module depends on no feature module. From Story 8.7 it implements
+ * {@link io.github.gmshield.library.service.SystemDeletionHandler} for an account's deletion: {@code library} depends on
+ * {@code shared} and {@code vault} only, so that adds no cycle.
  */
 @org.springframework.modulith.ApplicationModule(displayName = "Jobs",
-        allowedDependencies = {"shared :: service", "vault :: service"})
+        allowedDependencies = {"shared :: service", "vault :: service", "library :: service"})
 package io.github.gmshield.jobs;

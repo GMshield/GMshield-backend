@@ -53,6 +53,24 @@ public interface JobStore {
      */
     List<UUID> ownersWithFailed(String kind);
 
+    /**
+     * The ids of {@code owner}'s jobs that have not ended ({@code waiting}, {@code offered} or {@code running}), but
+     * those of {@code exceptKind} (Story 8.7: an account's deletion cancels every job of the owner).
+     */
+    List<UUID> unendedOfOwner(UUID owner, String exceptKind);
+
+    /** Every job of {@code owner} of {@code kind}, in any state, oldest first (Story 8.7). */
+    List<JobRow> ofKind(UUID owner, String kind);
+
+    /**
+     * Deletes every job of {@code owner} but those of {@code exceptKind}, with their outputs' rows (Story 8.7: an
+     * account's deletion; the files go with the owner's folder); answers how many jobs went.
+     */
+    int deleteOfOwner(UUID owner, String exceptKind);
+
+    /** Deletes every job of {@code owner} of {@code kind}, with their outputs' rows (Story 8.7); answers how many. */
+    int deleteOfKind(UUID owner, String kind);
+
     /** Whether a job of the lane is {@code offered} or {@code running}. */
     boolean busy(String lane);
 

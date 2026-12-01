@@ -98,6 +98,16 @@ public record AccountRow(
                 language, theme);
     }
 
+    /**
+     * A copy being deleted (Story 8.7): state {@code deleting}, and the Google-id (when it has one), username and email
+     * fingerprints replaced by {@code freed}, at another seal version and seal.
+     */
+    public AccountRow deleting(String deletingState, byte[] freed, int newSealVersion, byte[] newSeal) {
+        return new AccountRow(id, tier, deletingState, confirmed, googleId, googleIdFingerprint == null ? null : freed,
+                email, freed, username, freed, passwordHash, termsVersion, termsAcceptedAt, newSealVersion, newSeal,
+                language, theme);
+    }
+
     /** A copy with another language and theme (Story 8.4): not sealed, so the seal and its version stay. */
     public AccountRow withPreferences(String newLanguage, String newTheme) {
         return new AccountRow(id, tier, state, confirmed, googleId, googleIdFingerprint, email, emailFingerprint,

@@ -5,12 +5,14 @@ import io.github.gmshield.accounts.data.AccountStore;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.vault.service.Binding;
 import io.github.gmshield.vault.service.Vault;
+import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -414,6 +416,45 @@ public class Accounts {
     void storePreferences(UUID id, String language, String theme) {
         if (store.updatePreferences(id, language, theme)) {
             log.atInfo().addKeyValue("accountId", id).log("account.preferences_stored");
+        }
+    }
+
+    /**
+     * The account {@code id} becomes {@code deleting} (Story 8.7) if it is still at {@code expectedSealVersion} (any,
+     * when empty: the ledger's replay after a restore) and not {@code deleting} already: at the next seal version, its
+     * username, email and Google-id fingerprints replaced by its own id (16 bytes, never a keyed fingerprint's 32), so
+     * the username and the address are free at once and no lookup finds it any more. Every session must then renew, and
+     * a session check refuses it. Empty when the account is gone, already deleting, or another change came first.
+     */
+    Optional<Account> markDeleting(UUID id, OptionalInt expectedSealVersion) {
+        Optional<AccountRow> found = store.findById(id);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        AccountRow current = found.get();
+        Account checked = open(current);
+        if (Account.STATE_DELETING.equals(checked.state())
+                || (expectedSealVersion.isPresent() && checked.sealVersion() != expectedSealVersion.getAsInt())) {
+            return Optional.empty();
+        }
+        int sealVersion = checked.sealVersion() + 1;
+        byte[] freed = ByteBuffer.allocate(16).putLong(id.getMostSignificantBits())
+                .putLong(id.getLeastSignificantBits()).array();
+        byte[] googleIdFingerprint = current.googleIdFingerprint() == null ? null : freed;
+        AccountRow changed = current.deleting(Account.STATE_DELETING, freed, sealVersion,
+                seal(id, current.tier(), Account.STATE_DELETING, googleIdFingerprint, freed, freed, current.confirmed(),
+                        sealVersion, current.passwordHash()));
+        if (!store.updateDeleting(changed, checked.sealVersion())) {
+            return Optional.empty();
+        }
+        log.atInfo().addKeyValue("accountId", id).addKeyValue("sealVersion", sealVersion).log("account.deleting");
+        return Optional.of(open(changed));
+    }
+
+    /** Deletes the account {@code id}'s row (Story 8.7: the end of its deletion); nothing when it is gone already. */
+    void remove(UUID id) {
+        if (store.delete(id)) {
+            log.atInfo().addKeyValue("accountId", id).log("account.removed");
         }
     }
 

@@ -136,6 +136,24 @@ public class Sessions {
     }
 
     /**
+     * The active account of a session token signed in at most {@code within} ago (Story 8.7: an account deletion needs a
+     * fresh sign-in, by password or Google). The sign-in time is the session's {@code createdAt}, which a renewal keeps.
+     * Every refusal of {@link #account} first; then an older sign-in is {@code session.reauthentication_required} (403),
+     * and the session goes on.
+     */
+    public Account freshAccount(String token, Duration within) {
+        Account account = account(token);
+        Instant now = now();
+        Session session = store.findByToken(hash(token))
+                .orElseThrow(() -> new ApiException(AccountProblems.SESSION_REQUIRED));
+        if (now.isAfter(session.createdAt().plus(within))) {
+            refused(session, "reauthentication");
+            throw new ApiException(AccountProblems.REAUTHENTICATION_REQUIRED);
+        }
+        return account;
+    }
+
+    /**
      * Renews a session with its current token: a new token, and the presented one kept as the previous token
      * until the overlap ends. The previous token within the overlap: {@code session.already_renewed} (409), the
      * session continues. Anything else that {@link #account} refuses: {@code session.required}. A risen seal

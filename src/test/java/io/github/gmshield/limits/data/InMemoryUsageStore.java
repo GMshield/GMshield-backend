@@ -17,4 +17,12 @@ public class InMemoryUsageStore implements UsageStore {
         RollbackUndo.onRollback(() -> rows.remove(row.callId()));
         return true;
     }
+
+    @Override
+    public int deleteOwner(java.util.UUID ownerId) {
+        java.util.List<UsageRow> gone = rows.values().stream().filter(row -> row.ownerId().equals(ownerId)).toList();
+        gone.forEach(row -> rows.remove(row.callId()));
+        RollbackUndo.onRollback(() -> gone.forEach(row -> rows.put(row.callId(), row)));
+        return gone.size();
+    }
 }

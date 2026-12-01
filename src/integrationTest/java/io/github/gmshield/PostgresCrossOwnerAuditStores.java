@@ -187,6 +187,12 @@ final class PostgresCrossOwnerAuditStores implements CrossOwnerAuditStores {
         exports.run(ownerId, exportId);
     }
 
+    @Override
+    public int endAccountDeletion(UUID ownerId) {
+        return jdbc.sql("update deletion set done_at = now() where owner_id = ? and kind = 'account' and done_at is null")
+                .param(ownerId).update();
+    }
+
     /** A name of the schema, quoted (each comes from {@code information_schema}). */
     private static String quoted(String name) {
         return '"' + name.replace("\"", "\"\"") + '"';

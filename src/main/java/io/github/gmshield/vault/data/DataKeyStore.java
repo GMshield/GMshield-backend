@@ -16,4 +16,10 @@ public interface DataKeyStore {
      * its own transaction, whatever the caller's transaction does afterwards.
      */
     void insertIfAbsent(WrappedDataKey key);
+
+    /**
+     * Destroys every data key of the owner (Story 8.7: the last but one step of an account's deletion), in a
+     * transaction of its own, so what the keys encrypted can never be read again; answers how many went.
+     */
+    int deleteAll(UUID ownerId);
 }

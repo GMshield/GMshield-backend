@@ -241,6 +241,28 @@ class JdbcAccountStore implements AccountStore {
                 .update() == 1;
     }
 
+    @Override
+    public boolean updateDeleting(AccountRow row, int expectedSealVersion) {
+        return jdbc.getObject().sql("update account set state = :state,"
+                        + " google_id_fingerprint = :googleIdFingerprint, username_fingerprint = :usernameFingerprint,"
+                        + " email_fingerprint = :emailFingerprint, seal_version = :sealVersion, seal = :seal,"
+                        + " updated_at = now() where id = :id and seal_version = :expected")
+                .param("state", row.state())
+                .param("googleIdFingerprint", row.googleIdFingerprint(), java.sql.Types.BINARY)
+                .param("usernameFingerprint", row.usernameFingerprint())
+                .param("emailFingerprint", row.emailFingerprint())
+                .param("sealVersion", row.sealVersion())
+                .param("seal", row.seal())
+                .param("id", row.id())
+                .param("expected", expectedSealVersion)
+                .update() == 1;
+    }
+
+    @Override
+    public boolean delete(UUID id) {
+        return jdbc.getObject().sql("delete from account where id = :id").param("id", id).update() == 1;
+    }
+
     private static AccountRow row(ResultSet rs, int rowNumber) throws SQLException {
         return new AccountRow(rs.getObject("id", UUID.class), rs.getString("tier"), rs.getString("state"),
                 rs.getBoolean("confirmed"), rs.getBytes("google_id"), rs.getBytes("google_id_fingerprint"),

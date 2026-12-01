@@ -179,6 +179,27 @@ public class InMemoryAccountStore implements AccountStore {
         return true;
     }
 
+    @Override
+    public synchronized boolean updateDeleting(AccountRow row, int expectedSealVersion) {
+        AccountRow current = rows.get(row.id());
+        if (current == null || current.sealVersion() != expectedSealVersion) {
+            return false;
+        }
+        rows.put(row.id(), row);
+        RollbackUndo.onRollback(() -> rows.put(row.id(), current));
+        return true;
+    }
+
+    @Override
+    public synchronized boolean delete(UUID id) {
+        AccountRow current = rows.remove(id);
+        if (current == null) {
+            return false;
+        }
+        RollbackUndo.onRollback(() -> rows.put(id, current));
+        return true;
+    }
+
     /** Replaces a stored row as it is, the way a direct database edit would. */
     public void put(AccountRow row) {
         rows.put(row.id(), row);

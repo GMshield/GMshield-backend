@@ -54,6 +54,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class DataExports {
 
     static final int BATCH = 20;
+    /** Story 8.7: how long an account's deletion waits for a running pass of its export before it looks again. */
+    static final Duration DELETION_WAIT = Duration.ofSeconds(30);
     private static final Logger log = LoggerFactory.getLogger(DataExports.class);
 
     private final DataExportStore store;
@@ -63,7 +65,8 @@ public class DataExports {
     private final ObjectProvider<DataExportSweepSchedule> schedule;
     private final Clock clock;
     private final Duration keepFor;
-    private final Set<UUID> running = ConcurrentHashMap.newKeySet();
+    /** The exports whose pass runs here now (package-private for the tests of an account's deletion). */
+    final Set<UUID> running = ConcurrentHashMap.newKeySet();
 
     DataExports(DataExportStore store, ExportArchive archive, FileStore files,
                 ObjectProvider<PlatformTransactionManager> transactions,
@@ -340,6 +343,49 @@ public class DataExports {
                 .addKeyValue("materials", counts.materials).addKeyValue("rolls", counts.rolls)
                 .addKeyValue("millis", Duration.between(started, now()).toMillis()).log("export.ready");
         return true;
+    }
+
+    /**
+     * Story 8.7 (an account's deletion), in the caller's transaction, as the owner: the owner's export still preparing
+     * becomes {@code failed}, so no pass starts on it any more. Answers a time to look again while a pass of it still
+     * runs here (it then finds the export failed and removes its own file); empty otherwise.
+     */
+    public Optional<Instant> stopForDeletion() {
+        UUID owner = OwnerContext.require();
+        Optional<DataExportRow> found = store.find(owner);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        DataExportRow row = found.get();
+        if (DataExportRow.PREPARING.equals(row.state())) {
+            store.failed(owner, row.id());
+        }
+        if (running.contains(row.id())) {
+            log.atInfo().addKeyValue("ownerId", owner).addKeyValue("exportId", row.id()).log("export.deletion_waits");
+            return Optional.of(now().plus(DELETION_WAIT));
+        }
+        return Optional.empty();
+    }
+
+    /**
+     * Story 8.7 (an account's deletion), as the owner: the owner's export goes, its file and then its row, as the sweep
+     * removes one; safe to repeat. Fails while a pass of it still runs here, so the deletion's next pass tries again.
+     */
+    public void removeForDeletion() {
+        UUID owner = OwnerContext.require();
+        Optional<DataExportRow> found = reading(() -> store.find(owner));
+        if (found.isEmpty()) {
+            return;
+        }
+        DataExportRow row = found.get();
+        if (running.contains(row.id())) {
+            throw new IllegalStateException("exports.pass_running");
+        }
+        if (row.fileId() != null) {
+            files.deleteFile(owner, row.fileId());
+        }
+        writing(() -> store.delete(owner, row.id()));
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("exportId", row.id()).log("export.deletion_removed");
     }
 
     /** The pass failed: its file goes and the export becomes failed. Never throws. */

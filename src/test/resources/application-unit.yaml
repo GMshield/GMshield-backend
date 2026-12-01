@@ -15,6 +15,9 @@ gmshield:
     index-key: AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=
   files:
     dir: ${java.io.tmpdir}/gmshield-unit-files
+  # The deletion ledger (Story 8.7): a folder of its own for each Spring context, so no context replays another's lines.
+  accounts:
+    ledger-dir: ${java.io.tmpdir}/gmshield-unit-ledger/${random.uuid}
   # A Google client that exists nowhere: outside test mode the unit tests never reach Google.
   google:
     client-id: unit-client.apps.example

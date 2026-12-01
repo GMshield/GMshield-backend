@@ -222,6 +222,37 @@ class JdbcJobStorage implements JobStorage {
         }
 
         @Override
+        public List<UUID> unendedOfOwner(UUID owner, String exceptKind) {
+            return jdbc.get().sql("select id from job where owner_id = :owner and kind <> :except"
+                            + " and state in ('waiting', 'offered', 'running') order by id")
+                    .param("owner", owner).param("except", exceptKind).query(UUID.class).list();
+        }
+
+        @Override
+        public List<JobRow> ofKind(UUID owner, String kind) {
+            return jdbc.get().sql(COLUMNS + "where owner_id = :owner and kind = :kind order by created_at, id")
+                    .param("owner", owner).param("kind", kind).query(Sql::row).list();
+        }
+
+        @Override
+        public int deleteOfOwner(UUID owner, String exceptKind) {
+            jdbc.get().sql("delete from job_output o using job j where o.job_id = j.id and j.owner_id = :owner"
+                            + " and j.kind <> :except")
+                    .param("owner", owner).param("except", exceptKind).update();
+            return jdbc.get().sql("delete from job where owner_id = :owner and kind <> :except")
+                    .param("owner", owner).param("except", exceptKind).update();
+        }
+
+        @Override
+        public int deleteOfKind(UUID owner, String kind) {
+            jdbc.get().sql("delete from job_output o using job j where o.job_id = j.id and j.owner_id = :owner"
+                            + " and j.kind = :kind")
+                    .param("owner", owner).param("kind", kind).update();
+            return jdbc.get().sql("delete from job where owner_id = :owner and kind = :kind")
+                    .param("owner", owner).param("kind", kind).update();
+        }
+
+        @Override
         public boolean busy(String lane) {
             // Boolean.TRUE.equals never unboxes: an absent or null answer reads as "not busy" (java:S2259).
             return Boolean.TRUE.equals(jdbc.get()
