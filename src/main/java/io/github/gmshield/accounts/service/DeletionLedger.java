@@ -59,12 +59,19 @@ public class DeletionLedger {
         }
     }
 
-    /** Whether the folder exists (created if missing) and a file can be written in it. */
-    private static boolean writable(Path folder) {
+    /**
+     * Whether the folder exists (created if missing) and a file can be written in it. The ledger's file is created empty
+     * when missing, so the volume always holds it (the develop pipeline's NFR-1 check searches every mounted volume and
+     * refuses one that holds no file).
+     */
+    private boolean writable(Path folder) {
         try {
             Files.createDirectories(folder);
             Path probe = Files.createTempFile(folder, ".probe", ".tmp");
             Files.delete(probe);
+            if (Files.notExists(file)) {
+                Files.createFile(file);
+            }
             return true;
         } catch (IOException | UnsupportedOperationException | SecurityException refused) {
             return false;

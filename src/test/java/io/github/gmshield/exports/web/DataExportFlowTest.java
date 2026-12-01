@@ -342,10 +342,9 @@ class DataExportFlowTest {
         // No page text, passage or original inside.
         assertThat(archive.keySet()).noneMatch(name -> name.endsWith(".pdf"));
 
-        // Delivered: the file and the row are gone, and a second download is not found.
-        DataExportRow none = exportRows.rows.values().stream().filter(row -> row.ownerId().equals(gm.id()))
-                .findFirst().orElse(null);
-        assertThat(none).isNull();
+        // Delivered: the file and the row are gone, and a second download is not found. The server removes them once it
+        // has written the last byte, which the client may read first, so wait for it.
+        waitUntil(() -> exportRows.rows.values().stream().noneMatch(row -> row.ownerId().equals(gm.id())));
         assertNotFound(download(gm, id));
         assertNotFound(get(gm, "/api/v1/account/export"));
     }
