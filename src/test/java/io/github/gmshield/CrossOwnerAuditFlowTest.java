@@ -632,6 +632,26 @@ class CrossOwnerAuditFlowTest {
                 List.of());
         assertThat(send(a.gm(), exportFile).status()).isEqualTo(200);
         assertThat(code(send(a.gm(), exportFile))).isEqualTo("request.not_found");
+
+        // Story 8.7: B's deletion counts name none of A's items, and B's account deletion leaves A's rows and reads.
+        Request counts = new Request("GET", "/api/v1/account/deletion", null, List.of());
+        Answer theirCounts = send(a.gm(), counts);
+        Answer ownCounts = send(b.gm(), counts);
+        assertThat(ownCounts.status()).as(ownCounts.body()).isEqualTo(200);
+        assertThat(leaks(ownCounts, a, Set.of())).isEmpty();
+        assertThat(JSON.readTree(ownCounts.body()).path("systems").asLong()).isEqualTo(2);
+        Map<String, Map<Object, Object>> theirsBefore = stores.tables(Set.of(a.gm().id()));
+        Answer deleted = send(b.gm(), new Request("DELETE", "/api/v1/account", null, List.of()));
+        assertThat(deleted.status()).as(deleted.body()).isEqualTo(204);
+        assertThat(stores.endAccountDeletion(b.gm().id())).isEqualTo(1);
+        // The in-memory twins list every owner's rows: B's own recorded deletion and cancelled jobs are left aside.
+        Set<UUID> bJobs = stores.jobIds(b.gm().id());
+        assertThat(differences(theirsBefore, stores.tables(Set.of(a.gm().id()))).stream()
+                .filter(change -> !(change.startsWith("deletion ") && change.endsWith(" added")))
+                .filter(change -> bJobs.stream().noneMatch(job -> change.equals("job " + job + " changed")))
+                .toList()).as("A's tables after B's deletion").isEmpty();
+        assertThat(send(a.gm(), counts).body()).isEqualTo(theirCounts.body());
+        assertThat(code(send(b.gm(), counts))).isEqualTo("session.required");
     }
 
     // --- body and header ids

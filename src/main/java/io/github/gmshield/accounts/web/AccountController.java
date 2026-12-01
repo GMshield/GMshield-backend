@@ -1,6 +1,7 @@
 package io.github.gmshield.accounts.web;
 
 import io.github.gmshield.accounts.service.Account;
+import io.github.gmshield.accounts.service.AccountDeletion;
 import io.github.gmshield.accounts.service.AccountSettings;
 import io.github.gmshield.accounts.service.EmailChange;
 import io.github.gmshield.accounts.service.Sessions;
@@ -8,15 +9,20 @@ import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.ApiProblem;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import io.swagger.v3.oas.annotations.headers.Header;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import java.time.Duration;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -29,6 +35,10 @@ import org.springframework.web.bind.annotation.RestController;
  * A) and an email change (part B). The session token arrives in {@code X-Session-Token}, never a cookie; every answer
  * is {@code no-store}. Passwords, addresses and link tokens travel in JSON bodies only and never reach a line or a
  * problem. An email-change link is checked and confirmed without a session: it may be opened in another browser.
+ *
+ * <p>Story 8.7 part A: {@code GET /api/v1/account/deletion} counts what a deletion of the account takes (behind
+ * {@code LibraryOwnerFilter}, as the library routes), and {@code DELETE /api/v1/account} deletes the account, from a
+ * session signed in at most {@code gmshield.accounts.reauthentication-within} (10 minutes) ago.
  */
 @RestController
 @Tag(name = "account")
@@ -40,15 +50,35 @@ class AccountController {
     static final String EMAIL = "/api/v1/account/email";
     static final String EMAIL_CHECK = "/api/v1/account/email/check";
     static final String EMAIL_CONFIRM = "/api/v1/account/email/confirm";
+    static final String DELETION = "/api/v1/account/deletion";
 
     private final Sessions sessions;
     private final AccountSettings settings;
     private final EmailChange emailChange;
+    private final AccountDeletion deletion;
+    private final Duration reauthenticationWithin;
 
-    AccountController(Sessions sessions, AccountSettings settings, EmailChange emailChange) {
+    AccountController(Sessions sessions, AccountSettings settings, EmailChange emailChange, AccountDeletion deletion,
+                      @Value("${gmshield.accounts.reauthentication-within}") Duration reauthenticationWithin) {
+        if (reauthenticationWithin.isNegative() || reauthenticationWithin.isZero()) {
+            throw new IllegalArgumentException("gmshield.accounts.reauthentication-within must be positive");
+        }
         this.sessions = sessions;
         this.settings = settings;
         this.emailChange = emailChange;
+        this.deletion = deletion;
+        this.reauthenticationWithin = reauthenticationWithin;
+    }
+
+    @Schema(name = "AccountDeletionCounts",
+            requiredProperties = {"systems", "campaigns", "materials", "artifacts", "conversations", "rolls"})
+    record AccountDeletionCounts(
+            @Schema(description = "The account's systems", example = "2") long systems,
+            @Schema(description = "Their campaigns, archived ones included", example = "3") long campaigns,
+            @Schema(description = "The account's materials that show (not discarded)", example = "5") long materials,
+            @Schema(description = "The live artifacts of its campaigns", example = "1") long artifacts,
+            @Schema(description = "The conversations of its campaigns", example = "4") long conversations,
+            @Schema(description = "The dice rolls it stored", example = "5") long rolls) {
     }
 
     @Schema(name = "AccountDetails",
@@ -142,6 +172,38 @@ class AccountController {
                                            String sessionToken) {
         Account account = sessions.account(sessionToken);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(AccountDetails.of(account));
+    }
+
+    @GetMapping(path = DELETION, produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "getAccountDeletion", summary = "What a deletion of the signed-in account takes (contract"
+            + " 1.77.0), for its confirmation dialog: how many systems, campaigns (archived ones included), materials,"
+            + " artifacts, conversations and stored dice rolls the account owns. session.required (401) without a session,"
+            + " session.renewal_required (401) when the token must be renewed first",
+            parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER,
+                    description = "The session token", schema = @Schema(type = "string")))
+    ResponseEntity<AccountDeletionCounts> deletionCounts() {
+        var counts = deletion.counts();
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new AccountDeletionCounts(
+                counts.systems(), counts.campaigns(), counts.materials(), counts.artifacts(), counts.conversations(),
+                counts.rolls()));
+    }
+
+    @DeleteMapping(path = ACCOUNT)
+    @Operation(operationId = "deleteAccount", summary = "Delete the signed-in account and everything it holds (contract"
+            + " 1.77.0), with no undo. It needs a fresh sign-in, by password or Google: the session must have been signed"
+            + " in at most 10 minutes ago, else session.reauthentication_required (403) and nothing changes. From the"
+            + " answer the account is being deleted: every session of it ends (any later call answers session.required),"
+            + " its username and address are free for a new sign-up, and everything of it is removed in the background"
+            + " within 24 hours. session.required (401) without a session, session.renewal_required (401) when the"
+            + " token must be renewed first",
+            responses = {@ApiResponse(responseCode = "204", description = "The account is being deleted"),
+                @ApiResponse(responseCode = "403", description = "session.reauthentication_required: sign in again"
+                        + " first; nothing changed",
+                    content = @Content(mediaType = GuardDocs.PROBLEM_MEDIA_TYPE, schema = @Schema(ref = GuardDocs.PROBLEM)))})
+    ResponseEntity<Void> delete(@RequestHeader(name = SessionController.HEADER, required = false) String sessionToken) {
+        Account account = sessions.freshAccount(sessionToken, reauthenticationWithin);
+        deletion.delete(account);
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
     }
 
     @PatchMapping(path = PREFERENCES, consumes = MediaType.APPLICATION_JSON_VALUE)

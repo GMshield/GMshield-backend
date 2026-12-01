@@ -1,6 +1,7 @@
 package io.github.gmshield.artifacts.service;
 
 import io.github.gmshield.artifacts.data.ArtifactIndexStore;
+import io.github.gmshield.artifacts.data.ArtifactOwnerRows;
 import io.github.gmshield.artifacts.data.ArtifactReferenceStore;
 import io.github.gmshield.artifacts.data.ArtifactShareStore;
 import io.github.gmshield.artifacts.data.ArtifactVersionRow;
@@ -22,6 +23,7 @@ import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -65,8 +67,17 @@ import org.springframework.transaction.support.TransactionTemplate;
  * ({@link RuleChecks#jobsOf}) with their index jobs, cancels the unended ones and counts their lapse, so no check runs
  * on after its artifact; the check rows go with the artifacts' identities (V58's cascade). Story 7.6 part A: the same
  * for their {@code balance.check} jobs ({@link BalanceChecks#jobsOf}; V59's cascade).
+ *
+ * <p>Story 8.7: an account's deletion ({@link Going#ofAccount}) counts the live artifacts of the owner's live
+ * campaigns; its prepare does nothing here ({@code jobs} cancels every job of the owner), and its removal deletes every
+ * row of the module of the owner in one transaction ({@link ArtifactOwnerRows}): index rows and removals, copied
+ * references, shares (also those into the owner's campaigns) and versions. It starts no
+ * {@code index.artifact_removal}: the owner's points go with the account's one {@code index.owner_removal}, and the
+ * artifacts' identities with {@code knowledge}'s rows. A share into another GM's campaign is the owner's own row, so
+ * the shared artifact is gone from there too.
  */
 @Service
+@Order(SystemDeletionHandler.ORDER_ARTIFACTS)
 class ArtifactsDeletion implements SystemDeletionHandler {
 
     /** The part this handler names, which both deletion dialogs show (Story 5.1). */
@@ -85,12 +96,15 @@ class ArtifactsDeletion implements SystemDeletionHandler {
     private final ObjectProvider<BalanceChecks> balanceChecks;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final Clock clock;
+    private final ArtifactOwnerRows ownerRows;
 
     ArtifactsDeletion(ArtifactRecords records, ArtifactVersionStore versions, ArtifactReferenceStore references,
                       ArtifactShareStore shares, ArtifactIndexStore index, ArtifactIndexing indexing,
                       ArtifactIndexRemovals removals, Jobs jobs, ObjectProvider<RuleChecks> ruleChecks,
                       ObjectProvider<BalanceChecks> balanceChecks,
-                      ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock) {
+                      ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock,
+                      ArtifactOwnerRows ownerRows) {
+        this.ownerRows = ownerRows;
         this.records = records;
         this.versions = versions;
         this.references = references;
@@ -129,7 +143,7 @@ class ArtifactsDeletion implements SystemDeletionHandler {
     @Override
     public Optional<Instant> prepare(Going going) {
         UUID owner = OwnerContext.require();
-        if (!acts(going)) {
+        if (!acts(going) || going.ofAccount()) {
             return Optional.empty();
         }
         List<UUID> ids = going(going);
@@ -174,6 +188,13 @@ class ArtifactsDeletion implements SystemDeletionHandler {
     @Override
     public void remove(Going going) {
         UUID owner = OwnerContext.require();
+        if (going.ofAccount()) {
+            Integer removed = new TransactionTemplate(transactions.getObject())
+                    .execute(status -> ownerRows.deleteAll(owner));
+            going.about(log.atInfo().addKeyValue("ownerId", owner)).addKeyValue("rows", removed)
+                    .log("artifacts.deletion_removed");
+            return;
+        }
         if (!acts(going)) {
             return;
         }

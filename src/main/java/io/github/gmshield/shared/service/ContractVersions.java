@@ -7,8 +7,8 @@ package io.github.gmshield.shared.service;
  */
 public final class ContractVersions {
 
-    public static final String PUBLIC_API = "1.76.0";
-    public static final String INTERNAL_API = "1.30.0";
+    public static final String PUBLIC_API = "1.77.0";
+    public static final String INTERNAL_API = "1.31.0";
 
     private ContractVersions() {
     }

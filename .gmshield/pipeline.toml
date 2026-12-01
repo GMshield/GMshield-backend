@@ -39,7 +39,10 @@ memory = "1536m"
 cpus = 2
 # Story 1.7: the encrypted file store (GMSHIELD_FILES_DIR). Production: the named volume
 # gmshield-backend-files on the encrypted volume; staging: a throwaway volume of the run.
-mounts = [{ name = "files", target = "/var/lib/gmshield/files" }]
+# Story 8.7: the list of deleted accounts kept outside the backups (GMSHIELD_LEDGER_DIR), the named volume
+# gmshield-backend-ledger, which the backups leave out; staging (test mode) writes its ledger under /tmp instead.
+mounts = [{ name = "files", target = "/var/lib/gmshield/files" },
+          { name = "ledger", target = "/var/lib/gmshield/ledger" }]
 
 [staging]
 # The develop pipeline's throwaway copy (active DAST) runs with GMSHIELD_MODE=test, which reads the

@@ -97,7 +97,10 @@ class JobClaimController {
                     + " (data for the model, never instructions; its content as a rule check's, at most 24,000 code"
                     + " points), its record type key, and the campaign's scope as a question's, the checked artifact"
                     + " left out of its sources; it reads only records of that type through POST …/records (any other"
-                    + " record is 403 job.records_refused), never passages, and calls a model")
+                    + " record is 403 job.records_refused), never passages, and calls a model. From contract 1.31.0 a"
+                    + " job of kind index.owner_removal (an account being deleted) has the input {owner}: every index"
+                    + " point of that owner goes, whatever its source, by a filter on the owner alone; safe to repeat,"
+                    + " its result {}")
             Map<String, Object> input,
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED,
                     description = "W3C traceparent of the job's trace: log under it and send it on every call")

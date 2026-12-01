@@ -44,4 +44,10 @@ class JdbcUsageStore implements UsageStore {
                 .param("createdAt", OffsetDateTime.ofInstant(row.createdAt(), ZoneOffset.UTC))
                 .update() == 1;
     }
+
+    @Override
+    public int deleteOwner(java.util.UUID ownerId) {
+        return jdbc.getObject().sql("delete from model_call_usage where owner_id = :owner").param("owner", ownerId)
+                .update();
+    }
 }

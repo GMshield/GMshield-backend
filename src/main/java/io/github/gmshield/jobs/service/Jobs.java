@@ -208,6 +208,56 @@ public class Jobs {
     }
 
     /**
+     * Story 8.7 (an account's deletion): locks and cancels every unended job of the bound owner but those of
+     * {@code exceptKind}, in the caller's transaction, as {@link #claimLapse} and {@link #cancel} do each; answers the
+     * latest claim lapse of those that were running, empty when none was.
+     */
+    public Optional<Instant> cancelAllOfOwner(String exceptKind) {
+        Objects.requireNonNull(exceptKind, "exceptKind");
+        UUID owner = OwnerContext.require();
+        List<UUID> unended = storage.joined().unendedOfOwner(owner, exceptKind);
+        Optional<Instant> lapse = claimLapse(unended);
+        int cancelled = 0;
+        for (UUID jobId : unended) {
+            cancelled += cancel(jobId) ? 1 : 0;
+        }
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("cancelled", cancelled).log("job.owner_cancelled");
+        return lapse;
+    }
+
+    /**
+     * The states of the bound owner's jobs of {@code kind}, oldest first (Story 8.7: whether an account's index removal
+     * is done), in one read joined to the caller's transaction.
+     */
+    public List<String> statesOfKind(String kind) {
+        Objects.requireNonNull(kind, "kind");
+        UUID owner = OwnerContext.require();
+        return storage.joined().ofKind(owner, kind).stream().map(JobRow::state).toList();
+    }
+
+    /**
+     * Story 8.7 (an account's deletion): deletes every job of the bound owner but those of {@code exceptKind}, with
+     * their outputs' rows, in the caller's transaction; answers how many jobs went. Their files go with the owner's
+     * folder of the file store.
+     */
+    public int deleteAllOfOwner(String exceptKind) {
+        Objects.requireNonNull(exceptKind, "exceptKind");
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("jobs.transaction_required");
+        }
+        return storage.joined().deleteOfOwner(OwnerContext.require(), exceptKind);
+    }
+
+    /** Story 8.7: deletes every job of the bound owner of {@code kind}, as {@link #deleteAllOfOwner} does the others. */
+    public int deleteOfKind(String kind) {
+        Objects.requireNonNull(kind, "kind");
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("jobs.transaction_required");
+        }
+        return storage.joined().deleteOfKind(OwnerContext.require(), kind);
+    }
+
+    /**
      * Cancels a job of the bound owner (Story 1.16), inside the caller's transaction: a {@code waiting},
      * {@code offered} or {@code running} job becomes {@code cancelled}. A running job's claim ends with it, so its
      * later renewal, output or report gets the refusal of any ended claim ({@code job.grant_refused}); its outputs go

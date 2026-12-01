@@ -60,7 +60,11 @@ class RollsTest {
         beans.addBean("clock", Clock.fixed(NOW, ZoneOffset.UTC));
         beans.addBean("deletion", new SystemDeletion(store, new InMemoryDeletionStore(),
                 beans.getBeanProvider(SystemDeletionHandler.class), beans.getBeanProvider(PlatformTransactionManager.class),
-                beans.getBeanProvider(SystemDeletionSweepSchedule.class), beans.getBeanProvider(Clock.class)));
+                beans.getBeanProvider(SystemDeletionSweepSchedule.class), beans.getBeanProvider(Clock.class),
+                org.mockito.Mockito.mock(io.github.gmshield.library.data.LibraryOwnerRows.class),
+                org.mockito.Mockito.mock(io.github.gmshield.vault.service.FileStore.class),
+                org.mockito.Mockito.mock(io.github.gmshield.vault.service.Vault.class),
+                beans.getBeanProvider(AccountRemoval.class)));
         Shields shields = new Shields(store, vault, beans.getBeanProvider(SystemDeletion.class),
                 beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class));
         rolls = new Rolls(store, vault, shields, beans.getBeanProvider(PlatformTransactionManager.class),

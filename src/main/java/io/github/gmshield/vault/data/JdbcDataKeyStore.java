@@ -69,6 +69,14 @@ class JdbcDataKeyStore implements DataKeyStore {
                 .update());
     }
 
+    @Override
+    public int deleteAll(UUID ownerId) {
+        Separate own = separate();
+        Integer deleted = own.requiresNew().execute(status -> own.jdbc()
+                .sql("delete from vault_data_key where owner_id = :owner").param("owner", ownerId).update());
+        return deleted == null ? 0 : deleted;
+    }
+
     private Separate separate() {
         Separate current = separate;
         if (current == null) {

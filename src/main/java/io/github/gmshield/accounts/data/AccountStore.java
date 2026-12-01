@@ -79,4 +79,14 @@ public interface AccountStore {
      * land. False when the row is gone.
      */
     boolean updatePreferences(UUID id, String language, String theme);
+
+    /**
+     * Replaces the state, the Google-id, username and email fingerprints, the seal version and the seal of the row whose
+     * seal version is still {@code expectedSealVersion} (Story 8.7: the account becomes {@code deleting}, its names
+     * free). False when another change came first.
+     */
+    boolean updateDeleting(AccountRow row, int expectedSealVersion);
+
+    /** Deletes the row {@code id} (Story 8.7: the end of its deletion; its confirmation link goes with it). */
+    boolean delete(UUID id);
 }

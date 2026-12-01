@@ -95,6 +95,14 @@ gmshield:
     overlap: ${GMSHIELD_SESSION_OVERLAP:60s}
     idle-timeout: ${GMSHIELD_SESSION_IDLE_TIMEOUT:24h}
     absolute-timeout: ${GMSHIELD_SESSION_ABSOLUTE_TIMEOUT:7d}
+  # Deleting one's account (accounts module, Story 8.7). reauthentication-within, a Spring duration: the session must
+  # have been signed in at most this long ago (a fresh sign-in, by password or Google); the controller refuses a start
+  # unless it is positive. ledger-dir: the folder of the list of deleted accounts kept outside the backups
+  # (accounts.service.DeletionLedger, replayed at each start), the named volume gmshield-backend-ledger that the
+  # pipeline contract mounts here; outside test mode the backend refuses to start when it cannot write there.
+  accounts:
+    reauthentication-within: ${GMSHIELD_REAUTHENTICATION_WITHIN:10m}
+    ledger-dir: ${GMSHIELD_LEDGER_DIR:/var/lib/gmshield/ledger}
   # Jobs (jobs module, Story 1.12), Spring durations: a claim lapses 90 s after its last renewal, the worker renews
   # every 30 s, a job has 3 attempts, an offer nobody claimed is made again after 2 min, the sweep runs every 10 s.
   # JobSettings refuses a start unless renew-every < claim-lapse, reoffer-after < 1 h and 1 <= max-attempts <= 100.

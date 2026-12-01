@@ -1,5 +1,6 @@
 package io.github.gmshield.conversations.service;
 
+import io.github.gmshield.conversations.data.ConversationOwnerRows;
 import io.github.gmshield.conversations.data.ConversationRow;
 import io.github.gmshield.conversations.data.ConversationStore;
 import io.github.gmshield.conversations.data.BalanceCheckRow;
@@ -23,6 +24,7 @@ import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -64,8 +66,13 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>Story 5.2 part B: an artifact's deletion ({@link Going#ofOneArtifact}) takes nothing here: a turn's reference to
  * it is stored by value, and reads as a removed source once the artifact is deleting or gone.
+ *
+ * <p>Story 8.7: an account's deletion ({@link Going#ofAccount}) counts the conversations of the owner's live campaigns;
+ * its prepare does nothing here ({@code jobs} cancels every job of the owner), and its removal deletes every row of the
+ * module of the owner in one transaction ({@link ConversationOwnerRows}): conversations, turns, searches and checks.
  */
 @Service
+@Order(SystemDeletionHandler.ORDER_CONVERSATIONS)
 class SystemConversationsDeletion implements SystemDeletionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(SystemConversationsDeletion.class);
@@ -77,10 +84,14 @@ class SystemConversationsDeletion implements SystemDeletionHandler {
     private final BalanceCheckStore balanceChecks;
     private final Jobs jobs;
     private final ObjectProvider<PlatformTransactionManager> transactions;
+    private final ConversationOwnerRows ownerRows;
 
+    @SuppressWarnings("java:S107") // the collaborators of one process, each used by it
     SystemConversationsDeletion(ConversationStore store, TurnReferenceStore references, SearchStore searches,
                                 RuleCheckStore ruleChecks, BalanceCheckStore balanceChecks, Jobs jobs,
-                                ObjectProvider<PlatformTransactionManager> transactions) {
+                                ObjectProvider<PlatformTransactionManager> transactions,
+                                ConversationOwnerRows ownerRows) {
+        this.ownerRows = ownerRows;
         this.store = store;
         this.references = references;
         this.searches = searches;
@@ -105,7 +116,7 @@ class SystemConversationsDeletion implements SystemDeletionHandler {
 
     @Override
     public Optional<Instant> prepare(Going going) {
-        if (going.ofMaterials() || going.ofOneArtifact() || going.ofOneShield()) {
+        if (going.ofMaterials() || going.ofOneArtifact() || going.ofOneShield() || going.ofAccount()) {
             return Optional.empty();
         }
         if (going.ofOneConversation()) {
@@ -134,6 +145,12 @@ class SystemConversationsDeletion implements SystemDeletionHandler {
             return;
         }
         UUID owner = OwnerContext.require();
+        if (going.ofAccount()) {
+            Integer removed = writing(() -> ownerRows.deleteAll(owner));
+            going.about(log.atInfo().addKeyValue("ownerId", owner)).addKeyValue("rows", removed)
+                    .log("conversation.account_deletion_removed");
+            return;
+        }
         if (going.ofOneConversation()) {
             Integer turns = writing(() -> removeConversation(going.conversationId()));
             going.about(log.atInfo().addKeyValue("ownerId", owner)).addKeyValue("turns", turns)

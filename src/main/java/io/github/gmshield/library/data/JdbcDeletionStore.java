@@ -93,6 +93,34 @@ class JdbcDeletionStore implements DeletionStore {
                 .query(JdbcDeletionStore::row).list();
     }
 
+    @Override
+    public boolean reopen(UUID ownerId, UUID id, Instant notBefore) {
+        return jdbc.getObject().sql("update deletion set done_at = null, not_before = :notBefore where id = :id"
+                        + " and owner_id = :owner and done_at is not null")
+                .param("notBefore", time(notBefore), Types.TIMESTAMP_WITH_TIMEZONE).param("id", id)
+                .param("owner", ownerId).update() == 1;
+    }
+
+    @Override
+    public int endPending(UUID ownerId, UUID exceptId, Instant at) {
+        return jdbc.getObject().sql("update deletion set done_at = :at where owner_id = :owner and id <> :except"
+                        + " and done_at is null")
+                .param("at", time(at), Types.TIMESTAMP_WITH_TIMEZONE).param("owner", ownerId)
+                .param("except", exceptId).update();
+    }
+
+    @Override
+    public int deleteAllBut(UUID ownerId, UUID exceptId) {
+        return jdbc.getObject().sql("delete from deletion where owner_id = :owner and id <> :except")
+                .param("owner", ownerId).param("except", exceptId).update();
+    }
+
+    @Override
+    public boolean delete(UUID ownerId, UUID id) {
+        return jdbc.getObject().sql("delete from deletion where owner_id = :owner and id = :id")
+                .param("owner", ownerId).param("id", id).update() == 1;
+    }
+
     private static DeletionRow row(ResultSet rs, int rowNumber) throws SQLException {
         return new DeletionRow(rs.getObject("id", UUID.class), rs.getObject("owner_id", UUID.class),
                 rs.getString("kind"), rs.getObject("target_id", UUID.class), instant(rs, "not_before"),

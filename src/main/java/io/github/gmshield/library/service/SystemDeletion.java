@@ -2,12 +2,19 @@ package io.github.gmshield.library.service;
 
 import io.github.gmshield.library.data.DeletionRow;
 import io.github.gmshield.library.data.DeletionStore;
+import io.github.gmshield.library.data.LibraryOwnerRows;
 import io.github.gmshield.library.data.LibraryStore;
+import io.github.gmshield.library.data.RollRow;
+import io.github.gmshield.library.data.SystemRow;
 import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
+import io.github.gmshield.vault.service.FileStore;
+import io.github.gmshield.vault.service.Vault;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -91,6 +98,20 @@ import org.springframework.transaction.support.TransactionTemplate;
  * ends the record, in one transaction ({@link #endShield}). {@link #previewShield} counts its live notes through the
  * handlers. A campaign's or a system's deletion meanwhile takes the Shield too: its own deletion then finds it gone and
  * is marked done.
+ *
+ * <p>Story 8.7: deleting a whole account ({@link #deleteAccount}) is the same process again, of kind {@code account},
+ * whose target is the owner itself. {@code accounts} starts it in the transaction that makes the account
+ * {@code deleting}: the record is written (or a done one reopened), every other pending deletion of the owner is marked
+ * done (this one takes over what they would remove), and every handler prepares {@code Going.ofAccount}: {@code jobs}
+ * cancels every job of the owner and {@code exports} stops its export, so the pass waits for their claims or the
+ * export's running pass. A pass ({@link #accountPass}) then, in this order: prepares again and waits as needed (also
+ * while another deletion of the owner is still running here); lets every handler remove all of the owner's rows and
+ * files in its module; lets every handler finish (the owner's index points, through one {@code index.owner_removal}
+ * job that must be done), waiting and looking again until each has; removes {@code library}'s own rows (rolls, Shields,
+ * campaigns, systems, the fingerprint backfill's row and every other deletion row); deletes the owner's folder of the
+ * file store; destroys the owner's data key; and last, in one transaction, the account's row ({@link AccountRemoval})
+ * and this deletion's row. Nothing writes for the owner after the key is gone: a pass that finds no key left goes
+ * straight to that last transaction. {@link #previewAccount} counts what goes for the dialog, as {@link AccountCounts}.
  */
 @Service
 public class SystemDeletion {
@@ -100,7 +121,15 @@ public class SystemDeletion {
     public static final String MATERIALS = "materials";
     /** Story 5.1: the artifacts of the campaigns going ({@code artifacts.service.ArtifactsDeletion}). */
     public static final String ARTIFACTS = "artifacts";
+    /**
+     * Story 8.7: the kind of the one job an account's deletion runs after every other job of the owner was cancelled and
+     * removed: the removal of all the owner's index points ({@code materials} sends it, {@code jobs} spares it).
+     */
+    public static final String ACCOUNT_INDEX_REMOVAL = "index.owner_removal";
     static final int BATCH = 50;
+    /** Story 8.7: how long an account's deletion waits before it looks again at what it waits for. */
+    static final Duration ACCOUNT_WAIT = Duration.ofMinutes(1);
+    private static final int PAGE = 500;
     private static final Logger log = LoggerFactory.getLogger(SystemDeletion.class);
 
     private final LibraryStore store;
@@ -109,17 +138,37 @@ public class SystemDeletion {
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final ObjectProvider<SystemDeletionSweepSchedule> schedule;
     private final Clock clock;
-    private final Set<UUID> running = ConcurrentHashMap.newKeySet();
+    /** Story 8.7: the parts an account's deletion removes after its handlers. */
+    private final AccountParts account;
+    /** The deletions whose pass runs here now, each with its owner. */
+    private final Map<UUID, UUID> running = new ConcurrentHashMap<>();
 
+    @SuppressWarnings("java:S107") // the collaborators of one process, each used by it
     SystemDeletion(LibraryStore store, DeletionStore deletions, ObjectProvider<SystemDeletionHandler> handlers,
                    ObjectProvider<PlatformTransactionManager> transactions,
-                   ObjectProvider<SystemDeletionSweepSchedule> schedule, ObjectProvider<Clock> clock) {
+                   ObjectProvider<SystemDeletionSweepSchedule> schedule, ObjectProvider<Clock> clock,
+                   LibraryOwnerRows ownerRows, FileStore files, Vault vault, ObjectProvider<AccountRemoval> removal) {
         this.store = store;
         this.deletions = deletions;
         this.handlers = handlers;
         this.transactions = transactions;
         this.schedule = schedule;
         this.clock = clock.getIfAvailable(Clock::systemUTC);
+        this.account = new AccountParts(ownerRows, files, vault, removal);
+    }
+
+    /** What an account's deletion removes itself, after its handlers (Story 8.7). */
+    private record AccountParts(LibraryOwnerRows ownerRows, FileStore files, Vault vault,
+                                ObjectProvider<AccountRemoval> removal) {
+    }
+
+    /**
+     * What goes with an account (Story 8.7), as its confirmation dialog names it: the owner's live systems, their
+     * campaigns (archived ones included), the materials that show, the campaigns' live artifacts and conversations, and
+     * every stored roll.
+     */
+    public record AccountCounts(long systems, long campaigns, long materials, long artifacts, long conversations,
+                                long rolls) {
     }
 
     /** What goes with a system, as the confirmation dialog names it; from Story 5.1 its campaigns' artifacts too. */
@@ -155,6 +204,86 @@ public class SystemDeletion {
             return new Counts(going.campaignIds().size(), parts.getOrDefault(CONVERSATIONS, 0L),
                     parts.getOrDefault(MATERIALS, 0L), parts.getOrDefault(ARTIFACTS, 0L));
         }));
+    }
+
+    /** What goes with the bound owner's account (Story 8.7), counted by the handlers and {@code library} itself. */
+    public AccountCounts previewAccount() {
+        UUID owner = OwnerContext.require();
+        return reading(() -> {
+            List<UUID> campaigns = liveCampaigns();
+            SystemDeletionHandler.Going going = SystemDeletionHandler.Going.ofAccount(owner, campaigns);
+            Map<String, Long> parts = new HashMap<>();
+            for (SystemDeletionHandler handler : handlers()) {
+                parts.merge(handler.part(), handler.count(going), Long::sum);
+            }
+            return new AccountCounts(store.systemCount(), campaigns.size(), parts.getOrDefault(MATERIALS, 0L),
+                    parts.getOrDefault(ARTIFACTS, 0L), parts.getOrDefault(CONVERSATIONS, 0L), rollCount());
+        });
+    }
+
+    /** The ids of the owner's live campaigns, archived ones included, of every live system. */
+    private List<UUID> liveCampaigns() {
+        List<UUID> campaigns = new ArrayList<>();
+        UUID before = null;
+        while (true) {
+            List<SystemRow> systems = store.systems(before, PAGE);
+            for (SystemRow system : systems) {
+                campaigns.addAll(store.campaignIdsOf(system.id()));
+            }
+            if (systems.size() < PAGE) {
+                return campaigns;
+            }
+            before = systems.getLast().id();
+        }
+    }
+
+    /** How many rolls the owner stored, in every Shield. */
+    private long rollCount() {
+        long rolls = 0;
+        UUID after = null;
+        while (true) {
+            List<RollRow> page = store.ownerRolls(after, PAGE);
+            rolls += page.size();
+            if (page.size() < PAGE) {
+                return rolls;
+            }
+            after = page.getLast().id();
+        }
+    }
+
+    /**
+     * Starts the deletion of the bound owner's account (Story 8.7), as the class says, in the caller's transaction,
+     * which must exist ({@code accounts} has made the account {@code deleting} in it). False (nothing changes) when the
+     * owner's account deletion is pending already. A done one (an account deleted again after a restore) is reopened.
+     */
+    public boolean deleteAccount() {
+        UUID owner = OwnerContext.require();
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("library.transaction_required");
+        }
+        Instant now = now();
+        Optional<DeletionRow> found = deletions.findTarget(owner, DeletionRow.ACCOUNT, owner);
+        if (found.isPresent() && found.get().doneAt() == null) {
+            return false;
+        }
+        DeletionRow recorded;
+        if (found.isPresent()) {
+            deletions.reopen(owner, found.get().id(), now);
+            recorded = found.get();
+        } else {
+            recorded = new DeletionRow(Ids.newId(), owner, DeletionRow.ACCOUNT, owner, now, now, null);
+            deletions.insert(recorded);
+        }
+        int ended = deletions.endPending(owner, recorded.id(), now);
+        Instant notBefore = prepare(SystemDeletionHandler.Going.ofAccount(owner, List.of()), now);
+        if (notBefore.isAfter(now)) {
+            deletions.postpone(owner, recorded.id(), notBefore);
+        }
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("deletionId", recorded.id())
+                .addKeyValue("reopened", found.isPresent()).addKeyValue("ended", ended)
+                .addKeyValue("notBefore", notBefore).log("library.account_deleting");
+        later(owner, recorded.id(), notBefore);
+        return true;
     }
 
     /**
@@ -364,7 +493,7 @@ public class SystemDeletion {
      * failure is logged by its type and left for the next pass.
      */
     public boolean run(UUID ownerId, UUID deletionId) {
-        if (!running.add(deletionId)) {
+        if (running.putIfAbsent(deletionId, ownerId) != null) {
             return false;
         }
         try {
@@ -389,6 +518,9 @@ public class SystemDeletion {
             return false;
         }
         DeletionRow row = pending.get();
+        if (DeletionRow.ACCOUNT.equals(row.kind())) {
+            return accountPass(owner, row);
+        }
         Prepared prepared = writing(() -> {
             Instant now = now();
             if (!targetDeleting(row)) {
@@ -446,6 +578,75 @@ public class SystemDeletion {
                 .addKeyValue("deletionId", row.id()).addKeyValue("campaigns", prepared.going().campaignIds().size())
                 .log("library.system_deleted");
         return true;
+    }
+
+    /**
+     * One pass of the owner's account deletion (Story 8.7), as the class says: whether it finished now. A failure
+     * (thrown) leaves it for the next pass.
+     */
+    private boolean accountPass(UUID owner, DeletionRow row) {
+        if (!account.vault().hasDataKey(owner)) {
+            // The key went last but one: everything before it is done, and nothing may write for the owner any more.
+            endAccount(owner, row);
+            return true;
+        }
+        boolean busy = running.entrySet().stream()
+                .anyMatch(other -> other.getValue().equals(owner) && !other.getKey().equals(row.id()));
+        if (busy) {
+            // Another deletion of the owner is still in its pass here: it ends before this one removes anything.
+            return waitFor(owner, row, now().plus(ACCOUNT_WAIT), "deletion_running");
+        }
+        SystemDeletionHandler.Going going = SystemDeletionHandler.Going.ofAccount(owner, List.of());
+        Instant notBefore = writing(() -> {
+            Instant now = now();
+            deletions.endPending(owner, row.id(), now);
+            return prepare(going, now);
+        });
+        if (notBefore.isAfter(now())) {
+            return waitFor(owner, row, notBefore, "claims");
+        }
+        for (SystemDeletionHandler handler : handlers()) {
+            handler.remove(going);
+        }
+        Instant unfinished = null;
+        for (SystemDeletionHandler handler : handlers()) {
+            Optional<Instant> again = handler.finish(going);
+            if (again.isPresent() && (unfinished == null || again.get().isAfter(unfinished))) {
+                unfinished = again.get();
+            }
+        }
+        if (unfinished != null) {
+            return waitFor(owner, row, unfinished.truncatedTo(ChronoUnit.MICROS), "finish");
+        }
+        Integer removed = writing(() -> account.ownerRows().deleteAll(owner, row.id()));
+        account.files().deleteOwner(owner);
+        account.vault().destroyDataKeys(owner);
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("deletionId", row.id())
+                .addKeyValue("libraryRows", removed).log("library.account_data_removed");
+        endAccount(owner, row);
+        return true;
+    }
+
+    /** The account's deletion waits until {@code until} (its record moves, and a one-shot pass looks again then). */
+    private boolean waitFor(UUID owner, DeletionRow row, Instant until, String reason) {
+        writing(() -> deletions.postpone(owner, row.id(), until));
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("deletionId", row.id())
+                .addKeyValue("notBefore", until).addKeyValue("reason", reason).log("library.deletion_postponed");
+        later(owner, row.id(), until);
+        return false;
+    }
+
+    /** The end of an account's deletion: its account row and this deletion's row go, in one transaction. */
+    private void endAccount(UUID owner, DeletionRow row) {
+        writing(() -> {
+            AccountRemoval removal = account.removal().getIfAvailable();
+            if (removal != null) {
+                removal.removeAccount(owner);
+            }
+            deletions.delete(owner, row.id());
+            return null;
+        });
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("deletionId", row.id()).log("library.account_deleted");
     }
 
     /**

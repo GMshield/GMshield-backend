@@ -23,6 +23,10 @@ spring:
 gmshield:
   files:
     dir: /var/lib/gmshield/files
+  # The deletion ledger (Story 8.7) of a test-mode run is a throwaway folder under the temporary folder: the run has no
+  # ledger volume, and test mode only warns when it cannot write there.
+  accounts:
+    ledger-dir: ${java.io.tmpdir}/gmshield-ledger
   # The fixed service credential of test mode, the same as the frontend's test mode (src/server/settings.ts).
   # Public on purpose: test mode refuses to start beside a real GMSHIELD_FRONTEND_CREDENTIAL. The session
   # timings still come from GMSHIELD_SESSION_* (application.yaml), so a run can shorten them.

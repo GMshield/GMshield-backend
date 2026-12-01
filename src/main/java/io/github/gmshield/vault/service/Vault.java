@@ -51,6 +51,20 @@ public class Vault {
         this.keys = keys;
     }
 
+    /** Whether the owner has a data key (Story 8.7); asking never creates one, unlike {@link #encrypt}. */
+    public boolean hasDataKey(UUID ownerId) {
+        return dataKeys.exists(ownerId);
+    }
+
+    /**
+     * Destroys the owner's data keys (Story 8.7: an account's deletion, once nothing writes for the owner any more):
+     * everything encrypted for the owner can never be read again. A later {@link #encrypt} for the owner would make a new
+     * key, so the caller makes sure none comes.
+     */
+    public void destroyDataKeys(UUID ownerId) {
+        dataKeys.destroy(ownerId);
+    }
+
     public byte[] encrypt(Binding binding, byte[] plaintext) {
         DataKeys.Current key = dataKeys.current(binding.ownerId());
         byte[] header = ByteBuffer.allocate(HEADER_BYTES).put(FORMAT).putInt(key.version()).array();

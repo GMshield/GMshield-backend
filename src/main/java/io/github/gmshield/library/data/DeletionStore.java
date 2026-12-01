@@ -40,4 +40,25 @@ public interface DeletionStore {
 
     /** At most {@code limit} pending deletions of every owner whose removal may start at {@code now}, earliest first. */
     List<DeletionRow> due(Instant now, int limit);
+
+    /**
+     * The owner's done deletion {@code id} is pending again from {@code notBefore} (Story 8.7: an account the ledger
+     * deletes again after a restore); false when it is unknown, another's or still pending.
+     */
+    boolean reopen(UUID ownerId, UUID id, Instant notBefore);
+
+    /**
+     * Every pending deletion of the owner but {@code exceptId} is done at {@code at} (Story 8.7: an account's deletion
+     * takes over what they would remove, so no sweep runs them any more); answers how many.
+     */
+    int endPending(UUID ownerId, UUID exceptId, Instant at);
+
+    /**
+     * Deletes every deletion row of the owner but {@code exceptId} (Story 8.7: an account's deletion removes them with
+     * the rest of the owner's rows); answers how many.
+     */
+    int deleteAllBut(UUID ownerId, UUID exceptId);
+
+    /** Deletes the owner's deletion row {@code id}, done or not (Story 8.7: the last row of a deleted account). */
+    boolean delete(UUID ownerId, UUID id);
 }

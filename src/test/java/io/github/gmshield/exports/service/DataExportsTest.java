@@ -24,7 +24,10 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
-/** A request's one-shot pass (Story 8.6 part B): scheduled once the request commits, never after a rollback. */
+/**
+ * A request's one-shot pass (Story 8.6 part B): scheduled once the request commits, never after a rollback. An
+ * account's deletion (Story 8.7) while a pass of the export runs: it waits, the export is failed, and it is not removed.
+ */
 class DataExportsTest {
 
     private final InMemoryDataExportStore store = new InMemoryDataExportStore();
@@ -69,6 +72,29 @@ class DataExportsTest {
             status.setRollbackOnly();
         }));
         verify(schedule, never()).once(any());
+        assertThat(store.find(owner)).isEmpty();
+    }
+
+    @Test
+    void anAccountsDeletionWaitsForARunningPassFailsTheExportAndRemovesItOnlyOnceThePassEnded() {
+        UUID owner = Ids.newId();
+        UUID exportId = OwnerContext.callAs(owner, () -> exports.request(Language.PT_BR)).id();
+        exports.running.add(exportId);
+
+        java.util.Optional<Instant> again = OwnerContext.callAs(owner, () -> new TransactionTemplate(transactions)
+                .execute(status -> exports.stopForDeletion()));
+
+        assertThat(again).contains(Instant.parse("2026-12-01T12:00:00Z").plus(DataExports.DELETION_WAIT));
+        assertThat(store.find(owner).orElseThrow().state()).isEqualTo("failed");
+        org.assertj.core.api.Assertions.assertThatThrownBy(() -> OwnerContext.runAs(owner, exports::removeForDeletion))
+                .isInstanceOf(IllegalStateException.class);
+        assertThat(store.find(owner)).isPresent();
+
+        exports.running.remove(exportId);
+        java.util.Optional<Instant> ended = OwnerContext.callAs(owner, () -> new TransactionTemplate(transactions)
+                .execute(status -> exports.stopForDeletion()));
+        assertThat(ended).isEmpty();
+        OwnerContext.runAs(owner, exports::removeForDeletion);
         assertThat(store.find(owner)).isEmpty();
     }
 }

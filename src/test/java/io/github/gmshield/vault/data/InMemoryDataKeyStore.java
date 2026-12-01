@@ -33,6 +33,13 @@ public class InMemoryDataKeyStore implements DataKeyStore {
         rows.putIfAbsent(key.ownerId() + "/" + key.version(), key);
     }
 
+    @Override
+    public int deleteAll(UUID ownerId) {
+        int before = rows.size();
+        rows.values().removeIf(row -> row.ownerId().equals(ownerId));
+        return before - rows.size();
+    }
+
     /** Replaces a stored row as it is, the way a database edit or restore would. */
     public void put(WrappedDataKey key) {
         rows.put(key.ownerId() + "/" + key.version(), key);
