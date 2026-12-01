@@ -1,11 +1,17 @@
 package io.github.gmshield.materials.web;
 
+import io.github.gmshield.accounts.data.AccountConfirmationStore;
 import io.github.gmshield.accounts.data.AccountStore;
+import io.github.gmshield.accounts.data.GuardStore;
+import io.github.gmshield.accounts.data.InMemoryAccountConfirmationStore;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
+import io.github.gmshield.accounts.data.InMemoryGuardStore;
 import io.github.gmshield.accounts.data.InMemorySessionStore;
 import io.github.gmshield.accounts.data.InMemorySignInAttemptStore;
+import io.github.gmshield.accounts.data.InMemorySignUpPendingStore;
 import io.github.gmshield.accounts.data.SessionStore;
 import io.github.gmshield.accounts.data.SignInAttemptStore;
+import io.github.gmshield.accounts.data.SignUpPendingStore;
 import io.github.gmshield.audit.data.AuditStore;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.conversations.data.ConversationTestStores;
@@ -26,7 +32,8 @@ import org.springframework.context.annotation.Primary;
  * ({@code MaterialDeletionFlowTest}, {@code MaterialOriginalFlowTest}) and, from Story 8.6 part B, of the data export's
  * ({@code exports.web.DataExportFlowTest}). They import this one configuration with the same annotations, so they share
  * one cached application context instead of starting one each (Story 8.6: one more context ran the unit test JVM out
- * of memory).
+ * of memory). From Story 8.6 part C it also holds password sign-up's stores, so the export's test can make an account
+ * that signs in with a password and with Google.
  */
 @TestConfiguration(proxyBeanMethods = false)
 @Import({LibraryTestStores.class, MaterialTestStores.class, JobMemoryStores.class, ConversationTestStores.class})
@@ -57,6 +64,24 @@ public class MaterialFlowStores {
     @Primary
     SignInAttemptStore inMemoryAttempts() {
         return new InMemorySignInAttemptStore();
+    }
+
+    @Bean
+    @Primary
+    AccountConfirmationStore inMemoryConfirmations() {
+        return new InMemoryAccountConfirmationStore();
+    }
+
+    @Bean
+    @Primary
+    SignUpPendingStore inMemoryPendings(MutableClock clock) {
+        return new InMemorySignUpPendingStore(clock);
+    }
+
+    @Bean
+    @Primary
+    GuardStore inMemoryGuard(MutableClock clock) {
+        return new InMemoryGuardStore(clock);
     }
 
     @Bean

@@ -19,9 +19,11 @@ import io.github.gmshield.vault.service.Binding;
 import io.github.gmshield.vault.service.Vault;
 import java.text.Collator;
 import java.time.Clock;
+import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -248,6 +250,61 @@ public class Records {
                 .addKeyValue("total", found.map(SummaryPage::total).orElse(0L))
                 .log("knowledge.records_listed");
         return found;
+    }
+
+    /**
+     * A record the GM corrected (Story 8.6 part C: the data export): its id, its name, type key and fields as corrected,
+     * where it was read from, the type key it was first read as ({@code extractedType}) and when it was last corrected.
+     * {@code toString} names ids and counts only.
+     */
+    public record Corrected(UUID id, String name, String recordType, List<Field> fields, List<Reference> references,
+                            String extractedType, Instant correctedAt) {
+        public Corrected {
+            fields = List.copyOf(fields);
+            references = List.copyOf(references);
+        }
+
+        @Override
+        public String toString() {
+            return "Corrected[id=" + id + ", recordType=" + recordType + ", fields=" + fields.size() + "]";
+        }
+    }
+
+    /** One page of corrected records, and the cursor of the next (null on the last). */
+    public record CorrectedPage(List<Corrected> items, UUID nextCursor) {
+        public CorrectedPage {
+            items = List.copyOf(items);
+        }
+    }
+
+    /**
+     * The owner's live records the GM corrected among those the system {@code systemId} shows (its {@code ready}
+     * versions' and its campaigns'), by id, after the record {@code cursor} when it is given, at most {@code limit} (1 to
+     * {@value Ontology#MAX_LIMIT}). Empty for an unknown system, another owner's or one being deleted. A record of a
+     * material that two systems share is in both systems' pages. Nothing here logs.
+     */
+    public Optional<CorrectedPage> corrected(UUID systemId, UUID cursor, int limit) {
+        if (limit < 1 || limit > Ontology.MAX_LIMIT) {
+            throw new IllegalArgumentException("knowledge.limit_invalid");
+        }
+        UUID owner = OwnerContext.require();
+        return reading(() -> library.system(systemId).map(system -> {
+            Set<UUID> versions = ready.ofSystem(system.id()).orElse(Set.of());
+            List<RecordRow> rows = versions.isEmpty() ? List.of() : store.corrected(versions, cursor, limit + 1);
+            List<RecordRow> shown = rows.subList(0, Math.min(limit, rows.size()));
+            // The page's rows again with their passages, for where each was read from.
+            Map<UUID, RecordRow> linked = new HashMap<>();
+            store.findAll(shown.stream().map(RecordRow::id).toList(), RecordStore.Reach.LIVE)
+                    .forEach(row -> linked.put(row.id(), row));
+            List<Corrected> items = new ArrayList<>(shown.size());
+            for (RecordRow plain : shown) {
+                RecordRow row = linked.getOrDefault(plain.id(), plain);
+                items.add(new Corrected(row.id(), vault.decryptText(ExtractedRecordStore.name(row.id(), owner),
+                        row.name()), row.type(), fields(row, owner), references(row), row.extractedType(),
+                        row.correctedAt()));
+            }
+            return new CorrectedPage(items, rows.size() > limit ? shown.getLast().id() : null);
+        }));
     }
 
     /** The owner's record {@code recordId} as the system {@code systemId} shows it, as the class says; else empty. */

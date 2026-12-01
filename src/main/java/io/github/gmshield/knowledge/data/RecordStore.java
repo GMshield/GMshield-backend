@@ -90,6 +90,13 @@ public interface RecordStore {
      */
     List<RecordRow> ofTypeIn(Collection<UUID> versionIds, String type);
 
+    /**
+     * The current owner's live records of the versions with these ids that the GM corrected (Story 8.6 part C: the data
+     * export), by id, only those after {@code after} when it is not null, at most {@code limit}. Their passage ids are
+     * not read: each row's list is empty.
+     */
+    List<RecordRow> corrected(Collection<UUID> versionIds, UUID after, int limit);
+
     /** The ids of the passages the current owner's record links to, in order; empty for an unknown id or another owner's. */
     List<UUID> passagesOf(UUID recordId);
 
