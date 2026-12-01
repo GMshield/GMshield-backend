@@ -8,7 +8,7 @@ import ch.qos.logback.core.read.ListAppender;
 import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
 import io.github.gmshield.accounts.data.InMemoryEmailChangeStore;
-import io.github.gmshield.accounts.service.Mailer;
+import io.github.gmshield.accounts.service.MailTransport;
 import io.github.gmshield.audit.data.AuditRow;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.shared.service.JsonLineLogFormatter;
@@ -70,7 +70,7 @@ class AccountFlowTest {
     private InMemoryAuditStore audit;
 
     @Autowired
-    private Mailer mailer;
+    private MailTransport transport;
 
     @Autowired
     private Vault vault;
@@ -101,7 +101,7 @@ class AccountFlowTest {
 
     @AfterEach
     void nothingSecretWasLoggedOrAnswered() {
-        ((SignUpFlowTest.RefusingMailer) mailer).refusing = true;
+        ((SignUpFlowTest.RefusingTransport) transport).refusing = true;
         root.detachAppender(logged);
         logged.stop();
         String lines = lines();
@@ -286,12 +286,12 @@ class AccountFlowTest {
     }
 
     @Test
-    void aNoticeThatFailsIsLoggedByItsCodeAndTheChangeStands() throws Exception {
+    void aNoticeThatFailsIsLoggedByItsKindAndTheChangeStands() throws Exception {
         String email = "falha-" + UUID.randomUUID().toString().substring(0, 8) + UNDELIVERABLE;
         credentials.add(email);
-        ((SignUpFlowTest.RefusingMailer) mailer).refusing = false;
+        ((SignUpFlowTest.RefusingTransport) transport).refusing = false;
         Active active = activeAccount(username("falha"), email);
-        ((SignUpFlowTest.RefusingMailer) mailer).refusing = true;
+        ((SignUpFlowTest.RefusingTransport) transport).refusing = true;
         AccountRow before = accounts.findById(active.id()).orElseThrow();
 
         HttpResponse<String> changed = changePassword(active.session(), PHRASE, NEW_PHRASE, "pt-BR");
@@ -299,8 +299,7 @@ class AccountFlowTest {
         assertThat(changed.statusCode()).as(changed.body()).isEqualTo(200);
         secrets.add(json(changed).path("sessionToken").asString());
         assertThat(accounts.findById(active.id()).orElseThrow().sealVersion()).isEqualTo(before.sealVersion() + 1);
-        assertThat(lines()).contains("account_settings.notice_failed").contains("server.unavailable")
-                .contains(active.id().toString());
+        assertMailFailed("password_changed");
     }
 
     @Test
@@ -671,16 +670,16 @@ class AccountFlowTest {
     void aNoticeThatFailsIsLoggedAndTheChangeStandsAndALinkMailThatFailsGetsTheSameAnswer() throws Exception {
         String email = "aviso-" + UUID.randomUUID().toString().substring(0, 8) + UNDELIVERABLE;
         credentials.add(email);
-        ((SignUpFlowTest.RefusingMailer) mailer).refusing = false;
+        ((SignUpFlowTest.RefusingTransport) transport).refusing = false;
         Active active = activeAccount(username("aviso"), email);
-        ((SignUpFlowTest.RefusingMailer) mailer).refusing = true;
+        ((SignUpFlowTest.RefusingTransport) transport).refusing = true;
         String unreachable = "nada-" + UUID.randomUUID().toString().substring(0, 8) + UNDELIVERABLE;
         credentials.add(unreachable);
 
         HttpResponse<String> notSent = requestEmailChange(active.session(), unreachable, PHRASE, "pt-BR");
 
         assertThat(notSent.statusCode()).as(notSent.body()).isEqualTo(202);
-        assertThat(lines()).contains("email_change.mail_failed").contains("server.unavailable");
+        assertMailFailed("email_change");
 
         String newEmail = address("aviso-novo");
         assertThat(requestEmailChange(active.session(), newEmail, PHRASE, "pt-BR").statusCode()).isEqualTo(202);
@@ -690,7 +689,7 @@ class AccountFlowTest {
 
         assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(204);
         assertThat(accounts.findById(active.id()).orElseThrow().sealVersion()).isEqualTo(before.sealVersion() + 1);
-        assertThat(lines()).contains("email_change.notice_failed").contains(active.id().toString());
+        assertMailFailed("email_changed");
     }
 
     @Test
@@ -817,6 +816,21 @@ class AccountFlowTest {
     private List<String> audited(String action, UUID accountId) {
         return audit.rows.stream().filter(row -> row.action().equals(action) && accountId.equals(row.accountId()))
                 .map(row -> row.details().replace(" ", "")).toList();
+    }
+
+    /** A {@code mail.failed} event of this kind was logged, by the failure class only. */
+    private void assertMailFailed(String kind) {
+        assertThat(logged.list).anySatisfy(event -> {
+            assertThat(event.getFormattedMessage()).isEqualTo("mail.failed");
+            assertThat(event.getKeyValuePairs()).anySatisfy(pair -> {
+                assertThat(pair.key).isEqualTo("kind");
+                assertThat(pair.value).isEqualTo(kind);
+            });
+            assertThat(event.getKeyValuePairs()).anySatisfy(pair -> {
+                assertThat(pair.key).isEqualTo("failure");
+                assertThat(pair.value).isEqualTo("MailSendException");
+            });
+        });
     }
 
     private String lines() {

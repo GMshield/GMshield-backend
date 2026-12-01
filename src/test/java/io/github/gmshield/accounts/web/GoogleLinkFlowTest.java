@@ -8,7 +8,7 @@ import ch.qos.logback.core.read.ListAppender;
 import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.InMemoryAccountConfirmationStore;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
-import io.github.gmshield.accounts.service.Mailer;
+import io.github.gmshield.accounts.service.MailTransport;
 import io.github.gmshield.audit.data.AuditRow;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.shared.service.JsonLineLogFormatter;
@@ -70,7 +70,7 @@ class GoogleLinkFlowTest {
     private InMemoryAuditStore audit;
 
     @Autowired
-    private Mailer mailer;
+    private MailTransport transport;
 
     @Autowired
     private Vault vault;
@@ -83,7 +83,7 @@ class GoogleLinkFlowTest {
 
     @BeforeEach
     void captureLog() {
-        ((SignUpFlowTest.RefusingMailer) mailer).refusing = true;
+        ((SignUpFlowTest.RefusingTransport) transport).refusing = true;
         logged.list = new java.util.concurrent.CopyOnWriteArrayList<>();
         logged.start();
         root.addAppender(logged);
@@ -91,7 +91,7 @@ class GoogleLinkFlowTest {
 
     @AfterEach
     void nothingSecretWasLoggedOrAudited() {
-        ((SignUpFlowTest.RefusingMailer) mailer).refusing = true;
+        ((SignUpFlowTest.RefusingTransport) transport).refusing = true;
         root.detachAppender(logged);
         logged.stop();
         String lines = String.join("", logged.list.stream().map(new JsonLineLogFormatter()::format).toList());
@@ -172,9 +172,9 @@ class GoogleLinkFlowTest {
     void aNoticeThatCannotBeSentUndoesNeitherTheLinkNorTheSignIn() throws Exception {
         String email = "falha-" + UUID.randomUUID().toString().substring(0, 8) + UNDELIVERABLE;
         secrets.add(email);
-        ((SignUpFlowTest.RefusingMailer) mailer).refusing = false;
+        ((SignUpFlowTest.RefusingTransport) transport).refusing = false;
         activeAccount(username("falha"), email);
-        ((SignUpFlowTest.RefusingMailer) mailer).refusing = true;
+        ((SignUpFlowTest.RefusingTransport) transport).refusing = true;
         AccountRow before = onlyPasswordAccountOf(email);
 
         // A Workspace address (hd), so Google hosts it although it is not Gmail.
@@ -184,10 +184,10 @@ class GoogleLinkFlowTest {
         assertThat(accounts.findById(before.id()).orElseThrow().googleIdFingerprint()).isNotNull();
         assertThat(latestMail(email).path("kind").asString()).isEqualTo("confirmation");
         assertThat(logged.list).anySatisfy(event -> {
-            assertThat(event.getFormattedMessage()).isEqualTo("sign_in.google_linked_notice_failed");
+            assertThat(event.getFormattedMessage()).isEqualTo("mail.failed");
             assertThat(event.getKeyValuePairs()).anySatisfy(pair -> {
-                assertThat(pair.key).isEqualTo("code");
-                assertThat(pair.value).isEqualTo("server.unavailable");
+                assertThat(pair.key).isEqualTo("kind");
+                assertThat(pair.value).isEqualTo("google_linked");
             });
         });
     }

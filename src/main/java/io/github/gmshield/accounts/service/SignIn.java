@@ -252,12 +252,7 @@ public class SignIn {
         }
         log.atInfo().addKeyValue("accountId", found.id())
                 .addKeyValue("outcome", unconfirmed ? "unconfirmed_taken" : "linked").log("sign_in.google_linked");
-        try {
-            mailer.send(mails.googleLinked(linked.get().email(), linked.get(), unconfirmed, language));
-        } catch (ApiException failed) {
-            log.atWarn().addKeyValue("accountId", found.id()).addKeyValue("code", failed.problem().code())
-                    .log("sign_in.google_linked_notice_failed");
-        }
+        mailer.send(mails.googleLinked(linked.get().email(), linked.get(), unconfirmed, language));
         // As for a returning Google account: Google's spelling of the address, then the session at the final seal version.
         Account account = accounts.withEmail(linked.get(), identity.email());
         return sessions.start(account);

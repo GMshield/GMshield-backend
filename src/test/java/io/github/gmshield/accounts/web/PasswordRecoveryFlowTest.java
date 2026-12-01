@@ -10,7 +10,7 @@ import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
 import io.github.gmshield.accounts.data.InMemoryRecoveryStore;
 import io.github.gmshield.accounts.data.InMemorySessionStore;
-import io.github.gmshield.accounts.service.Mailer;
+import io.github.gmshield.accounts.service.MailTransport;
 import io.github.gmshield.accounts.service.OutgoingMail;
 import io.github.gmshield.audit.data.AuditRow;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
@@ -83,7 +83,7 @@ class PasswordRecoveryFlowTest {
     private SignInFlowTest.MovableClock clock;
 
     @Autowired
-    private Mailer mailer;
+    private MailTransport transport;
 
     @Autowired
     private Vault vault;
@@ -106,7 +106,7 @@ class PasswordRecoveryFlowTest {
 
     @AfterEach
     void nothingSecretWasLoggedOrAnswered() {
-        ((SignUpFlowTest.RefusingMailer) mailer).refusing = true;
+        ((SignUpFlowTest.RefusingTransport) transport).refusing = true;
         root.detachAppender(logged);
         logged.stop();
         JsonLineLogFormatter formatter = new JsonLineLogFormatter();
@@ -261,7 +261,7 @@ class PasswordRecoveryFlowTest {
         List<String> answers = new ArrayList<>();
         for (String email : new String[] {unknown, blocked, deleting}) {
             // A mail in between, so the newest mail can only be one the request sent.
-            mailer.send(new OutgoingMail("marker", email, "marker", "marker"));
+            transport.deliver(new OutgoingMail("marker", email, "marker", "marker", "marker"));
 
             HttpResponse<String> asked = request(email, "pt-BR");
 
@@ -274,19 +274,19 @@ class PasswordRecoveryFlowTest {
     }
 
     @Test
-    void aMailThatFailsIsLoggedByItsCodeAndAnsweredTheSame() throws Exception {
+    void aMailThatFailsIsLoggedByItsKindAndAnsweredTheSame() throws Exception {
         String email = "falha-" + UUID.randomUUID().toString().substring(0, 8) + UNDELIVERABLE;
         credentials.add(email);
-        ((SignUpFlowTest.RefusingMailer) mailer).refusing = false;
-        UUID id = activeAccount(username("falha"), email).id();
-        ((SignUpFlowTest.RefusingMailer) mailer).refusing = true;
+        ((SignUpFlowTest.RefusingTransport) transport).refusing = false;
+        activeAccount(username("falha"), email);
+        ((SignUpFlowTest.RefusingTransport) transport).refusing = true;
 
         HttpResponse<String> asked = request(email, "pt-BR");
 
         assertThat(asked.statusCode()).as(asked.body()).isEqualTo(202);
         assertThat(asked.body()).isEmpty();
-        assertThat(lines()).contains("password_recovery.mail_failed").contains("server.unavailable")
-                .contains(id.toString());
+        assertThat(lines()).contains("mail.failed").contains("\"kind\":\"recovery\"")
+                .contains("\"failure\":\"MailSendException\"");
     }
 
     @Test

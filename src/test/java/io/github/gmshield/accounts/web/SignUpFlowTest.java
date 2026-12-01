@@ -22,14 +22,12 @@ import io.github.gmshield.accounts.data.SessionStore;
 import io.github.gmshield.accounts.data.SignInAttemptStore;
 import io.github.gmshield.accounts.data.SignUpPendingStore;
 import io.github.gmshield.accounts.service.MailStandIn;
-import io.github.gmshield.accounts.service.Mailer;
+import io.github.gmshield.accounts.service.MailTransport;
 import io.github.gmshield.audit.data.AuditRow;
 import io.github.gmshield.audit.data.AuditStore;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.library.data.InMemoryLibraryStore;
 import io.github.gmshield.library.data.LibraryTestStores;
-import io.github.gmshield.shared.service.ApiException;
-import io.github.gmshield.shared.service.ApiProblem;
 import io.github.gmshield.shared.service.JsonLineLogFormatter;
 import io.github.gmshield.vault.data.DataKeyStore;
 import io.github.gmshield.vault.data.InMemoryDataKeyStore;
@@ -59,6 +57,7 @@ import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Import;
 import org.springframework.context.annotation.Primary;
+import org.springframework.mail.MailSendException;
 import org.springframework.test.context.ActiveProfiles;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
@@ -81,21 +80,24 @@ class SignUpFlowTest {
     /** The address whose mails the test mailer refuses, as Gmail might. */
     private static final String UNDELIVERABLE = "@refused.example.test";
 
-    /** The outbox of test mode, except that mails to {@link #UNDELIVERABLE} fail while {@link #refusing} is set. */
-    static final class RefusingMailer implements Mailer {
+    /**
+     * The transport under test mode's mail queue: the outbox, except that mails to {@link #UNDELIVERABLE} fail while
+     * {@link #refusing} is set, as Gmail might refuse them.
+     */
+    static final class RefusingTransport implements MailTransport {
         private final MailStandIn outbox;
         volatile boolean refusing = true;
 
-        RefusingMailer(MailStandIn outbox) {
+        RefusingTransport(MailStandIn outbox) {
             this.outbox = outbox;
         }
 
         @Override
-        public void send(io.github.gmshield.accounts.service.OutgoingMail mail) {
+        public void deliver(io.github.gmshield.accounts.service.OutgoingMail mail) {
             if (refusing && mail.to().endsWith(UNDELIVERABLE)) {
-                throw new ApiException(ApiProblem.forStatus(503));
+                throw new MailSendException("550 refused " + mail.to());
             }
-            outbox.send(mail);
+            outbox.deliver(mail);
         }
     }
 
@@ -158,8 +160,8 @@ class SignUpFlowTest {
 
         @Bean
         @Primary
-        Mailer refusingMailer(MailStandIn outbox) {
-            return new RefusingMailer(outbox);
+        MailTransport refusingTransport(MailStandIn outbox) {
+            return new RefusingTransport(outbox);
         }
 
         @Bean
@@ -193,7 +195,7 @@ class SignUpFlowTest {
     private Vault vault;
 
     @Autowired
-    private Mailer mailer;
+    private MailTransport transport;
 
     private final HttpClient client = HttpClient.newHttpClient();
     private final ListAppender<ILoggingEvent> logged = new ListAppender<>();
@@ -213,7 +215,7 @@ class SignUpFlowTest {
 
     @AfterEach
     void nothingSecretWasLoggedOrAnswered() {
-        ((RefusingMailer) mailer).refusing = true;
+        ((RefusingTransport) transport).refusing = true;
         root.detachAppender(logged);
         logged.stop();
         JsonLineLogFormatter formatter = new JsonLineLogFormatter();
@@ -581,21 +583,25 @@ class SignUpFlowTest {
     }
 
     @Test
-    void aMailThatCannotBeSentIsUnavailableAndTheSameFormAgainSendsAWorkingLink() throws Exception {
+    void aMailThatCannotBeSentGetsTheSameAnswerAndTheSameFormAgainSendsAWorkingLink() throws Exception {
         String email = "gm-" + UUID.randomUUID().toString().substring(0, 8) + UNDELIVERABLE;
         secrets.add(email);
         String username = username("mailfail");
 
         HttpResponse<String> failed = signUp(username, email, PASSWORD, "pt-BR");
 
-        assertProblem(failed, 503, "server.unavailable");
-        assertThat(json(failed).has("pending")).isFalse();
+        // Matrix row "Sign-up, mail fails": the answer of any address, and the failure logged by kind only.
+        assertThat(failed.statusCode()).as(failed.body()).isEqualTo(202);
+        String pending = pendingOf(failed);
+        assertThat(pending).isNotBlank();
+        assertThat(mailFailures()).containsExactly("confirmation");
+        assertNoMailTo(email);
         AccountRow row = onlyPasswordAccountOf(email);
         assertThat(row.state()).isEqualTo("unconfirmed");
         assertThat(confirmations.rows).containsKey(row.id());
 
         // Gmail answers again, and the visitor sends the same form: not "username taken", a fresh link.
-        ((RefusingMailer) mailer).refusing = false;
+        ((RefusingTransport) transport).refusing = false;
         HttpResponse<String> retried = signUp(username, email, PASSWORD, "pt-BR");
 
         assertThat(retried.statusCode()).as(retried.body()).isEqualTo(202);
@@ -733,7 +739,7 @@ class SignUpFlowTest {
         int before = accounts.rows.size();
         String pending = pendingOf(signUp(username("rother"), email, PASSWORD, "pt-BR"));
         // A mail in between, so the newest mail can only be the resend's.
-        mailer.send(new io.github.gmshield.accounts.service.OutgoingMail("marker", email, "marker", "marker"));
+        transport.deliver(new io.github.gmshield.accounts.service.OutgoingMail("marker", email, "marker", "marker", "marker"));
         assertThat(latestMail(email).path("kind").asString()).isEqualTo("marker");
 
         HttpResponse<String> resent = resend(pending, "en");
@@ -796,17 +802,19 @@ class SignUpFlowTest {
     }
 
     @Test
-    void aResendWhoseMailCannotBeSentIsUnavailable() throws Exception {
+    void aResendWhoseMailCannotBeSentGetsTheSameAnswer() throws Exception {
         String email = "gm-" + UUID.randomUUID().toString().substring(0, 8) + UNDELIVERABLE;
         secrets.add(email);
-        ((RefusingMailer) mailer).refusing = false;
+        ((RefusingTransport) transport).refusing = false;
         String pending = pendingOf(signUp(username("resendfail"), email, PASSWORD, "pt-BR"));
         secrets.add(token(latestMail(email)));
-        ((RefusingMailer) mailer).refusing = true;
+        ((RefusingTransport) transport).refusing = true;
 
-        assertProblem(resend(pending, "pt-BR"), 503, "server.unavailable");
+        HttpResponse<String> refused = resend(pending, "pt-BR");
+        assertThat(refused.statusCode()).as(refused.body()).isEqualTo(202);
+        assertThat(mailFailures()).containsExactly("confirmation");
 
-        ((RefusingMailer) mailer).refusing = false;
+        ((RefusingTransport) transport).refusing = false;
         assertThat(resend(pending, "pt-BR").statusCode()).isEqualTo(202);
         String token = token(latestMail(email));
         secrets.add(token);
@@ -1023,6 +1031,28 @@ class SignUpFlowTest {
         HttpResponse<String> response = post(SignUpController.CONFIRM, body);
         assertThat(response.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
         return response;
+    }
+
+    /** The kinds of the {@code mail.failed} lines logged so far; the lines carry the kind and failure class only. */
+    private List<String> mailFailures() {
+        JsonLineLogFormatter formatter = new JsonLineLogFormatter();
+        List<String> kinds = new ArrayList<>();
+        for (ILoggingEvent event : logged.list) {
+            if ("mail.failed".equals(event.getFormattedMessage())) {
+                JsonNode line = JSON.readTree(formatter.format(event));
+                assertThat(line.path("failure").asString()).isEqualTo("MailSendException");
+                kinds.add(line.path("kind").asString());
+            }
+        }
+        return kinds;
+    }
+
+    private void assertNoMailTo(String email) throws Exception {
+        HttpResponse<String> response = client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + TestModeMailController.LATEST + "?to=" + URLEncoder.encode(email, StandardCharsets.UTF_8)))
+                .header("Authorization", "Bearer " + SignInFlowTest.CREDENTIAL).GET().build(),
+                HttpResponse.BodyHandlers.ofString());
+        assertThat(response.statusCode()).isEqualTo(404);
     }
 
     private JsonNode latestMail(String email) throws Exception {

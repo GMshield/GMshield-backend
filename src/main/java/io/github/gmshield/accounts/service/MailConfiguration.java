@@ -8,9 +8,11 @@ import org.springframework.context.annotation.Profile;
 import org.springframework.core.env.Environment;
 
 /**
- * Where the mails of accounts go (Story 8.1), as {@link GoogleConfiguration} chooses Google. Outside test mode
- * Gmail's SMTP from {@code gmshield.mail.from}, with the app password {@code GMSHIELD_MAIL_APP_PASSWORD} (required by
- * {@link StartupSettings} whenever password sign-up is on). In test mode the in-memory outbox, only when the pipeline
+ * Where the mails of accounts go (Story 8.1), as {@link GoogleConfiguration} chooses Google. The {@link Mailer} is
+ * always a {@link QueuedMailer}. Outside test mode it sends in the background through Gmail's SMTP from
+ * {@code gmshield.mail.from}, shown as {@code gmshield.mail.from-name}, with the app password
+ * {@code GMSHIELD_MAIL_APP_PASSWORD} (required by {@link StartupSettings} whenever password sign-up is on). In test mode
+ * it runs inline into the in-memory outbox (or another {@link MailTransport} a test puts first), only when the pipeline
  * really started test mode.
  */
 @Configuration
@@ -19,9 +21,16 @@ class MailConfiguration {
     @Bean
     @Profile("!" + StartupSettings.TEST_MODE_PROFILE)
     Mailer mailer(@Value("${gmshield.mail.host}") String host, @Value("${gmshield.mail.port}") int port,
-                  @Value("${gmshield.mail.from}") String from, @Value("${gmshield.mail.app-password:}") String appPassword) {
+                  @Value("${gmshield.mail.from}") String from,
+                  @Value("${gmshield.mail.from-name:GMshield}") String fromName,
+                  @Value("${gmshield.mail.app-password:}") String appPassword) {
+        return QueuedMailer.background(smtp(host, port, from, fromName, appPassword));
+    }
+
+    /** Gmail's SMTP as configured. */
+    static SmtpMailer smtp(String host, int port, String from, String fromName, String appPassword) {
         // Gmail shows the app password in groups of four with spaces; the spaces are not part of it.
-        return new SmtpMailer(host, port, from, appPassword == null ? "" : appPassword.replace(" ", ""));
+        return new SmtpMailer(host, port, from, fromName, appPassword == null ? "" : appPassword.replace(" ", ""));
     }
 
     @Bean
@@ -31,5 +40,11 @@ class MailConfiguration {
             throw new IllegalStateException("the test-mode profile needs " + StartupSettings.MODE + "=test");
         }
         return new MailStandIn();
+    }
+
+    @Bean
+    @Profile(StartupSettings.TEST_MODE_PROFILE)
+    Mailer testModeMailer(MailTransport transport) {
+        return QueuedMailer.inline(transport);
     }
 }

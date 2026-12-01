@@ -30,7 +30,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * whatever the case ({@code request.current_password_wrong}). Then the same answer whatever happens next: a free
  * address gets a link; an address another account holds gets a mail that says someone asked to move an account to it
  * and nothing changed, with no link, so the answer
- * says nothing about who has an account; a mail that cannot be sent is logged by its code.
+ * says nothing about who has an account; a mail that cannot be sent is logged as {@code mail.failed} after the answer.
  *
  * <p>A link is 32 random bytes; only its keyed hash ({@code vault.tokenHash("email-change", token)}) is kept, in Redis
  * for {@link #LINK_LIFETIME}, beside the account id, its seal version then and the new address encrypted for the
@@ -39,7 +39,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  * even when the transaction then rolls back), checks again that no other account holds the address, replaces the
  * address and its fingerprint at the next seal version (a compare-and-set) and audits {@code account.email_changed}
  * ({@code {sealVersion}}). After the commit a notice goes to the old address, in the account's stored language else the
- * request's; a notice that cannot be sent is logged by its code and changes nothing. Sessions are not ended: they renew
+ * request's; a notice that cannot be sent is logged as {@code mail.failed} and changes nothing. Sessions are not ended: they renew
  * under the new seal version. Story 8.5 counts these mails.
  */
 @Service
@@ -98,14 +98,14 @@ public class EmailChange {
         Optional<Account> holder = holder(address, accountId);
         if (holder.isPresent()) {
             answered(accountId, "address_held");
-            send(accountId, mails.emailChangeTaken(address, holder.get().username(), language));
+            mailer.send(mails.emailChangeTaken(address, holder.get().username(), language));
             return;
         }
         String token = Tokens.newToken();
         links.save(linkHash(token), new EmailChangeStore.EmailChange(accountId, account.sealVersion(),
                 accounts.encryptEmailChange(accountId, address)), LINK_LIFETIME);
         answered(accountId, "link_sent");
-        send(accountId, mails.emailChange(address, account.username(), token, language));
+        mailer.send(mails.emailChange(address, account.username(), token, language));
     }
 
     /**
@@ -156,12 +156,7 @@ public class EmailChange {
                 .log("email_change.confirmed");
         Language language = after.language() == null ? requestLanguage
                 : Language.fromTag(after.language()).orElse(requestLanguage);
-        try {
-            mailer.send(mails.emailChanged(confirmed.get().previousEmail(), after.username(), language));
-        } catch (ApiException failed) {
-            log.atWarn().addKeyValue("accountId", accountId).addKeyValue("code", failed.problem().code())
-                    .log("email_change.notice_failed");
-        }
+        mailer.send(mails.emailChanged(confirmed.get().previousEmail(), after.username(), language));
     }
 
     /** The link of a token, when it can still be used: present, and its account changeable at the same seal version. */
@@ -191,16 +186,6 @@ public class EmailChange {
     /** An account whose address may change: active, with a password and no Google id. */
     private static boolean changeable(Account account) {
         return account.active() && account.hasPassword() && account.googleId() == null;
-    }
-
-    private void send(UUID accountId, OutgoingMail mail) {
-        try {
-            mailer.send(mail);
-        } catch (ApiException failed) {
-            // The answer stays the same: a 503 would only ever come for an address no other account holds, or one it does.
-            log.atWarn().addKeyValue("accountId", accountId).addKeyValue("code", failed.problem().code())
-                    .log("email_change.mail_failed");
-        }
     }
 
     private byte[] linkHash(String token) {
