@@ -23,16 +23,17 @@ import org.springframework.context.annotation.Primary;
 
 /**
  * The in-memory stores of the materials HTTP flow tests that need no database or Redis
- * ({@code MaterialDeletionFlowTest}, {@code MaterialOriginalFlowTest}). Both import this one configuration with the
- * same annotations, so they share one cached application context instead of starting one each (Story 8.6: one more
- * context ran the unit test JVM out of memory).
+ * ({@code MaterialDeletionFlowTest}, {@code MaterialOriginalFlowTest}) and, from Story 8.6 part B, of the data export's
+ * ({@code exports.web.DataExportFlowTest}). They import this one configuration with the same annotations, so they share
+ * one cached application context instead of starting one each (Story 8.6: one more context ran the unit test JVM out
+ * of memory).
  */
 @TestConfiguration(proxyBeanMethods = false)
 @Import({LibraryTestStores.class, MaterialTestStores.class, JobMemoryStores.class, ConversationTestStores.class})
-class MaterialFlowStores {
+public class MaterialFlowStores {
 
     /** Where the clock starts; each test sets it again before it begins. */
-    static final Instant START = Instant.parse("2026-11-21T12:00:00Z");
+    public static final Instant START = Instant.parse("2026-11-21T12:00:00Z");
 
     @Bean
     @Primary

@@ -529,6 +529,43 @@ public class Materials {
         return new Page(views(page, true), next, total);
     }
 
+    /**
+     * A material as the data export lists it (Story 8.6 part B): its view (as a list row shows it), its current
+     * version's format, and the cleaned original {@link #original} serves (null for none).
+     */
+    record Listed(Material material, String format, OriginalFile original) {
+    }
+
+    /** One page of {@link Listed} materials, and the cursor of the next (null on the last). */
+    record ListedPage(List<Listed> items, UUID nextCursor) {
+    }
+
+    /**
+     * Every material of the owner in any state, newest first as {@link #list} pages them, after the material
+     * {@code cursor} when it is given, at most {@code limit} (1 to {@value #MAX_LIMIT}), each with its format and the
+     * original it serves: one read of the original's file per material of the page (Story 8.6 part B, the data
+     * export, which runs in the background). A material whose every place is being deleted is left out.
+     */
+    ListedPage listedWithOriginals(UUID cursor, int limit) {
+        checkList(null, cursor, 0, limit);
+        return reading(() -> {
+            List<CurrentVersion> found = materials.currentIn(STATES, cursor, limit + 1);
+            List<CurrentVersion> page = found.size() > limit ? found.subList(0, limit) : found;
+            UUID next = found.size() > limit ? page.getLast().material().id() : null;
+            Map<UUID, Material> shown = views(page, true).stream()
+                    .collect(Collectors.toMap(Material::id, Function.identity()));
+            List<Listed> items = new ArrayList<>(page.size());
+            for (CurrentVersion row : page) {
+                Material material = shown.get(row.material().id());
+                if (material != null) {
+                    items.add(new Listed(material, row.version().format(), servedOriginal(row)
+                            .map(served -> new OriginalFile(served.format(), served.file().sizeBytes())).orElse(null)));
+                }
+            }
+            return new ListedPage(items, next);
+        });
+    }
+
     /** The owner's material with this id; empty for an unknown id or another owner's. */
     public Optional<Material> find(UUID id) {
         return reading(() -> materials.current(id).map(found -> views(List.of(found), false).getFirst()));

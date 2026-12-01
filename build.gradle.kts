@@ -98,6 +98,9 @@ tasks.test {
     inputs.dir("openapi").withPathSensitivity(PathSensitivity.RELATIVE)
     // `./gradlew test -PupdateOpenApi` rewrites openapi/*.json instead of failing on a difference.
     systemProperty("gmshield.openapi.update", providers.gradleProperty("updateOpenApi").isPresent)
+    // Each distinct Spring test context stays cached for the run; with 30+ of them the default 512 MiB heap ran out
+    // (Story 8.6). At most 8 stay open: the least recently used is closed and built again if a later class needs it.
+    systemProperty("spring.test.context.cache.maxSize", "8")
     finalizedBy(tasks.jacocoTestReport)
 }
 

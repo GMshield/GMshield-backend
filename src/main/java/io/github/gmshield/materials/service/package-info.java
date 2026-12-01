@@ -7,6 +7,8 @@
  * Story 2.7 a version's page and picture), and only the {@code scope} module may use it. From Story 4.2 it also holds
  * {@link io.github.gmshield.materials.service.ExtractedRecords} (the port the {@code knowledge} module implements to
  * store a version's records) and {@link io.github.gmshield.materials.service.ReadyVersions} (the {@code ready} versions
- * of a system's materials, whose records its record types count).
+ * of a system's materials, whose records its record types count). From Story 8.6 part B it also holds
+ * {@link io.github.gmshield.materials.service.MaterialExports} (the owner's materials as the {@code exports} module's
+ * data export lists them, with the original each can serve).
  */
 package io.github.gmshield.materials.service;

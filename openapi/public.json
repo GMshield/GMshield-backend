@@ -1265,6 +1265,54 @@
         "required" : [ "campaignId", "hasSources", "indexing", "indexingFailed" ],
         "type" : "object"
       },
+      "DataExport" : {
+        "properties" : {
+          "expiresAt" : {
+            "description" : "Until when it is kept (24 hours after it was asked for); one complete download removes it before",
+            "format" : "date-time",
+            "type" : "string"
+          },
+          "id" : {
+            "description" : "The export's id, which its download names",
+            "format" : "uuid",
+            "type" : "string"
+          },
+          "readyAt" : {
+            "description" : "When it became ready; null before",
+            "format" : "date-time",
+            "type" : [ "string", "null" ]
+          },
+          "requestedAt" : {
+            "description" : "When it was asked for",
+            "format" : "date-time",
+            "type" : "string"
+          },
+          "sizeBytes" : {
+            "description" : "The ZIP archive's size in bytes once ready; null before",
+            "format" : "int64",
+            "type" : [ "integer", "null" ]
+          },
+          "state" : {
+            "description" : "preparing (being written), ready (to download once) or failed (nothing kept; ask again)",
+            "enum" : [ "preparing", "ready", "failed" ],
+            "type" : "string"
+          }
+        },
+        "required" : [ "expiresAt", "id", "readyAt", "requestedAt", "sizeBytes", "state" ],
+        "type" : "object"
+      },
+      "DataExportRequest" : {
+        "properties" : {
+          "language" : {
+            "default" : "pt-BR",
+            "description" : "The account's language, for the archive's README (LEIA-ME.md or README.md) and the names of core record types. Optional, pt-BR when absent",
+            "enum" : [ "pt-BR", "en" ],
+            "example" : "pt-BR",
+            "type" : "string"
+          }
+        },
+        "type" : "object"
+      },
       "EmailChangeCheck" : {
         "properties" : {
           "token" : {
@@ -4674,7 +4722,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.75.0"
+    "version" : "1.76.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
@@ -4834,6 +4882,134 @@
           }
         },
         "summary" : "Confirm an email-change link; no session needed. The account moves to the new address, its sessions renew, and a notice is mailed to the old address; the link then stops working. request.email_change_invalid (400) for a link that cannot be used or an address another account took meanwhile; nothing changes then",
+        "tags" : [ "account" ]
+      }
+    },
+    "/api/v1/account/export" : {
+      "get" : {
+        "operationId" : "getDataExport",
+        "parameters" : [ {
+          "description" : "The session token",
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DataExport"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "The account's export of its data (contract 1.76.0): preparing, ready (with its size and until when it is kept) or failed. request.not_found (404) when there is none (never asked for, delivered, or past its 24 hours); session.required (401) without a session.",
+        "tags" : [ "account" ]
+      },
+      "post" : {
+        "operationId" : "requestDataExport",
+        "parameters" : [ {
+          "description" : "The session token",
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/DataExportRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "202" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/DataExport"
+                }
+              }
+            },
+            "description" : "The export now preparing"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Ask for an export of the account's data (contract 1.76.0), prepared in the background as one ZIP archive: every artifact the account owns with every version (JSON, and each version as Markdown), every conversation with all its turns and references, the list of materials (never their originals, downloaded from each material's page) and every stored roll, with a README. One export per account: while one is preparing it is answered as it is; a ready or failed one is replaced (its file and row removed). 202 with the export, then read it with GET until it is ready or failed. request.invalid (400) for a language not offered; session.required (401) without a session.",
+        "tags" : [ "account" ]
+      }
+    },
+    "/api/v1/account/exports/{id}/file" : {
+      "get" : {
+        "operationId" : "getDataExportFile",
+        "parameters" : [ {
+          "description" : "The session token",
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The export's id",
+          "in" : "path",
+          "name" : "id",
+          "required" : true,
+          "schema" : {
+            "format" : "uuid",
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/zip" : {
+                "schema" : {
+                  "format" : "binary",
+                  "type" : "string"
+                }
+              }
+            },
+            "description" : "The ZIP archive, as an attachment"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Download the account's ready export (contract 1.76.0): the ZIP archive, streamed and decrypted one piece at a time, as an attachment named gmshield-export-<date it was asked for>.zip, with Content-Length, no-store and nosniff. No Range. Once the whole archive was sent, the export (file and row) is removed: a second download is not found; a download cut part-way removes nothing. request.not_found (404) for an export that is not the account's ready one (another account's, unknown, malformed, preparing, failed, expired or delivered); session.required (401) without a session.",
         "tags" : [ "account" ]
       }
     },

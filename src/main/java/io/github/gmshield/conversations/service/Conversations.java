@@ -565,6 +565,32 @@ public class Conversations {
         }));
     }
 
+    /** A stored turn of a conversation's whole history (Story 8.6 part B), and whether the GM dismissed it. */
+    public record HistoryTurn(StoredTurn turn, boolean dismissed) {
+        @Override
+        public String toString() {
+            return "HistoryTurn[turn=" + turn + ", dismissed=" + dismissed + "]";
+        }
+    }
+
+    /**
+     * One page of every turn of the owner's conversation (Story 8.6 part B: the data export, which {@link #turns} caps at
+     * {@value #MAX_TURNS}), oldest first, dismissed ones included and marked: the first {@code offset} skipped, at most
+     * {@code limit} (1 to {@value #MAX_LIMIT}); each as {@link #turns} answers it. Empty for a conversation that is not
+     * the owner's.
+     */
+    public Optional<List<HistoryTurn>> turnPage(UUID id, int offset, int limit) {
+        if (limit < 1 || limit > MAX_LIMIT || offset < 0) {
+            throw new IllegalArgumentException("conversations.page_invalid");
+        }
+        return reading(() -> visible(id).map(conversation -> {
+            List<TurnRow> rows = store.turnPage(conversation.id(), offset, limit);
+            Set<UUID> gone = scopes.removedArtifacts(conversation.campaignId(), rows.stream()
+                    .map(TurnRow::savedRecordId).filter(Objects::nonNull).collect(Collectors.toUnmodifiableSet()));
+            return rows.stream().map(row -> new HistoryTurn(stored(row, gone), row.dismissedAt() != null)).toList();
+        }));
+    }
+
     /**
      * Renames the owner's conversation (Story 3.10) on {@code version}: the name trimmed, 1 to {@value #NAME_MAX} code
      * points (else {@code request.conversation_name_invalid}), stored encrypted; the version rises by one. Empty for a

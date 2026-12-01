@@ -596,6 +596,14 @@ public class InMemoryLibraryStore implements LibraryStore {
     }
 
     @Override
+    public List<RollRow> ownerRolls(UUID after, int limit) {
+        UUID owner = OwnerContext.require();
+        return rolls.values().stream().filter(row -> row.ownerId().equals(owner))
+                .filter(row -> after == null || row.id().compareTo(after) > 0)
+                .sorted(Comparator.comparing(RollRow::id)).limit(Math.max(limit, 0)).toList();
+    }
+
+    @Override
     public long rollCount(UUID shieldId) {
         return rolls(shieldId, null, Integer.MAX_VALUE).size();
     }

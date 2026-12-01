@@ -41,7 +41,7 @@ Base package `io.github.gmshield`. Each direct sub-package is a module, split in
 A module names the modules it may use in its `package-info.java`
 (`@ApplicationModule(allowedDependencies = "shared :: service")`). `ModuleBoundaryTest` fails the
 build when a class uses another module's `web` or `data`, or a module that is not allowed.
-Twelve modules exist so far: `shared` (the error model, trace ids, log lines, start-up checks, the
+Thirteen modules exist so far: `shared` (the error model, trace ids, log lines, start-up checks, the
 contract versions, the owner context and `Ids`, which mints every id as a UUID v7), `vault` (encryption at rest,
 below), `audit` (the append-only audit log, below; it may use `shared`), `jobs` (background work that
 survives a restart, below; it may use `shared` and `vault`, and no feature module), `library` (systems,
@@ -50,8 +50,9 @@ files, below; it may use `shared`, `vault`, `jobs` and `library`), `scope` (what
 use `shared`, `library`, `materials` and `vault`), `limits` (the model setting and the usage of model calls, below; it may use `shared` and
 `jobs`), `conversations` (a campaign's conversation and its answers, Story 2.4, below; it may use `shared`, `jobs`,
 `scope`, `library` and `vault`), `knowledge` (each system's ontology, Story 4.1, and the extracted records, Story 4.2, below; it may
-use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `library` nor `materials` may use it), `artifacts` (what the GM writes and keeps in a campaign, Story 5.1, below; it may use `shared`, `vault`, `library` and `knowledge`) and `accounts` (sign-in with Google, accounts and sessions, below; it may use `shared`, `vault`, `audit` and
-`library`). `ModuleBoundaryTest` also fails the build when a class outside
+use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `library` nor `materials` may use it), `artifacts` (what the GM writes and keeps in a campaign, Story 5.1, below; it may use `shared`, `vault`, `library` and `knowledge`) `accounts` (sign-in with Google, accounts and sessions, below; it may use `shared`, `vault`, `audit` and
+`library`) and, from Story 8.6 part B, `exports` (the export of an account's data, below; it may use `shared`, `vault`,
+`library`, `artifacts`, `conversations` and `materials`). `ModuleBoundaryTest` also fails the build when a class outside
 `materials` and `scope` depends on `materials.service.ScopeReads` (AD-9, Story 2.2).
 
 - **APIs.** Public under `/api/v1`, internal under `/internal/v1`, camelCase JSON.
@@ -444,6 +445,64 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
   - Lines `guard.failed` (`kind`, `failures`, `accountId` for the current password), `guard.refused` (`kind`,
     `retryAfterSeconds`) and `mail.limited` carry ids, kinds and counts only; no key or line holds an address, a login
     or an IP.
+- **Export my data (`exports`, Story 8.6 part B, public contract 1.76.0, migration V62).** LGPD's right to data
+  portability: on the Account page the user asks for one ZIP archive of what they put in. A module of its own, because
+  it reads four modules at once (`artifacts` already uses `conversations`, so neither `accounts` nor `artifacts` could
+  hold it without a cycle): `exports` may use `shared`, `vault`, `library`, `artifacts`, `conversations` and `materials`
+  (each `:: service`), and nothing uses it yet.
+  - **Routes** (under `LibraryOwnerFilter`, so the owner is the session's account; every answer `no-store`):
+    `POST /api/v1/account/export` (body optional `{language: pt-BR|en}`, the README's; 202 with the export),
+    `GET /api/v1/account/export` (the export, or `request.not_found` when there is none) and
+    `GET /api/v1/account/exports/{id}/file` (the archive). The export is `DataExport` `{id, state, requestedAt,
+    readyAt, expiresAt, sizeBytes}`, `state` `preparing`, `ready` or `failed`, `readyAt` and `sizeBytes` null until
+    ready. A language not offered is `request.invalid` (400).
+  - **Lifecycle** (`DataExports`, table `data_export`: at most one row per owner, ids, a state, sizes and times only,
+    through JDBC). A request with no export starts one `preparing`; while one is `preparing` it is answered as it is;
+    a `ready` or `failed` one is replaced, its file and row removed first. After the commit a one-shot pass runs at
+    once on the export's own thread (`DataExportSweepSchedule`, never the shared task scheduler: a large archive takes a
+    while), and the sweep runs at the start and every `GMSHIELD_EXPORT_SWEEP_EVERY` (1 min): it passes every export still
+    `preparing` (a restart, a failure) and removes, file then row, every export `GMSHIELD_EXPORT_KEEP_FOR` (24 h) after
+    it was asked for, whatever its state. A pass records a new file id, removes the file of an earlier pass (the partial
+    archive of a backend that stopped in it), writes the archive, then marks the export `ready` with its size; a read
+    that fails marks it `failed` and keeps no file. Two passes of one export never run at once in this backend.
+  - **Writing and reading** (`ExportArchive`, `PieceOutputStream`): the ZIP is written into a stream that stores
+    encrypted 4 MiB pieces through `FileStore` as it fills, so memory holds one piece plus the deflater, whatever the
+    library's size; every list is read a page at a time (only the campaigns' ids and names, each artifact's folder and
+    the version numbers written there, and an account's Shield names when it has rolls, are kept). The archive is read
+    back piece by piece as part A's original is (`DataExportIntegrationTest` writes and serves 320 MiB in the 512 MiB
+    test heap). The download is an attachment `gmshield-export-<date it was asked for>.zip` with `Content-Length`,
+    `application/zip`, `no-store` and `nosniff`; no `Range`. Once the whole archive was written to the client, the file
+    and then the row go: a second download is `request.not_found`. A download cut part-way removes nothing.
+  - **What the archive holds**, all read as the owner: `LEIA-ME.md` (`README.md` in English) describing each file and
+    naming every material with whether its original can be downloaded ("Baixar original", part A: originals are never
+    in the archive); `artifacts/<campaign>/<artifact>/v<n>.md`, each version of each artifact as the Markdown export of
+    one artifact writes it (`artifacts.service.ArtifactMarkdown`, not `ArtifactExports` and its gate), the folder names
+    made safe (NFC, no character a file system refuses, at most 60 code points, no Windows device name) and unique
+    (`Name (2)`); `artifacts.json` (every artifact the account owns, Shield notes included and none shared into a
+    campaign, with every version oldest first: fields, content, date and file; its campaign, system, Shield and
+    references), `conversations.json` (every conversation of every campaign, archived ones too, with all its turns
+    oldest first through `Conversations.turnPage`, dismissed ones marked: question, answer text, references as stored,
+    quotes from books included), `materials.json` (`MaterialExports`: name, state, kind, format, size, systems and
+    campaign, and the original's format and size or null) and `rolls.json` (`Rolls.everyRoll`: every stored roll of a
+    live Shield, with its Shield, campaign and system). UTF-8 JSON, each one list (empty for none), ids, ISO 8601 dates,
+    systems and campaigns named. Never extracted page text, passages, index data or another account's item.
+  - **Not in the archive** (the README says so too): the account's details (shown on the Account page), systems and
+    campaigns as items of their own (only named), approved record types and edited records, saved answers, rule and
+    balance checks and ontology proposals, extracted page text, and the originals (downloaded from each material's
+    page).
+  - Lines `export.requested`, `export.ready` (sizes, piece count and counts by kind), `export.failed`,
+    `export.failure_not_recorded`, `export.partial_removed`, `export.pass_deferred`, `export.not_scheduled`,
+    `export.sweep_failed`, `export.delivered`, `export.removal_deferred`, `export.download_aborted`,
+    `export.download_cut`, `export.expired` carry ids, counts and sizes only. No mail is sent when an export is ready.
+    A `HEAD` on the file route answers the headers only and removes nothing.
+  - `CrossOwnerAuditFlowTest` has a row for `GET /api/v1/account/exports/{id}/file`: B gets A's ready export as a
+    random id; A's one download at the end proves it was live (the route is `CONSUMED`: the owner never reads it
+    before).
+  - For Story 8.7: the account deletion's handler must remove the account's export, its file (`FileStore.deleteFile`,
+    idempotent) and then its `data_export` row; `DataExports` is in the module's named interface `service`.
+  - Rolling back past V62: `drop table data_export;` with the backend stopped (an export's file then stays under its
+    owner in the file store until removed by hand). Deploy order: the backend first, then the frontend (its minimum
+    public contract becomes 1.76.0). The worker does not change.
 - **Sessions that rotate and end (`accounts`, Story 1.10).** The accounts module's own Redis store;
   Spring Session is not used. Redis holds only ids, times, flags and token hashes:
   - `gmshield:session:<session id>`: the account id, the seal version the current token was issued
@@ -2865,6 +2924,8 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_VERSION_REMOVAL_SWEEP_EVERY` | how often the removals of discarded versions that stopped half way are finished (default `10m`) |
 | `GMSHIELD_INDEX_RETRY_EVERY` | how often the index changes whose job failed get a new job, each run at most 3 times (default `10m`) |
 | `GMSHIELD_SYSTEM_DELETION_SWEEP_EVERY` | how often the deletions of systems and campaigns that are due are run again, the first right after the start (default `10m`) |
+| `GMSHIELD_EXPORT_SWEEP_EVERY` | how often the data exports still preparing are passed again (a restart, a failure) and those past their time removed, the first right after the start (default `1m`) |
+| `GMSHIELD_EXPORT_KEEP_FOR` | how long a data export is kept after it was asked for; one complete download removes it before (default `24h`, positive) |
 | `GMSHIELD_JOB_OUTPUT_MAX_BYTES` | the largest file a worker may send back for a job (default `3GB`, a Spring data size in binary units) |
 | `GMSHIELD_JOB_OUTPUT_CLAIM_MAX_BYTES` | all the files one claim may send back together (default `8GB`; at least the output limit) |
 | `GMSHIELD_INGESTION_STEPS_PER_PAGE` | a version may have at most this many steps per page, plus one (default `4`, 1 to 100) |

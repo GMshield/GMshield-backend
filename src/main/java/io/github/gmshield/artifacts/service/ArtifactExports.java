@@ -185,7 +185,7 @@ public class ArtifactExports {
             found.add(artifact.get());
         }
         ExportLabels labels = ExportLabels.of(language);
-        Map<String, String> types = typeNames(campaignId, language);
+        Map<String, String> types = typeNames(library, ontology, campaignId, language);
         List<ExportSheet> sheets = found.stream().map(artifact -> sheet(artifact, types, labels)).toList();
         Rendered rendered = rendered(sheets, format, labels);
         log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
@@ -269,7 +269,7 @@ public class ArtifactExports {
      * The names of the record types of the campaign's system by key, as the interface shows them: a core type's in
      * {@code language}, an approved type's as stored. Empty when the campaign is not readable any more.
      */
-    private Map<String, String> typeNames(UUID campaignId, Language language) {
+    static Map<String, String> typeNames(Library library, Ontology ontology, UUID campaignId, Language language) {
         Map<String, String> names = new HashMap<>();
         Optional<UUID> system = library.campaign(campaignId).map(campaign -> campaign.system().id());
         if (system.isEmpty()) {

@@ -86,7 +86,7 @@ import tools.jackson.databind.json.JsonMapper;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
             "gmshield.materials.upload-sweep.enabled=false", "gmshield.materials.version-removal-sweep.enabled=false",
-            "gmshield.library.deletion-sweep.enabled=false",
+            "gmshield.library.deletion-sweep.enabled=false", "gmshield.exports.sweep.enabled=false",
             "gmshield.materials.index-retry-sweep.enabled=false"})
 @ActiveProfiles("test-mode")
 class LibraryIntegrationTest {
@@ -345,6 +345,11 @@ class LibraryIntegrationTest {
         @Override
         public int deleteRollsOf(UUID shieldId) {
             return real.deleteRollsOf(shieldId);
+        }
+
+        @Override
+        public List<RollRow> ownerRolls(UUID after, int limit) {
+            return real.ownerRolls(after, limit);
         }
     }
 

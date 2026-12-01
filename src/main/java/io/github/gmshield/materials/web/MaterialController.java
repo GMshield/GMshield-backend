@@ -648,8 +648,9 @@ class MaterialController {
         UUID owner = OwnerContext.require();
         try (OutputStream out = response.getOutputStream()) {
             original.writeTo(out);
-        } catch (IOException aborted) {
-            // The client went away mid-stream (a cancelled download): the answer is committed, nothing more to say.
+        } catch (IOException | RuntimeException aborted) {
+            // The client went away mid-stream (a cancelled download), or a piece could not be read after the headers
+            // went (a deletion meanwhile): the answer is committed, so no problem is written into it.
             log.atInfo().addKeyValue("ownerId", owner).addKeyValue("materialId", id)
                     .addKeyValue("fileId", original.fileId()).log("material.original_aborted");
             return;

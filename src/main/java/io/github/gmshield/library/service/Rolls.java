@@ -95,6 +95,17 @@ public class Rolls {
     public record RollPage(List<Roll> items, UUID nextCursor, long total) {
     }
 
+    /** A stored roll with the Shield it was made in (Story 8.6 part B: the data export). */
+    public record ShieldRoll(UUID shieldId, Roll roll) {
+    }
+
+    /** One page of the owner's rolls of every Shield, oldest stored first, and the cursor of the next (null on the last). */
+    public record OwnerRollPage(List<ShieldRoll> items, UUID nextCursor) {
+        public OwnerRollPage {
+            items = List.copyOf(items);
+        }
+    }
+
     /** What is encrypted: the formula, the results and the label, together. */
     private record Content(String formula, List<Integer> results, String label) {
     }
@@ -151,6 +162,23 @@ public class Rolls {
                     UUID next = found.size() > limit ? page.getLast().id() : null;
                     return new RollPage(page.stream().map(this::open).toList(), next, store.rollCount(shield.id()));
                 }));
+    }
+
+    /**
+     * The owner's stored rolls of every Shield (Story 8.6 part B: the data export), oldest stored first, after the roll
+     * {@code cursor} when it is given, at most {@code limit} (1 to {@value Library#MAX_LIMIT}), each with its Shield's
+     * id. A roll of a Shield or a campaign being deleted may be among them: the caller keeps those of the Shields it
+     * found live.
+     */
+    public OwnerRollPage everyRoll(UUID cursor, int limit) {
+        Library.checkLimit(limit);
+        return reading(() -> {
+            List<RollRow> found = store.ownerRolls(cursor, limit + 1);
+            List<RollRow> page = found.size() > limit ? found.subList(0, limit) : found;
+            UUID next = found.size() > limit ? page.getLast().id() : null;
+            return new OwnerRollPage(page.stream().map(row -> new ShieldRoll(row.shieldId(), open(row))).toList(),
+                    next);
+        });
     }
 
     /**

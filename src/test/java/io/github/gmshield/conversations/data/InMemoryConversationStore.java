@@ -427,6 +427,11 @@ public class InMemoryConversationStore implements ConversationStore {
     }
 
     @Override
+    public List<TurnRow> turnPage(UUID conversationId, int offset, int limit) {
+        return turnsOf(conversationId).stream().skip(Math.max(offset, 0)).limit(Math.max(limit, 0)).toList();
+    }
+
+    @Override
     public synchronized boolean deleteTurn(UUID turnId) {
         Optional<TurnRow> found = findTurn(turnId);
         found.ifPresent(turn -> {
