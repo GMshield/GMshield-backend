@@ -75,4 +75,22 @@ class RedisValuesTest {
             assertThat(RedisSessionStore.read(stored)).as(String.valueOf(stored)).isEmpty();
         }
     }
+
+    @Test
+    void emailChangesRoundTripWithTheAddressOnlyAsCiphertext() {
+        UUID account = Ids.newId();
+        hash[0] = (byte) 0xcd;
+        EmailChangeStore.EmailChange change = new EmailChangeStore.EmailChange(account, 4, new byte[] {1, 2, 3});
+
+        assertThat(RedisKeys.emailChange(hash)).isEqualTo("gmshield:email-change:cd" + "0".repeat(62));
+        assertThat(RedisKeys.emailChangeAccount(account)).isEqualTo("gmshield:email-change:account:" + account);
+        assertThat(RedisEmailChangeStore.write(change))
+                .isEqualTo("{\"accountId\":\"" + account + "\",\"sealVersion\":4,\"email\":\"AQID\"}");
+        assertThat(RedisEmailChangeStore.read(RedisEmailChangeStore.write(change))).contains(change);
+        assertThat(change.toString()).doesNotContain("AQID").contains("3 bytes");
+        for (String stored : new String[] {null, "", "not json", "{\"accountId\":\"" + account + "\",\"sealVersion\":1}",
+                "{\"accountId\":\"x\",\"sealVersion\":1,\"email\":\"AQID\"}"}) {
+            assertThat(RedisEmailChangeStore.read(stored)).as(String.valueOf(stored)).isEmpty();
+        }
+    }
 }

@@ -58,8 +58,10 @@ public interface AccountStore {
     boolean updatePassword(AccountRow row, int expectedSealVersion);
 
     /**
-     * Replaces the email address and the seal of the row whose seal version is still {@code expectedSealVersion}.
-     * False when another change came first.
+     * Replaces the email address, its fingerprint and the seal of the row whose seal version is still
+     * {@code expectedSealVersion}. False when another change came first, or (an account without a Google id, Story 8.4
+     * part B) when another password account holds the address's fingerprint: on PostgreSQL that unique violation leaves
+     * the transaction failed, so the caller ends it.
      */
     boolean updateEmail(AccountRow row, int expectedSealVersion);
 

@@ -341,8 +341,41 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
   - Lines `account.preferences_stored`, `account.preferences_refused`, `account.password_changed`,
     `account_settings.password_changed` and `account_settings.password_refused` (`reason`) carry ids, codes and counts
     only: no address, password or token reaches a line, an audit entry or a problem body.
-  - Not here: the email change (Story 8.4 part B), rate limits on the current-password check (Story 8.5 must add
-    them, and count the notice mail), usage meters, export (8.6) and deletion (8.7).
+  - Not here: rate limits on the current-password check (Story 8.5 must add them, and count the notice mail), usage
+    meters, export (8.6) and deletion (8.7).
+- **Change the email address (`accounts`, Story 8.4 part B, public contract 1.73.0).** `EmailChange` behind
+  `AccountController`; every answer `no-store`, not behind the sign-up switch. The change takes effect only when a
+  link mailed to the new address is confirmed.
+  - `POST /api/v1/account/email` (`{email, currentPassword, language?}`, session): in order, an account with a Google
+    id keeps the address Google gives it, `request.email_managed_by_google` (400); the 8.1 address check
+    (`request.email_invalid`, stripped first); the address it has now, ignoring case (`request.email_unchanged`); the
+    current password, as in the password change (`request.current_password_wrong`, one Argon2 verify). A `language`
+    other than `pt-BR` or `en` is `request.invalid`. Then 202 whatever follows: a free address gets the
+    `email-change.<language>.txt` mail (kind `email_change`, a link to `/confirm-email?token=`); an address another
+    account holds (any account, compared without case) gets the `email-change-taken.<language>.txt` mail (kind
+    `email_change_taken`: someone asked to move a GMshield account to this address, which already has one; nothing
+    changed) and no link, so the answer reveals nothing; a mail that cannot be sent is logged (`email_change.mail_failed`, the code).
+  - The link is 32 random bytes; Redis keeps `gmshield:email-change:<hex of vault.tokenHash("email-change", token)>` →
+    `{accountId, sealVersion, email}` (the new address as a vault ciphertext bound to the account under the field
+    `email_change`, Base64) for 24 hours, and `gmshield:email-change:account:<account id>` names the account's newest
+    link: a newer request removes and replaces the older one, and a link the pointer does not name is dead. A link made
+    before any change of the account (a seal-version rise) is dead too.
+  - `POST /api/v1/account/email/check` (`{token}`, no session): 204, or `request.email_change_invalid` (400) for a
+    malformed, unknown, expired, used, replaced or stale link. It changes nothing (mail scanners open links).
+  - `POST /api/v1/account/email/confirm` (`{token, language?}`, no session): as the account and in one transaction,
+    the link is taken (`GETDEL`: it works once, even if the transaction rolls back), no other account may hold the
+    address now (else `request.email_change_invalid`), `Accounts.changeEmail` replaces the encrypted address and its
+    fingerprint at the next seal version (a compare-and-set, `active` password accounts without a Google id; the V60
+    partial unique index is caught as a refusal), and `account.email_changed` (`{sealVersion}`) is audited: 204. After
+    the commit the notice `email-changed.<language>.txt` (kind `email_changed`, no link) goes to the old address in the
+    stored language, else the request's; one that cannot be sent is logged (`email_change.notice_failed`) and the
+    change stands. Sessions are not ended: they renew under the new seal version. The new address signs in, the old
+    one no longer does.
+  - The test-mode outbox (`/api/v1/test-mode/mail/latest`) recognises `/confirm-email?token=` links.
+  - Lines `email_change.requested` (`outcome` `link_sent` or `address_held`), `email_change.request_refused`
+    (`reason`), `email_change.refused` (`reason`), `email_change.confirmed` and `account.email_changed` carry ids,
+    codes and counts only: no address, token or password reaches a line, an audit entry or a problem body.
+  - Not here: rate limits (Story 8.5 counts these mails).
 - **Sessions that rotate and end (`accounts`, Story 1.10).** The accounts module's own Redis store;
   Spring Session is not used. Redis holds only ids, times, flags and token hashes:
   - `gmshield:session:<session id>`: the account id, the seal version the current token was issued

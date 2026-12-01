@@ -178,16 +178,22 @@ class JdbcAccountStore implements AccountStore {
 
     @Override
     public boolean updateEmail(AccountRow row, int expectedSealVersion) {
-        return jdbc.getObject().sql("update account set email = :email, email_fingerprint = :emailFingerprint,"
-                        + " seal_version = :sealVersion, seal = :seal, updated_at = now()"
-                        + " where id = :id and seal_version = :expected")
-                .param("email", row.email())
-                .param("emailFingerprint", row.emailFingerprint())
-                .param("sealVersion", row.sealVersion())
-                .param("seal", row.seal())
-                .param("id", row.id())
-                .param("expected", expectedSealVersion)
-                .update() == 1;
+        try {
+            return jdbc.getObject().sql("update account set email = :email, email_fingerprint = :emailFingerprint,"
+                            + " seal_version = :sealVersion, seal = :seal, updated_at = now()"
+                            + " where id = :id and seal_version = :expected")
+                    .param("email", row.email())
+                    .param("emailFingerprint", row.emailFingerprint())
+                    .param("sealVersion", row.sealVersion())
+                    .param("seal", row.seal())
+                    .param("id", row.id())
+                    .param("expected", expectedSealVersion)
+                    .update() == 1;
+        } catch (DuplicateKeyException taken) {
+            // Another password account holds the address (the partial unique index); this transaction is failed and
+            // must end.
+            return false;
+        }
     }
 
     @Override

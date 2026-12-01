@@ -7,6 +7,7 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
+import io.github.gmshield.accounts.data.InMemoryEmailChangeStore;
 import io.github.gmshield.accounts.service.Mailer;
 import io.github.gmshield.audit.data.AuditRow;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
@@ -19,6 +20,7 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
@@ -39,7 +41,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The Account page (Story 8.4 part A), as the frontend calls it in test mode: every row of the story's I/O matrix, and
+ * The Account page (Story 8.4 parts A and B), as the frontend calls it in test mode: every row of the stories' I/O matrices, and
  * what the log, the audit entries and the answers never hold (the account read answers the username and the address by
  * design, so only passwords are checked there).
  */
@@ -72,6 +74,12 @@ class AccountFlowTest {
 
     @Autowired
     private Vault vault;
+
+    @Autowired
+    private InMemoryEmailChangeStore emailChanges;
+
+    @Autowired
+    private SignInFlowTest.MovableClock clock;
 
     private final HttpClient client = HttpClient.newHttpClient();
     private final ListAppender<ILoggingEvent> logged = new ListAppender<>();
@@ -425,6 +433,305 @@ class AccountFlowTest {
         assertThat(latestMail(email).path("subject").asString()).isEqualTo("Sua senha do GMshield foi alterada");
     }
 
+    // --- Story 8.4 part B: the email change ---
+
+    @Test
+    void aFreeAddressGetsALinkTheChangeWaitsForItAndAnotherBrowserConfirmsIt() throws Exception {
+        String username = username("muda");
+        String email = address("muda");
+        Active active = activeAccount(username, email);
+        // Browser B: another session of the same account.
+        String other = json(signIn(username, PHRASE)).path("session").path("sessionToken").asString();
+        secrets.add(other);
+        String newEmail = address("muda-novo");
+        AccountRow before = accounts.findById(active.id()).orElseThrow();
+
+        HttpResponse<String> requested = requestEmailChange(active.session(), "  " + newEmail + " ", PHRASE, "en");
+
+        assertThat(requested.statusCode()).as(requested.body()).isEqualTo(202);
+        assertThat(requested.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        assertThat(requested.body()).isEmpty();
+        // Nothing changes before the link is confirmed.
+        assertThat(accounts.findById(active.id()).orElseThrow()).isEqualTo(before);
+        JsonNode mail = latestMail(newEmail);
+        assertThat(mail.path("kind").asString()).isEqualTo("email_change");
+        assertThat(mail.path("subject").asString()).isEqualTo("Confirm your new email address on GMshield");
+        assertThat(mail.path("text").asString()).contains(username).contains("24 hours");
+        String link = mail.path("link").asString();
+        assertThat(link).matches("/confirm-email\\?token=[A-Za-z0-9_-]{43}");
+        String token = link.substring("/confirm-email?token=".length());
+        secrets.add(token);
+        String key = InMemoryEmailChangeStore.key(vault.tokenHash("email-change", token));
+        assertThat(emailChanges.timesToLive.get(key)).isEqualTo(Duration.ofHours(24));
+        assertThat(emailChanges.values.get(key)).contains(active.id().toString())
+                .doesNotContainIgnoringCase(newEmail).doesNotContain(token);
+        assertThat(lines()).contains("email_change.requested").contains("link_sent");
+
+        // Checking changes nothing, and the link still works after it (a mail scanner opens links).
+        HttpResponse<String> checked = call("POST", AccountController.EMAIL_CHECK, null, Map.of("token", token));
+        assertThat(checked.statusCode()).as(checked.body()).isEqualTo(204);
+        assertThat(checked.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        assertThat(accounts.findById(active.id()).orElseThrow()).isEqualTo(before);
+
+        // Another browser, signed out, confirms it.
+        HttpResponse<String> confirmed = confirmEmailChange(token, "en");
+
+        assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(204);
+        assertThat(confirmed.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        AccountRow after = accounts.findById(active.id()).orElseThrow();
+        assertThat(after.sealVersion()).isEqualTo(before.sealVersion() + 1);
+        assertThat(after.emailFingerprint()).isEqualTo(vault.fingerprint("account", "email",
+                newEmail.toLowerCase(Locale.ROOT))).isNotEqualTo(before.emailFingerprint());
+        assertThat(after.email()).isNotEqualTo(before.email());
+        assertThat(after.passwordHash()).isEqualTo(before.passwordHash());
+        assertThat(after.state()).isEqualTo("active");
+        assertThat(audited("account.email_changed", active.id()))
+                .containsExactly("{\"sealVersion\":" + after.sealVersion() + "}");
+        assertThat(lines()).contains("email_change.confirmed").contains("account.email_changed");
+        JsonNode notice = latestMail(email);
+        assertThat(notice.path("kind").asString()).isEqualTo("email_changed");
+        assertThat(notice.path("subject").asString()).isEqualTo("The email address of your GMshield account was changed");
+        assertThat(notice.path("text").asString()).contains(username).doesNotContain(newEmail);
+        assertThat(notice.path("link").isNull()).isTrue();
+        // The account reads the new address; the sessions were not ended: each renews under the new seal version.
+        for (String session : new String[] {active.session(), other}) {
+            assertProblem(call("GET", AccountController.ACCOUNT, session, null), 401, "session.renewal_required");
+            HttpResponse<String> renewed = call("POST", SessionController.RENEWAL, session, null);
+            assertThat(renewed.statusCode()).as(renewed.body()).isEqualTo(200);
+            String next = json(renewed).path("sessionToken").asString();
+            secrets.add(next);
+            assertThat(json(call("GET", AccountController.ACCOUNT, next, null)).path("email").asString())
+                    .isEqualTo(newEmail);
+        }
+        // The new address signs in, the old one is refused.
+        HttpResponse<String> signedIn = signIn(newEmail.toUpperCase(Locale.ROOT), PHRASE);
+        assertThat(signedIn.statusCode()).as(signedIn.body()).isEqualTo(200);
+        secrets.add(json(signedIn).path("session").path("sessionToken").asString());
+        assertProblem(signIn(email, PHRASE), 400, "request.credentials_wrong");
+        // The link works once.
+        assertProblem(call("POST", AccountController.EMAIL_CHECK, null, Map.of("token", token)), 400,
+                "request.email_change_invalid");
+        assertProblem(confirmEmailChange(token, "en"), 400, "request.email_change_invalid");
+        assertThat(accounts.findById(active.id()).orElseThrow().sealVersion()).isEqualTo(after.sealVersion());
+    }
+
+    @Test
+    void anAddressAnotherAccountHoldsGetsATakenMailWithNoLinkAndTheSameAnswer() throws Exception {
+        Active active = activeAccount(username("dono"), address("dono"));
+        String held = address("ocupado");
+        activeAccount(username("ocupado"), held);
+        String sub = "google-" + UUID.randomUUID();
+        secrets.add(sub);
+        String googleHeld = address("ocupado-g");
+        googleAccount(sub, googleHeld, username("ocupado-g"));
+        AccountRow before = accounts.findById(active.id()).orElseThrow();
+        int links = emailChanges.values.size();
+
+        HttpResponse<String> toPassword = requestEmailChange(active.session(), held.toUpperCase(Locale.ROOT), PHRASE,
+                "pt-BR");
+        HttpResponse<String> toGoogle = requestEmailChange(active.session(), googleHeld, PHRASE, "pt-BR");
+
+        for (HttpResponse<String> answered : List.of(toPassword, toGoogle)) {
+            assertThat(answered.statusCode()).as(answered.body()).isEqualTo(202);
+            assertThat(answered.body()).isEmpty();
+        }
+        JsonNode taken = latestMail(held);
+        assertThat(taken.path("kind").asString()).isEqualTo("email_change_taken");
+        assertThat(taken.path("subject").asString()).isEqualTo("Pedido de troca de e-mail no GMshield");
+        assertThat(taken.path("text").asString()).contains("Nada mudou").doesNotContain("criar");
+        assertThat(taken.path("link").isNull()).isTrue();
+        JsonNode googleTaken = latestMail(googleHeld);
+        assertThat(googleTaken.path("kind").asString()).isEqualTo("email_change_taken");
+        assertThat(googleTaken.path("link").isNull()).isTrue();
+        assertThat(emailChanges.values).hasSize(links);
+        assertThat(accounts.findById(active.id()).orElseThrow()).isEqualTo(before);
+        assertThat(lines()).contains("address_held");
+    }
+
+    @Test
+    void theSameAddressInAnotherCaseIsRefusedAndNothingIsSent() throws Exception {
+        String email = address("igual");
+        Active active = activeAccount(username("igual"), email);
+        String latest = latestMail(email).path("kind").asString();
+
+        assertProblem(requestEmailChange(active.session(), email.toUpperCase(Locale.ROOT), PHRASE, "pt-BR"), 400,
+                "request.email_unchanged");
+
+        assertThat(latestMail(email).path("kind").asString()).isEqualTo(latest);
+    }
+
+    @Test
+    void aWrongCurrentPasswordIsRefusedAndNothingIsSent() throws Exception {
+        Active active = activeAccount(username("senha"), address("senha"));
+        String newEmail = address("senha-novo");
+        int links = emailChanges.values.size();
+
+        assertProblem(requestEmailChange(active.session(), newEmail, WRONG_PHRASE, "pt-BR"), 400,
+                "request.current_password_wrong");
+        assertProblem(requestEmailChange(active.session(), newEmail, null, "pt-BR"), 400,
+                "request.current_password_wrong");
+        assertProblem(requestEmailChange(active.session(), newEmail, "x".repeat(513), "pt-BR"), 400,
+                "request.current_password_wrong");
+
+        assertThat(mailCount(newEmail)).isEqualTo(404);
+        assertThat(emailChanges.values).hasSize(links);
+    }
+
+    @Test
+    void aBadAddressIsRefusedUnderItsField() throws Exception {
+        Active active = activeAccount(username("ruim-mail"), address("ruim-mail"));
+
+        for (String bad : new String[] {"a@b", "", "  ", "sem-arroba.example.test", "x".repeat(250) + "@e.test"}) {
+            assertProblem(requestEmailChange(active.session(), bad, PHRASE, "pt-BR"), 400, "request.email_invalid");
+        }
+        assertProblem(requestEmailChange(active.session(), null, PHRASE, "pt-BR"), 400, "request.email_invalid");
+        assertProblem(call("POST", AccountController.EMAIL, active.session(), Map.of()), 400, "request.email_invalid");
+    }
+
+    @Test
+    void aGoogleLinkedAccountKeepsGooglesAddressBeforeAnyOtherCheck() throws Exception {
+        String sub = "google-" + UUID.randomUUID();
+        secrets.add(sub);
+        String session = googleAccount(sub, address("gmail"), username("gmail"));
+
+        assertProblem(requestEmailChange(session, "a@b", null, "fr"), 400, "request.email_managed_by_google");
+        assertProblem(requestEmailChange(session, address("gmail-novo"), PHRASE, "pt-BR"), 400,
+                "request.email_managed_by_google");
+    }
+
+    @Test
+    void withoutASessionARequestIsRefusedAndALanguageNotOfferedIsInvalid() throws Exception {
+        assertProblem(requestEmailChange(null, address("sem"), PHRASE, "pt-BR"), 401, "session.required");
+        Active active = activeAccount(username("lng"), address("lng"));
+        assertProblem(requestEmailChange(active.session(), address("lng-novo"), PHRASE, "fr"), 400, "request.invalid");
+        assertProblem(confirmEmailChange("A".repeat(43), "fr"), 400, "request.invalid");
+    }
+
+    @Test
+    void anAddressTakenBeforeTheConfirmationChangesNothing() throws Exception {
+        Active active = activeAccount(username("corre"), address("corre"));
+        String newEmail = address("corre-novo");
+        assertThat(requestEmailChange(active.session(), newEmail, PHRASE, "pt-BR").statusCode()).isEqualTo(202);
+        String token = linkToken(newEmail);
+        // Someone signs up with the address and confirms it meanwhile.
+        activeAccount(username("corre-outro"), newEmail);
+        AccountRow before = accounts.findById(active.id()).orElseThrow();
+        int auditRows = audit.rows.size();
+
+        assertProblem(confirmEmailChange(token, "pt-BR"), 400, "request.email_change_invalid");
+
+        assertThat(accounts.findById(active.id()).orElseThrow()).isEqualTo(before);
+        assertThat(audit.rows).hasSize(auditRows);
+        assertThat(lines()).contains("email_change.refused").contains("address_held");
+    }
+
+    @Test
+    void aLinkIsDeadOnceExpiredReplacedMalformedOrOlderThanTheAccountsLastChange() throws Exception {
+        Active active = activeAccount(username("morto"), address("morto"));
+        String newEmail = address("morto-novo");
+
+        // Replaced by a newer request.
+        assertThat(requestEmailChange(active.session(), newEmail, PHRASE, "pt-BR").statusCode()).isEqualTo(202);
+        String older = linkToken(newEmail);
+        assertThat(requestEmailChange(active.session(), newEmail, PHRASE, "pt-BR").statusCode()).isEqualTo(202);
+        String newer = linkToken(newEmail);
+        assertThat(newer).isNotEqualTo(older);
+        assertDead(older);
+        assertThat(call("POST", AccountController.EMAIL_CHECK, null, Map.of("token", newer)).statusCode())
+                .isEqualTo(204);
+
+        // Older than the account's last change: a password change raises the seal version.
+        HttpResponse<String> changed = changePassword(active.session(), PHRASE, NEW_PHRASE, "pt-BR");
+        assertThat(changed.statusCode()).as(changed.body()).isEqualTo(200);
+        String session = json(changed).path("sessionToken").asString();
+        secrets.add(session);
+        assertDead(newer);
+
+        // Expired: 24 hours.
+        assertThat(requestEmailChange(session, newEmail, NEW_PHRASE, "pt-BR").statusCode()).isEqualTo(202);
+        String expiring = linkToken(newEmail);
+        clock.advance(Duration.ofHours(24).minusMinutes(1));
+        assertThat(call("POST", AccountController.EMAIL_CHECK, null, Map.of("token", expiring)).statusCode())
+                .isEqualTo(204);
+        clock.advance(Duration.ofMinutes(1));
+        assertDead(expiring);
+
+        // Malformed or unknown.
+        for (String bad : new String[] {"abc", "A".repeat(43), "", "A".repeat(42) + "!"}) {
+            assertDead(bad);
+        }
+        assertProblem(call("POST", AccountController.EMAIL_CONFIRM, null, Map.of()), 400, "request.email_change_invalid");
+        AccountRow row = accounts.findById(active.id()).orElseThrow();
+        assertThat(audited("account.email_changed", active.id())).isEmpty();
+        assertThat(row.emailFingerprint()).isNotEqualTo(vault.fingerprint("account", "email",
+                newEmail.toLowerCase(Locale.ROOT)));
+    }
+
+    @Test
+    void aNoticeThatFailsIsLoggedAndTheChangeStandsAndALinkMailThatFailsGetsTheSameAnswer() throws Exception {
+        String email = "aviso-" + UUID.randomUUID().toString().substring(0, 8) + UNDELIVERABLE;
+        credentials.add(email);
+        ((SignUpFlowTest.RefusingMailer) mailer).refusing = false;
+        Active active = activeAccount(username("aviso"), email);
+        ((SignUpFlowTest.RefusingMailer) mailer).refusing = true;
+        String unreachable = "nada-" + UUID.randomUUID().toString().substring(0, 8) + UNDELIVERABLE;
+        credentials.add(unreachable);
+
+        HttpResponse<String> notSent = requestEmailChange(active.session(), unreachable, PHRASE, "pt-BR");
+
+        assertThat(notSent.statusCode()).as(notSent.body()).isEqualTo(202);
+        assertThat(lines()).contains("email_change.mail_failed").contains("server.unavailable");
+
+        String newEmail = address("aviso-novo");
+        assertThat(requestEmailChange(active.session(), newEmail, PHRASE, "pt-BR").statusCode()).isEqualTo(202);
+        AccountRow before = accounts.findById(active.id()).orElseThrow();
+
+        HttpResponse<String> confirmed = confirmEmailChange(linkToken(newEmail), "pt-BR");
+
+        assertThat(confirmed.statusCode()).as(confirmed.body()).isEqualTo(204);
+        assertThat(accounts.findById(active.id()).orElseThrow().sealVersion()).isEqualTo(before.sealVersion() + 1);
+        assertThat(lines()).contains("email_change.notice_failed").contains(active.id().toString());
+    }
+
+    @Test
+    void theNoticeIsInTheStoredLanguageElseTheConfirmations() throws Exception {
+        String email = address("idioma");
+        Active active = activeAccount(username("idioma"), email);
+        String first = address("idioma-1");
+        assertThat(requestEmailChange(active.session(), first, PHRASE, null).statusCode()).isEqualTo(202);
+        assertThat(latestMail(first).path("subject").asString()).isEqualTo("Confirme seu novo e-mail no GMshield");
+        assertThat(confirmEmailChange(linkToken(first), "en").statusCode()).isEqualTo(204);
+        assertThat(latestMail(email).path("subject").asString())
+                .isEqualTo("The email address of your GMshield account was changed");
+
+        String session = renewedSession(active.session());
+        assertThat(call("PATCH", AccountController.PREFERENCES, session, Map.of("language", "pt-BR")).statusCode())
+                .isEqualTo(204);
+        String second = address("idioma-2");
+        assertThat(requestEmailChange(session, second, PHRASE, "en").statusCode()).isEqualTo(202);
+        assertThat(confirmEmailChange(linkToken(second), "en").statusCode()).isEqualTo(204);
+        assertThat(latestMail(first).path("subject").asString()).isEqualTo("O e-mail da sua conta no GMshield foi alterado");
+    }
+
+    @Test
+    void aChangeOfTheAccountBetweenTheLinkCheckAndTheWriteIsRefusedAndChangesNothing() throws Exception {
+        Active active = activeAccount(username("entre"), address("entre"));
+        String newEmail = address("entre-novo");
+        assertThat(requestEmailChange(active.session(), newEmail, PHRASE, "pt-BR").statusCode()).isEqualTo(202);
+        String token = linkToken(newEmail);
+        AccountRow before = accounts.findById(active.id()).orElseThrow();
+        int auditRows = audit.rows.size();
+        // The link check reads the account first; another change raises its seal version right after that read.
+        accounts.afterNextFindById = () -> reseal(active.id(), before.sealVersion() + 1);
+
+        assertProblem(confirmEmailChange(token, "pt-BR"), 400, "request.email_change_invalid");
+
+        assertThat(accounts.afterNextFindById).isNull();
+        assertThat(accounts.findById(active.id()).orElseThrow().emailFingerprint()).isEqualTo(before.emailFingerprint());
+        assertThat(audit.rows).hasSize(auditRows);
+        assertThat(lines()).contains("account_changed");
+    }
+
     // --- helpers ---
 
     /** Another seal version, sealed the way accounts would seal it, as another change of the account would leave it. */
@@ -543,6 +850,54 @@ class AccountFlowTest {
         body.put("newPassword", newPassword);
         body.put("language", language);
         return call("POST", AccountController.PASSWORD, session, body);
+    }
+
+    private HttpResponse<String> requestEmailChange(String session, String email, String current, String language)
+            throws Exception {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("email", email);
+        body.put("currentPassword", current);
+        body.put("language", language);
+        return call("POST", AccountController.EMAIL, session, body);
+    }
+
+    private HttpResponse<String> confirmEmailChange(String token, String language) throws Exception {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("token", token);
+        body.put("language", language);
+        return call("POST", AccountController.EMAIL_CONFIRM, null, body);
+    }
+
+    /** The token of the newest email-change link mailed to {@code email}. */
+    private String linkToken(String email) throws Exception {
+        String link = latestMail(email).path("link").asString();
+        assertThat(link).startsWith("/confirm-email?token=");
+        String token = link.substring("/confirm-email?token=".length());
+        secrets.add(token);
+        return token;
+    }
+
+    private void assertDead(String token) throws Exception {
+        assertProblem(call("POST", AccountController.EMAIL_CHECK, null, Map.of("token", token)), 400,
+                "request.email_change_invalid");
+        assertProblem(confirmEmailChange(token, "pt-BR"), 400, "request.email_change_invalid");
+    }
+
+    /** A session renewed once, as the frontend renews it after a seal-version rise or a long wait. */
+    private String renewedSession(String session) throws Exception {
+        HttpResponse<String> renewed = call("POST", SessionController.RENEWAL, session, null);
+        assertThat(renewed.statusCode()).as(renewed.body()).isEqualTo(200);
+        String next = json(renewed).path("sessionToken").asString();
+        secrets.add(next);
+        return next;
+    }
+
+    /** The status of the outbox's answer for {@code email}: 404 when nothing was ever mailed to it. */
+    private int mailCount(String email) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port
+                        + TestModeMailController.LATEST + "?to=" + URLEncoder.encode(email, StandardCharsets.UTF_8)))
+                .header("Authorization", "Bearer " + SignInFlowTest.CREDENTIAL).GET().build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode();
     }
 
     private JsonNode latestMail(String email) throws Exception {

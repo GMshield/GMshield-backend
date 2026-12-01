@@ -141,7 +141,13 @@ public class InMemoryAccountStore implements AccountStore {
         if (current == null || current.sealVersion() != expectedSealVersion) {
             return false;
         }
+        // The partial unique index: one password account (no Google id) per email fingerprint.
+        if (current.googleIdFingerprint() == null && rows.values().stream().anyMatch(other -> !other.id().equals(row.id())
+                && other.googleIdFingerprint() == null && Arrays.equals(other.emailFingerprint(), row.emailFingerprint()))) {
+            return false;
+        }
         rows.put(row.id(), current.withEmail(row.email(), row.emailFingerprint(), row.sealVersion(), row.seal()));
+        RollbackUndo.onRollback(() -> rows.put(row.id(), current));
         return true;
     }
 

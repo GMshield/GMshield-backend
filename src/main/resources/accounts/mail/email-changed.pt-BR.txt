@@ -1,0 +1,9 @@
+O e-mail da sua conta no GMshield foi alterado
+
+Olá, {username}!
+
+O e-mail da sua conta no GMshield foi alterado agora: a conta não usa mais este endereço para entrar, recuperar a senha ou receber avisos.
+
+Se não foi você, responda a este e-mail para nos avisar.
+
+GMshield

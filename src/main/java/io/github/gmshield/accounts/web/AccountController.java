@@ -2,6 +2,7 @@ package io.github.gmshield.accounts.web;
 
 import io.github.gmshield.accounts.service.Account;
 import io.github.gmshield.accounts.service.AccountSettings;
+import io.github.gmshield.accounts.service.EmailChange;
 import io.github.gmshield.accounts.service.Sessions;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
@@ -11,6 +12,7 @@ import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import org.springframework.http.CacheControl;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -21,9 +23,10 @@ import org.springframework.web.bind.annotation.RequestHeader;
 import org.springframework.web.bind.annotation.RestController;
 
 /**
- * The signed-in account's own page (Story 8.4 part A): what it holds, its stored language and theme, and a password
- * change. The session token arrives in {@code X-Session-Token}, never a cookie; every answer is {@code no-store}.
- * Passwords travel in the JSON body only and never reach a line or a problem.
+ * The signed-in account's own page (Story 8.4): what it holds, its stored language and theme, a password change (part
+ * A) and an email change (part B). The session token arrives in {@code X-Session-Token}, never a cookie; every answer
+ * is {@code no-store}. Passwords, addresses and link tokens travel in JSON bodies only and never reach a line or a
+ * problem. An email-change link is checked and confirmed without a session: it may be opened in another browser.
  */
 @RestController
 @Tag(name = "account")
@@ -32,13 +35,18 @@ class AccountController {
     static final String ACCOUNT = "/api/v1/account";
     static final String PREFERENCES = "/api/v1/account/preferences";
     static final String PASSWORD = "/api/v1/account/password";
+    static final String EMAIL = "/api/v1/account/email";
+    static final String EMAIL_CHECK = "/api/v1/account/email/check";
+    static final String EMAIL_CONFIRM = "/api/v1/account/email/confirm";
 
     private final Sessions sessions;
     private final AccountSettings settings;
+    private final EmailChange emailChange;
 
-    AccountController(Sessions sessions, AccountSettings settings) {
+    AccountController(Sessions sessions, AccountSettings settings, EmailChange emailChange) {
         this.sessions = sessions;
         this.settings = settings;
+        this.emailChange = emailChange;
     }
 
     @Schema(name = "AccountDetails",
@@ -88,6 +96,42 @@ class AccountController {
         }
     }
 
+    @Schema(name = "EmailChangeRequest", requiredProperties = {"email", "currentPassword"})
+    record EmailChangeRequest(
+            @Schema(description = "The new address; at most 254 characters") String email,
+            @Schema(description = "The account's current password") String currentPassword,
+            @Schema(description = "The interface's language: the mail to the new address is in it. Optional, pt-BR when"
+                    + " absent", allowableValues = {"pt-BR", "en"}, defaultValue = "pt-BR", example = "pt-BR")
+            String language) {
+
+        @Override
+        public String toString() {
+            return "EmailChangeRequest[hidden]";
+        }
+    }
+
+    @Schema(name = "EmailChangeCheck", requiredProperties = "token")
+    record EmailChangeCheck(@Schema(description = "The token of the email-change link") String token) {
+
+        @Override
+        public String toString() {
+            return "EmailChangeCheck[hidden]";
+        }
+    }
+
+    @Schema(name = "EmailChangeConfirm", requiredProperties = "token")
+    record EmailChangeConfirm(
+            @Schema(description = "The token of the email-change link") String token,
+            @Schema(description = "The interface's language: the notice to the old address is in the account's stored"
+                    + " language, else in this one. Optional, pt-BR when absent", allowableValues = {"pt-BR", "en"},
+                    defaultValue = "pt-BR", example = "pt-BR") String language) {
+
+        @Override
+        public String toString() {
+            return "EmailChangeConfirm[hidden]";
+        }
+    }
+
     @GetMapping(path = ACCOUNT, produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "getAccount", summary = "The signed-in account's page: username, address, sign-in methods,"
             + " tier and the stored language and theme (null until chosen). session.required (401) without a session,"
@@ -125,5 +169,42 @@ class AccountController {
                 : Language.fromTag(request.language()).orElseThrow(() -> new ApiException(ApiProblem.forStatus(400)));
         Sessions.Grant grant = settings.changePassword(account, request.currentPassword(), request.newPassword(), language);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(SignInController.SessionGrant.of(grant));
+    }
+
+    @PostMapping(path = EMAIL, consumes = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "requestEmailChange", summary = "Ask to move the account to a new address: it takes effect"
+            + " only when the link mailed to that address is confirmed, within 24 hours; a newer request replaces the"
+            + " link. request.email_managed_by_google (400) for an account linked to Google, first; then"
+            + " request.email_invalid, request.email_unchanged (the address it has now, ignoring case) and"
+            + " request.current_password_wrong (400). Then the same 202 whatever the address: one another account holds"
+            + " gets a mail that says so and no link",
+            responses = @ApiResponse(responseCode = "202", description = "Answered; nothing is said about the address"))
+    ResponseEntity<Void> email(@RequestHeader(name = SessionController.HEADER, required = false) String sessionToken,
+                               @RequestBody(required = false) EmailChangeRequest request) {
+        Account account = sessions.account(sessionToken);
+        emailChange.request(account, request == null ? null : request.email(),
+                request == null ? null : request.currentPassword(), request == null ? null : request.language());
+        return ResponseEntity.status(HttpStatus.ACCEPTED).cacheControl(CacheControl.noStore()).build();
+    }
+
+    @PostMapping(path = EMAIL_CHECK, consumes = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "checkEmailChange", summary = "Check an email-change link without using it; no session"
+            + " needed. request.email_change_invalid (400) for a malformed, unknown, expired, used or replaced link, or"
+            + " one older than the account's last change",
+            responses = @ApiResponse(responseCode = "204", description = "The link can be used"))
+    ResponseEntity<Void> checkEmail(@RequestBody EmailChangeCheck request) {
+        emailChange.check(request.token());
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+    }
+
+    @PostMapping(path = EMAIL_CONFIRM, consumes = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "confirmEmailChange", summary = "Confirm an email-change link; no session needed. The"
+            + " account moves to the new address, its sessions renew, and a notice is mailed to the old address; the"
+            + " link then stops working. request.email_change_invalid (400) for a link that cannot be used or an address"
+            + " another account took meanwhile; nothing changes then",
+            responses = @ApiResponse(responseCode = "204", description = "The address was changed"))
+    ResponseEntity<Void> confirmEmail(@RequestBody EmailChangeConfirm request) {
+        emailChange.confirm(request.token(), request.language());
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
     }
 }

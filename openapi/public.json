@@ -1265,6 +1265,54 @@
         "required" : [ "campaignId", "hasSources", "indexing", "indexingFailed" ],
         "type" : "object"
       },
+      "EmailChangeCheck" : {
+        "properties" : {
+          "token" : {
+            "description" : "The token of the email-change link",
+            "type" : "string"
+          }
+        },
+        "required" : [ "token" ],
+        "type" : "object"
+      },
+      "EmailChangeConfirm" : {
+        "properties" : {
+          "language" : {
+            "default" : "pt-BR",
+            "description" : "The interface's language: the notice to the old address is in the account's stored language, else in this one. Optional, pt-BR when absent",
+            "enum" : [ "pt-BR", "en" ],
+            "example" : "pt-BR",
+            "type" : "string"
+          },
+          "token" : {
+            "description" : "The token of the email-change link",
+            "type" : "string"
+          }
+        },
+        "required" : [ "token" ],
+        "type" : "object"
+      },
+      "EmailChangeRequest" : {
+        "properties" : {
+          "currentPassword" : {
+            "description" : "The account's current password",
+            "type" : "string"
+          },
+          "email" : {
+            "description" : "The new address; at most 254 characters",
+            "type" : "string"
+          },
+          "language" : {
+            "default" : "pt-BR",
+            "description" : "The interface's language: the mail to the new address is in it. Optional, pt-BR when absent",
+            "enum" : [ "pt-BR", "en" ],
+            "example" : "pt-BR",
+            "type" : "string"
+          }
+        },
+        "required" : [ "currentPassword", "email" ],
+        "type" : "object"
+      },
       "GoogleCallback" : {
         "properties" : {
           "attemptToken" : {
@@ -4599,7 +4647,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.72.0"
+    "version" : "1.73.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
@@ -4637,6 +4685,109 @@
           }
         },
         "summary" : "The signed-in account's page: username, address, sign-in methods, tier and the stored language and theme (null until chosen). session.required (401) without a session, session.renewal_required (401) when the token must be renewed first",
+        "tags" : [ "account" ]
+      }
+    },
+    "/api/v1/account/email" : {
+      "post" : {
+        "operationId" : "requestEmailChange",
+        "parameters" : [ {
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "required" : false,
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/EmailChangeRequest"
+              }
+            }
+          }
+        },
+        "responses" : {
+          "202" : {
+            "description" : "Answered; nothing is said about the address"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Ask to move the account to a new address: it takes effect only when the link mailed to that address is confirmed, within 24 hours; a newer request replaces the link. request.email_managed_by_google (400) for an account linked to Google, first; then request.email_invalid, request.email_unchanged (the address it has now, ignoring case) and request.current_password_wrong (400). Then the same 202 whatever the address: one another account holds gets a mail that says so and no link",
+        "tags" : [ "account" ]
+      }
+    },
+    "/api/v1/account/email/check" : {
+      "post" : {
+        "operationId" : "checkEmailChange",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/EmailChangeCheck"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "204" : {
+            "description" : "The link can be used"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Check an email-change link without using it; no session needed. request.email_change_invalid (400) for a malformed, unknown, expired, used or replaced link, or one older than the account's last change",
+        "tags" : [ "account" ]
+      }
+    },
+    "/api/v1/account/email/confirm" : {
+      "post" : {
+        "operationId" : "confirmEmailChange",
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/EmailChangeConfirm"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "204" : {
+            "description" : "The address was changed"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Confirm an email-change link; no session needed. The account moves to the new address, its sessions renew, and a notice is mailed to the old address; the link then stops working. request.email_change_invalid (400) for a link that cannot be used or an address another account took meanwhile; nothing changes then",
         "tags" : [ "account" ]
       }
     },

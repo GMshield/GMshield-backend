@@ -2,7 +2,7 @@ package io.github.gmshield.accounts.service;
 
 /**
  * One plain-text mail of accounts (Story 8.1): its kind ({@value #CONFIRMATION}, {@value #ACCOUNT_EXISTS},
- * {@value #GOOGLE_LINKED} (Story 8.2), {@value #RECOVERY} or {@value #RECOVERY_GOOGLE} (Story 8.3), {@value #PASSWORD_CHANGED} (Story 8.4)), the
+ * {@value #GOOGLE_LINKED} (Story 8.2), {@value #RECOVERY} or {@value #RECOVERY_GOOGLE} (Story 8.3), {@value #PASSWORD_CHANGED}, {@value #EMAIL_CHANGE}, {@value #EMAIL_CHANGE_TAKEN} or {@value #EMAIL_CHANGED} (Story 8.4)), the
  * address, the subject and the text, in the visitor's language. Its {@code toString} shows the kind only, never the
  * address or the text (which may hold a link).
  */
@@ -17,6 +17,15 @@ public record OutgoingMail(String kind, String to, String subject, String text) 
     public static final String RECOVERY_GOOGLE = "recovery_google";
     /** The notice that the password was changed while signed in (Story 8.4): no token, a link to recovery. */
     public static final String PASSWORD_CHANGED = "password_changed";
+    /** The link that confirms a new address (Story 8.4 part B), sent to the new address. */
+    public static final String EMAIL_CHANGE = "email_change";
+    /**
+     * The answer to an email change towards an address another account holds (Story 8.4 part B), sent to that address:
+     * nothing changed, no link.
+     */
+    public static final String EMAIL_CHANGE_TAKEN = "email_change_taken";
+    /** The notice that the address was changed (Story 8.4 part B), sent to the old address: no link. */
+    public static final String EMAIL_CHANGED = "email_changed";
 
     @Override
     public String toString() {

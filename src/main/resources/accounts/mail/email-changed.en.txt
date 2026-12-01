@@ -1,0 +1,9 @@
+The email address of your GMshield account was changed
+
+Hello, {username}!
+
+The email address of your GMshield account was just changed: the account no longer uses this address to sign in, recover the password or receive notices.
+
+If this was not you, reply to this email to let us know.
+
+GMshield

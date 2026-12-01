@@ -80,6 +80,18 @@ public final class AccountProblems {
     /** A preference (Story 8.4) that is not offered, or a change that names neither the language nor the theme. */
     public static final ApiProblem PREFERENCE_INVALID =
             ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "preference_invalid", "Preference invalid");
+    /** An email change (Story 8.4 part B) to the address the account has now, compared without case: nothing is sent. */
+    public static final ApiProblem EMAIL_UNCHANGED =
+            ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "email_unchanged", "Email address unchanged");
+    /**
+     * An email-change link (Story 8.4 part B) that is malformed, unknown, expired, used, replaced by a newer one, older
+     * than the account's last change, or whose address another account took meanwhile: nothing changes.
+     */
+    public static final ApiProblem EMAIL_CHANGE_INVALID =
+            ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "email_change_invalid", "Email change link invalid");
+    /** An email change (Story 8.4 part B) for an account linked to Google: it keeps the address Google gives it. */
+    public static final ApiProblem EMAIL_MANAGED_BY_GOOGLE =
+            ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "email_managed_by_google", "Email address managed by Google");
     /** The mail could not be sent (Gmail refused or did not answer); nothing about the address is said. */
     public static final ApiProblem MAIL_UNAVAILABLE = ApiProblem.forStatus(503);
     /** No session, an unknown, ended, stale or reused one, or an account that is no longer active. */
