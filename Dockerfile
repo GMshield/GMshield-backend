@@ -30,7 +30,8 @@ FROM build AS integration
 RUN ./gradlew integrationTestClasses integrationTestDependencies \
     && addgroup -S -g 10001 gmshield \
     && adduser -S -D -H -u 10001 -G gmshield -s /sbin/nologin gmshield \
-    && chown -R 10001:10001 /workspace /gradle-home
+    && chown -R 10001:10001 /workspace /gradle-home \
+    && install -d -o 10001 -g 10001 -m 700 /var/lib/gmshield/ledger
 ENV HOME=/tmp
 USER 10001:10001
 CMD ["./gradlew", "--offline", "integrationTest"]
