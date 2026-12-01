@@ -718,12 +718,25 @@ class ExportArchive {
         if (text.codePointCount(0, text.length()) > NAME_MAX) {
             text = text.substring(0, text.offsetByCodePoints(0, NAME_MAX));
         }
-        text = text.replaceAll("^[. ]+", "").replaceAll("[. ]+$", "");
+        text = trimDotsAndSpaces(text);
         if (text.isEmpty()) {
             return fallback;
         }
         String base = text.contains(".") ? text.substring(0, text.indexOf('.')) : text;
         return RESERVED.contains(base.toLowerCase(Locale.ROOT)) ? "_" + text : text;
+    }
+
+    /** {@code text} without leading and trailing dots and spaces; a linear scan, not a regular expression (S8786). */
+    static String trimDotsAndSpaces(String text) {
+        int start = 0;
+        int end = text.length();
+        while (start < end && (text.charAt(start) == '.' || text.charAt(start) == ' ')) {
+            start++;
+        }
+        while (end > start && (text.charAt(end - 1) == '.' || text.charAt(end - 1) == ' ')) {
+            end--;
+        }
+        return text.substring(start, end);
     }
 
     /**
