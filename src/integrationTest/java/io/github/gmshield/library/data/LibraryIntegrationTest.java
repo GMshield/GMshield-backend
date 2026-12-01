@@ -3,6 +3,9 @@ package io.github.gmshield.library.data;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.github.gmshield.accounts.data.SignInAttemptStore;
 import io.github.gmshield.conversations.data.ConversationRow;
 import io.github.gmshield.conversations.data.ConversationStore;
@@ -36,17 +39,21 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.test.context.TestConfiguration;
+import org.springframework.context.ApplicationContext;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -349,6 +356,9 @@ class LibraryIntegrationTest {
 
     @Autowired
     private JdbcClient jdbc;
+
+    @Autowired
+    private ApplicationContext context;
 
     @Autowired
     private SignInAttemptStore attempts;
@@ -1519,5 +1529,44 @@ class LibraryIntegrationTest {
 
     private static JsonNode json(HttpResponse<String> response) {
         return JSON.readTree(response.body());
+    }
+
+    /**
+     * The warm-ups at start (backend warm-up, 2026-12-01): the library's, the materials' and the conversations' each read
+     * once for an owner that holds nothing, log {@code warm_up.done}, never {@code warm_up.failed}, and write nothing.
+     * Here, not in a class of their own, so the cached context is shared (another would open another connection pool).
+     */
+    @Test
+    void eachWarmUpAtStartReadsLogsItsTimeAndWritesNothing() {
+        List<SmartInitializingSingleton> warmUps = context.getBeansOfType(SmartInitializingSingleton.class).values()
+                .stream()
+                .filter(bean -> bean.getClass().getSimpleName().endsWith("WarmUp")).toList();
+        assertThat(warmUps).extracting(bean -> bean.getClass().getSimpleName())
+                .containsExactlyInAnyOrder("LibraryWarmUp", "MaterialsWarmUp", "ConversationsWarmUp");
+        Map<String, Long> before = rowCounts();
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.list = new CopyOnWriteArrayList<>();
+        logged.start();
+        Logger root = (Logger) org.slf4j.LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        root.addAppender(logged);
+        try {
+            warmUps.forEach(SmartInitializingSingleton::afterSingletonsInstantiated);
+        } finally {
+            root.detachAppender(logged);
+        }
+
+        assertThat(rowCounts()).isEqualTo(before);
+        assertThat(logged.list.stream().map(ILoggingEvent::getFormattedMessage)
+                .filter(message -> message.startsWith("warm_up.")).toList())
+                .containsExactly("warm_up.done", "warm_up.done", "warm_up.done");
+    }
+
+    private Map<String, Long> rowCounts() {
+        Map<String, Long> counts = new TreeMap<>();
+        for (String table : jdbc.sql("select table_name from information_schema.tables where table_schema = 'public'"
+                + " and table_type = 'BASE TABLE'").query(String.class).list()) {
+            counts.put(table, jdbc.sql("select count(*) from \"" + table + "\"").query(Long.class).single());
+        }
+        return counts;
     }
 }
