@@ -9,6 +9,8 @@ import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.ApiProblem;
 import io.swagger.v3.oas.annotations.Operation;
+import io.swagger.v3.oas.annotations.Parameter;
+import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import io.swagger.v3.oas.annotations.headers.Header;
 import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
@@ -176,7 +178,9 @@ class AccountController {
     @Operation(operationId = "getAccountDeletion", summary = "What a deletion of the signed-in account takes (contract"
             + " 1.77.0), for its confirmation dialog: how many systems, campaigns (archived ones included), materials,"
             + " artifacts, conversations and stored dice rolls the account owns. session.required (401) without a session,"
-            + " session.renewal_required (401) when the token must be renewed first")
+            + " session.renewal_required (401) when the token must be renewed first",
+            parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER,
+                    description = "The session token", schema = @Schema(type = "string")))
     ResponseEntity<AccountDeletionCounts> deletionCounts() {
         var counts = deletion.counts();
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new AccountDeletionCounts(
