@@ -135,9 +135,10 @@ class JdbcUploadStorage implements UploadStorage {
             if (versionIds.isEmpty()) {
                 return 0;
             }
-            return jdbc.get().sql("select coalesce(sum(length), 0) from upload where owner_id = :owner"
+            Long total = jdbc.get().sql("select coalesce(sum(length), 0) from upload where owner_id = :owner"
                             + " and version_id in (:versions) and state in ('open', 'complete')")
                     .param("owner", owner).param("versions", List.copyOf(versionIds)).query(Long.class).single();
+            return total == null ? 0 : total;
         }
 
         @Override

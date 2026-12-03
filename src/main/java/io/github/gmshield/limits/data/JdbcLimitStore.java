@@ -28,8 +28,10 @@ class JdbcLimitStore implements LimitStore {
 
     @Override
     public int questions(UUID ownerId, LocalDate day) {
-        return jdbc.getObject().sql("select questions from account_day_questions where owner_id = :owner and day = :day")
-                .param(OWNER, ownerId).param("day", day).query(Integer.class).optional().orElse(0);
+        Integer questions = jdbc.getObject()
+                .sql("select questions from account_day_questions where owner_id = :owner and day = :day")
+                .param(OWNER, ownerId).param("day", day).query(Integer.class).optional().orElse(null);
+        return questions == null ? 0 : questions;
     }
 
     @Override
@@ -42,15 +44,17 @@ class JdbcLimitStore implements LimitStore {
 
     @Override
     public long pages(UUID ownerId, LocalDate month) {
-        return jdbc.getObject().sql("select coalesce(sum(pages), 0) from version_pages"
+        Long pages = jdbc.getObject().sql("select coalesce(sum(pages), 0) from version_pages"
                         + " where owner_id = :owner and month = :month")
                 .param(OWNER, ownerId).param("month", month).query(Long.class).single();
+        return pages == null ? 0 : pages;
     }
 
     @Override
     public boolean counted(UUID versionId) {
-        return jdbc.getObject().sql("select exists (select 1 from version_pages where version_id = :version)")
-                .param("version", versionId).query(Boolean.class).single();
+        return Boolean.TRUE.equals(jdbc.getObject()
+                .sql("select exists (select 1 from version_pages where version_id = :version)")
+                .param("version", versionId).query(Boolean.class).single());
     }
 
     @Override
