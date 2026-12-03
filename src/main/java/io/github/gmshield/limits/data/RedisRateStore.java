@@ -15,6 +15,7 @@ import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 import java.util.stream.Stream;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.redis.connection.lettuce.LettuceConnectionFactory;
@@ -56,43 +57,40 @@ class RedisRateStore implements RateStore {
         ProxyManager<String> open = buckets();
         String key = RateBuckets.key(kind, subject);
         ReentrantLock turn = turns[Math.floorMod(key.hashCode(), turns.length)];
-        lock(turn, "too many requests wait for the same counter");
-        try {
-            return RateBuckets.answer(open.builder()
-                    .withImplicitConfigurationReplacement(version, TokensInheritanceStrategy.PROPORTIONALLY)
-                    .build(key, () -> RateBuckets.configuration(perMinute))
-                    .tryConsumeAndReturnRemaining(RateBuckets.COST));
-        } finally {
-            turn.unlock();
-        }
+        return holding(turn, "too many requests wait for the same counter",
+                () -> RateBuckets.answer(open.builder()
+                        .withImplicitConfigurationReplacement(version, TokensInheritanceStrategy.PROPORTIONALLY)
+                        .build(key, () -> RateBuckets.configuration(perMinute))
+                        .tryConsumeAndReturnRemaining(RateBuckets.COST)));
     }
 
     private ProxyManager<String> buckets() {
         if (buckets != null) {
             return buckets;
         }
-        lock(connecting, "another request is still connecting");
-        try {
+        return holding(connecting, "another request is still connecting", () -> {
             if (buckets == null) {
                 connect();
             }
             return buckets;
-        } finally {
-            connecting.unlock();
-        }
+        });
     }
 
-    private static void lock(ReentrantLock lock, String timedOut) {
-        boolean locked;
+    /** Does the work while holding the lock. It takes and frees the lock in one method, as SonarQube asks (java:S2222). */
+    private static <T> T holding(ReentrantLock lock, String timedOut, Supplier<T> work) {
         try {
-            locked = lock.tryLock(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS);
+            if (lock.tryLock(TIMEOUT.toMillis(), TimeUnit.MILLISECONDS)) {
+                try {
+                    return work.get();
+                } finally {
+                    lock.unlock();
+                }
+            }
         } catch (InterruptedException interrupted) {
             Thread.currentThread().interrupt();
             throw new IllegalStateException("interrupted while waiting", interrupted);
         }
-        if (!locked) {
-            throw new IllegalStateException(timedOut);
-        }
+        throw new IllegalStateException(timedOut);
     }
 
     private void connect() {
