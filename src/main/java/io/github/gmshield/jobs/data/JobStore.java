@@ -71,6 +71,12 @@ public interface JobStore {
     /** Deletes every job of {@code owner} of {@code kind}, with their outputs' rows (Story 8.7); answers how many. */
     int deleteOfKind(UUID owner, String kind);
 
+    /** How many jobs of the lane are in one of {@code states} (Story 9.5: the counts administrators read). */
+    long count(String lane, Collection<String> states);
+
+    /** How many jobs of the lane ended {@code failed} at or after {@code since} (Story 9.5). */
+    long failedSince(String lane, Instant since);
+
     /** Whether a job of the lane is {@code offered} or {@code running}. */
     boolean busy(String lane);
 

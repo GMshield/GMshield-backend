@@ -36,6 +36,9 @@ import org.springframework.stereotype.Service;
  *   <li>An account whose seal version rose above the session's answers {@code session.renewal_required} on
  *       every call except a renewal, which issues the next token under the current seal version.</li>
  * </ul>
+ *
+ * <p>From Story 9.5 a sign-in, and an ordinary call that writes {@code lastSeenAt}, also store the account's last
+ * activity ({@link AccountActivity}): Redis forgets a session, the database does not.
  */
 @Service
 public class Sessions {
@@ -50,15 +53,17 @@ public class Sessions {
     private final Accounts accounts;
     private final Vault vault;
     private final AuditLog audit;
+    private final AccountActivity activity;
     private final SessionTimings timings;
     private final Clock clock;
 
-    Sessions(SessionStore store, Accounts accounts, Vault vault, AuditLog audit, SessionTimings timings,
-             ObjectProvider<Clock> clock) {
+    Sessions(SessionStore store, Accounts accounts, Vault vault, AuditLog audit, AccountActivity activity,
+             SessionTimings timings, ObjectProvider<Clock> clock) {
         this.store = store;
         this.accounts = accounts;
         this.vault = vault;
         this.audit = audit;
+        this.activity = activity;
         this.timings = timings;
         this.clock = clock.getIfAvailable(Clock::systemUTC);
     }
@@ -96,6 +101,7 @@ public class Sessions {
         Duration timeToLive = remaining(session, now);
         store.create(session, new Pointer(hash, timeToLive), timeToLive, timings.absoluteTimeout());
         log.atInfo().addKeyValue("accountId", account.id()).addKeyValue("sessionId", session.id()).log("session.started");
+        activity.seen(account.id(), now);
         return grant(token, session, now).withPreferences(account);
     }
 
@@ -130,6 +136,7 @@ public class Sessions {
             // as seen meanwhile, so the call is served rather than refused.
             if (store.replace(session.version(), next, List.of(new Pointer(hex(next.currentHash()), timeToLive)), timeToLive)
                     || attempt > 0) {
+                activity.seen(account.id(), now);
                 return account;
             }
         }
@@ -191,6 +198,7 @@ public class Sessions {
             if (store.replace(session.version(), next, pointers, timeToLive)) {
                 log.atInfo().addKeyValue("accountId", session.accountId()).addKeyValue("sessionId", session.id())
                         .addKeyValue("sealVersion", next.sealVersion()).log("session.renewed");
+                activity.seen(session.accountId(), now);
                 return grant(newToken, next, now);
             }
             retryOnce(session, attempt, "conflict");

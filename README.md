@@ -55,7 +55,8 @@ use `shared`, `library`, `materials` and `vault`), `limits` (the model setting a
 use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `library` nor `materials` may use it), `artifacts` (what the GM writes and keeps in a campaign, Story 5.1, below; it may use `shared`, `vault`, `library` and `knowledge`) `accounts` (sign-in with Google, accounts and sessions, below; it may use `shared`, `vault`, `audit` and
 `library`), from Story 8.6 part B, `exports` (the export of an account's data, below; it may use `shared`, `vault`,
 `library`, `artifacts`, `conversations`, `materials` and, from part C, `accounts`, `knowledge` and `scope`) and, from Story 9.1, `administration` (what administrators read,
-below; it may use `shared`, `accounts` and `audit`, and nothing else).
+below; it may use `shared`, `accounts`, `audit` and, from Story 9.5, `limits` and the one class `jobs.service.JobCounts`,
+and nothing else).
 `ModuleBoundaryTest` also fails the build when a class outside
 `materials` and `scope` depends on `materials.service.ScopeReads` (AD-9, Story 2.2).
 
@@ -2995,6 +2996,20 @@ below; it may use `shared`, `accounts` and `audit`, and nothing else).
     administrator with the same `request.not_found` (404) as an unknown address. Usernames are looked up when read, so
     a deleted account has none. `GET /api/v1/me` says `administrator`.
   - Rolling back the backend needs nothing (V64 only adds a nullable column). Deploy the backend before the frontend.
+- **The administration dashboard (`administration`, Story 9.5, public contract 1.81.0, V67).** Two read-only routes for
+  administrators, behind `AdministratorFilter`, never cached. They answer ids, usernames, words and numbers only.
+  - `GET /api/v1/administration/accounts` lists every account, newest first: `account` (exact username, any case), `tier`,
+    `state`, `limit` (1 to 50) and `offset`. A deleting account has no username. A row whose seal fails stays in the list
+    without username, tier and state (`account.list_unreadable`); the tier and state filters read the stored words.
+  - **Last activity** is `account_activity`: a sign-in, and the calls that write a session's `lastSeenAt`, store it, at
+    most once a minute per account. A failed write is logged (`account.activity_not_stored`) and the request goes on.
+  - **Use.** `limits.service.UsageFigures` reads the stored bytes as each owner in turn, the questions of this month
+    (Brasília) and the AI cost of this month (UTC). Costs are whole nano-dollars in a string.
+  - `GET /api/v1/administration/server` answers the ingestion jobs (`JobCounts`: waiting with those offered, running,
+    failed in the last 7 days), the disk of the file store with the percent of the full-disk rule, the memory of the
+    whole server (`/proc/meminfo`) and the installation's AI cost this month. A disk or memory that cannot be read is
+    null (`server.figure_unreadable`).
+  - Rolling back: see V67.
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.

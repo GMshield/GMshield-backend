@@ -5,6 +5,7 @@ import io.github.gmshield.shared.service.OwnerContext;
 import io.github.gmshield.vault.service.Vault;
 import java.time.Instant;
 import java.util.Optional;
+import java.util.OptionalInt;
 import java.util.UUID;
 import java.util.function.Function;
 
@@ -44,6 +45,17 @@ public final class TestAccounts {
             }
             return id;
         });
+    }
+
+    /** A new ordinary account with this id whose address is not confirmed; the caller binds the owner. */
+    public static void unconfirmed(Accounts accounts, UUID id) {
+        String name = "t" + id.toString().replace("-", "");
+        accounts.createPassword(id, name + "@example.test", name, "hash", "1", Instant.EPOCH).orElseThrow();
+    }
+
+    /** The account starts being deleted (Story 8.7); the caller binds the owner. */
+    public static void deleting(Accounts accounts, UUID id) {
+        accounts.markDeleting(id, OptionalInt.empty()).orElseThrow();
     }
 
     /** Puts an ordinary account on the allowlist. */

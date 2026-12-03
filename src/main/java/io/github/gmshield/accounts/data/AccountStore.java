@@ -106,6 +106,15 @@ public interface AccountStore {
      */
     boolean updateTier(AccountRow row, int expectedSealVersion);
 
+    /**
+     * Every account, newest first by creation then id (Story 9.5), with this id, tier and state as stored (null: any);
+     * the caller checks each seal.
+     */
+    List<ListedAccountRow> page(UUID id, String tier, String state, int offset, int limit);
+
+    /** How many accounts {@link #page} has in all. */
+    long count(UUID id, String tier, String state);
+
     /** Deletes the row {@code id} (Story 8.7: the end of its deletion; its confirmation link goes with it). */
     boolean delete(UUID id);
 }

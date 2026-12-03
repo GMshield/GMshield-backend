@@ -1,14 +1,17 @@
 package io.github.gmshield.accounts.data;
 
 import io.github.gmshield.shared.data.RollbackUndo;
+import java.time.Instant;
 import java.util.Arrays;
 import java.util.Collection;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.stream.Stream;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 
@@ -192,6 +195,27 @@ public class InMemoryAccountStore implements AccountStore {
         rows.put(row.id(), row);
         RollbackUndo.onRollback(() -> rows.put(row.id(), current));
         return true;
+    }
+
+    /** When each account was created, for the list; an account without an entry: the epoch. */
+    public final Map<UUID, Instant> created = new ConcurrentHashMap<>();
+
+    @Override
+    public List<ListedAccountRow> page(UUID id, String tier, String state, int offset, int limit) {
+        return matching(id, tier, state).map(row -> new ListedAccountRow(row, created.getOrDefault(row.id(), Instant.EPOCH)))
+                .sorted(Comparator.comparing(ListedAccountRow::createdAt)
+                        .thenComparing(listed -> listed.row().id().toString()).reversed())
+                .skip(offset).limit(limit).toList();
+    }
+
+    @Override
+    public long count(UUID id, String tier, String state) {
+        return matching(id, tier, state).count();
+    }
+
+    private Stream<AccountRow> matching(UUID id, String tier, String state) {
+        return rows.values().stream().filter(row -> (id == null || row.id().equals(id))
+                && (tier == null || row.tier().equals(tier)) && (state == null || row.state().equals(state)));
     }
 
     @Override

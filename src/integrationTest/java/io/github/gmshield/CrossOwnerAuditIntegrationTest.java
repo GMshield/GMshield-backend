@@ -2,6 +2,7 @@ package io.github.gmshield;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.gmshield.accounts.service.Accounts;
 import io.github.gmshield.exports.service.DataExports;
 import io.github.gmshield.vault.service.Vault;
 import java.util.List;
@@ -54,13 +55,15 @@ class CrossOwnerAuditIntegrationTest {
     private Vault vault;
     @Autowired
     private DataExports exports;
+    @Autowired
+    private Accounts accounts;
 
     private PostgresCrossOwnerAuditStores stores;
     private CrossOwnerAuditFlowTest audit;
 
     @BeforeEach
     void start() {
-        stores = new PostgresCrossOwnerAuditStores(jdbc, redis, vault, exports);
+        stores = new PostgresCrossOwnerAuditStores(jdbc, redis, vault, exports, accounts);
         audit = CrossOwnerAuditFlowTest.against(port, stores);
         audit.start();
     }
@@ -84,6 +87,11 @@ class CrossOwnerAuditIntegrationTest {
     void everyRouteThatNamesAnotherAccountsItemAnswersNotFoundAsARandomIdDoesAndChangesNoRowOnPostgres()
             throws Exception {
         audit.everyRouteThatNamesAnotherAccountsItemAnswersNotFoundAsARandomIdDoesAndChangesNothing();
+    }
+
+    @Test
+    void everyRouteThatNamesAnotherAccountsItemAnswersNotFoundToAnAdministratorOnPostgres() throws Exception {
+        audit.everyRouteThatNamesAnotherAccountsItemAnswersNotFoundToAnAdministrator();
     }
 
     @Test

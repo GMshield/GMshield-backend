@@ -1,6 +1,8 @@
 package io.github.gmshield.limits.data;
 
 import java.time.LocalDate;
+import java.util.Collection;
+import java.util.Map;
 import java.util.UUID;
 
 /**
@@ -14,6 +16,12 @@ public interface LimitStore {
 
     /** The questions the owner asked on this day. */
     int questions(UUID ownerId, LocalDate day);
+
+    /**
+     * The questions of each of these owners from {@code from} to the day before {@code before}
+     * (Story 9.5). An owner without any is left out.
+     */
+    Map<UUID, Long> questions(Collection<UUID> ownerIds, LocalDate from, LocalDate before);
 
     /** Counts one more question of the owner on this day. */
     void addQuestion(UUID ownerId, LocalDate day);

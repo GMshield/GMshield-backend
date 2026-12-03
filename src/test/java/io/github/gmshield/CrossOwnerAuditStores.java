@@ -40,6 +40,9 @@ interface CrossOwnerAuditStores {
     /** The account that signed in with the stand-in's {@code sub}, found by its keyed Google id fingerprint. */
     UUID account(String sub);
 
+    /** Puts the account on the allowlist (Story 9.5): it administers the installation. */
+    void allowlist(UUID account);
+
     /** The version's state. */
     String versionState(UUID versionId);
 

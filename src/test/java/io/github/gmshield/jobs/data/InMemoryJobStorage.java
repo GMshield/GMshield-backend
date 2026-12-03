@@ -202,6 +202,17 @@ public class InMemoryJobStorage implements JobStorage {
         }
 
         @Override
+        public long count(String lane, Collection<String> states) {
+            return rows.values().stream().filter(row -> row.lane().equals(lane) && states.contains(row.state())).count();
+        }
+
+        @Override
+        public long failedSince(String lane, Instant since) {
+            return rows.values().stream().filter(row -> row.lane().equals(lane) && row.state().equals("failed")
+                    && !row.updatedAt().isBefore(since)).count();
+        }
+
+        @Override
         public boolean busy(String lane) {
             return rows.values().stream().anyMatch(row -> row.lane().equals(lane)
                     && (row.state().equals("offered") || row.state().equals("running")));
