@@ -7,6 +7,7 @@ import io.github.gmshield.shared.service.TraceContext;
 import java.time.Clock;
 import java.time.temporal.ChronoUnit;
 import java.util.Map;
+import java.util.Objects;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.regex.Pattern;
@@ -14,10 +15,12 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
+import tools.jackson.core.type.TypeReference;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Appends to the audit log. There is no way here to change or remove an entry.
+ * Appends to the audit log and reads it (Story 9.1). There is no way here to change or remove an entry, and the
+ * database refuses one (V64).
  *
  * <p>What a detail may hold is narrow on purpose, so that a token, a hash, an email address or text can
  * never slip in: a {@link UUID}, a whole number, a flag, or a short lower-case code
@@ -33,6 +36,7 @@ public class AuditLog {
     static final Pattern DETAIL_NAME = Pattern.compile("[a-z][A-Za-z0-9]{0,39}");
     static final Pattern CODE = Pattern.compile("[a-z0-9_.-]{1,40}");
     static final int MAX_DETAILS = 16;
+    private static final TypeReference<Map<String, Object>> DETAILS = new TypeReference<>() { };
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final Logger log = LoggerFactory.getLogger(AuditLog.class);
 
@@ -44,18 +48,47 @@ public class AuditLog {
         this.clock = clock.getIfAvailable(Clock::systemUTC);
     }
 
-    /** Appends one entry for the current request's trace and gives it back. */
+    /** Appends one entry of the system or the installation (no actor) for the current request's trace and gives it back. */
     public AuditEntry append(String action, UUID accountId, Map<String, Object> details) {
-        if (action == null || !ACTION.matcher(action).matches()) {
+        return write(null, action, accountId, details);
+    }
+
+    /** Appends one entry of what the account {@code actorId} did (Story 9.1), like {@link #append}. */
+    public AuditEntry appendBy(UUID actorId, String action, UUID accountId, Map<String, Object> details) {
+        return write(Objects.requireNonNull(actorId, "actorId"), action, accountId, details);
+    }
+
+    /**
+     * The entries with this action and this account concerned (null: any), newest first by time then id, from
+     * {@code offset}, at most {@code limit}, with the total.
+     */
+    public AuditPage page(String action, UUID accountId, int offset, int limit) {
+        return new AuditPage(store.page(action, accountId, offset, limit).stream().map(AuditLog::entry).toList(),
+                store.count(action, accountId));
+    }
+
+    /** Whether a text has the shape of an action ({@code area.event} in lower case). */
+    public static boolean validAction(String action) {
+        return action != null && ACTION.matcher(action).matches();
+    }
+
+    private static AuditEntry entry(AuditRow row) {
+        Map<String, Object> details = new TreeMap<>(JSON.readValue(row.details(), DETAILS));
+        details.values().removeIf(Objects::isNull);
+        return new AuditEntry(row.id(), row.at(), row.action(), row.actorId(), row.accountId(), row.traceId(), details);
+    }
+
+    private AuditEntry write(UUID actorId, String action, UUID accountId, Map<String, Object> details) {
+        if (!validAction(action)) {
             throw new IllegalArgumentException("an audit action is area.event in lower case");
         }
         Map<String, Object> checked = checked(details == null ? Map.of() : details);
-        AuditEntry entry = new AuditEntry(Ids.newId(), clock.instant().truncatedTo(ChronoUnit.MICROS), action, accountId,
-                TraceContext.current(), checked);
-        store.append(new AuditRow(entry.id(), entry.at(), entry.action(), entry.accountId(), entry.traceId(),
-                JSON.writeValueAsString(new TreeMap<>(checked))));
-        log.atInfo().addKeyValue("action", action).addKeyValue("accountId", accountId).addKeyValue("auditId", entry.id())
-                .log("audit.appended");
+        AuditEntry entry = new AuditEntry(Ids.newId(), clock.instant().truncatedTo(ChronoUnit.MICROS), action, actorId,
+                accountId, TraceContext.current(), checked);
+        store.append(new AuditRow(entry.id(), entry.at(), entry.action(), entry.actorId(), entry.accountId(),
+                entry.traceId(), JSON.writeValueAsString(new TreeMap<>(checked))));
+        log.atInfo().addKeyValue("action", action).addKeyValue("actorId", actorId).addKeyValue("accountId", accountId)
+                .addKeyValue("auditId", entry.id()).log("audit.appended");
         return entry;
     }
 

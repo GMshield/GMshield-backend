@@ -1,5 +1,6 @@
 package io.github.gmshield.accounts.data;
 
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -86,6 +87,24 @@ public interface AccountStore {
      * free). False when another change came first.
      */
     boolean updateDeleting(AccountRow row, int expectedSealVersion);
+
+    /** The rows with these ids; an id without a row is left out (Story 9.1). */
+    List<AccountRow> findByIds(Collection<UUID> ids);
+
+    /** The rows whose tier column says this, as stored: the caller checks each seal (Story 9.1). */
+    List<AccountRow> findByTier(String tier);
+
+    /**
+     * Holds back every other caller of this method until the transaction ends (Story 9.1), so that of two grants of the
+     * first administrator the second sees the first one's.
+     */
+    void lockTiers();
+
+    /**
+     * Replaces the tier and the seal of the row whose seal version is still {@code expectedSealVersion} (Story 9.1).
+     * False when another change came first.
+     */
+    boolean updateTier(AccountRow row, int expectedSealVersion);
 
     /** Deletes the row {@code id} (Story 8.7: the end of its deletion; its confirmation link goes with it). */
     boolean delete(UUID id);

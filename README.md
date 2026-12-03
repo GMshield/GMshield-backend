@@ -41,7 +41,7 @@ Base package `io.github.gmshield`. Each direct sub-package is a module, split in
 A module names the modules it may use in its `package-info.java`
 (`@ApplicationModule(allowedDependencies = "shared :: service")`). `ModuleBoundaryTest` fails the
 build when a class uses another module's `web` or `data`, or a module that is not allowed.
-Thirteen modules exist so far: `shared` (the error model, trace ids, log lines, start-up checks, the
+Fourteen modules exist so far: `shared` (the error model, trace ids, log lines, start-up checks, the
 contract versions, the owner context and `Ids`, which mints every id as a UUID v7), `vault` (encryption at rest,
 below), `audit` (the append-only audit log, below; it may use `shared`), `jobs` (background work that
 survives a restart, below; it may use `shared` and `vault`, and no feature module but, from Story 8.7, `library`'s
@@ -52,8 +52,9 @@ use `shared`, `library`, `materials` and `vault`), `limits` (the model setting a
 `jobs`, and from Story 8.7 `library`), `conversations` (a campaign's conversation and its answers, Story 2.4, below; it may use `shared`, `jobs`,
 `scope`, `library` and `vault`), `knowledge` (each system's ontology, Story 4.1, and the extracted records, Story 4.2, below; it may
 use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `library` nor `materials` may use it), `artifacts` (what the GM writes and keeps in a campaign, Story 5.1, below; it may use `shared`, `vault`, `library` and `knowledge`) `accounts` (sign-in with Google, accounts and sessions, below; it may use `shared`, `vault`, `audit` and
-`library`) and, from Story 8.6 part B, `exports` (the export of an account's data, below; it may use `shared`, `vault`,
-`library`, `artifacts`, `conversations`, `materials` and, from part C, `accounts`, `knowledge` and `scope`).
+`library`), from Story 8.6 part B, `exports` (the export of an account's data, below; it may use `shared`, `vault`,
+`library`, `artifacts`, `conversations`, `materials` and, from part C, `accounts`, `knowledge` and `scope`) and, from Story 9.1, `administration` (what administrators read,
+below; it may use `shared`, `accounts` and `audit`, and nothing else).
 `ModuleBoundaryTest` also fails the build when a class outside
 `materials` and `scope` depends on `materials.service.ScopeReads` (AD-9, Story 2.2).
 
@@ -2907,11 +2908,30 @@ use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `
     ```
 
   - Lines carry ids, counts and codes, never a question, an answer's text or a passage's text.
-- **Audit log (`audit`, Story 1.10).** `AuditLog.append(action, accountId, details)` adds one row to
-  `audit_entry` (`V3__audit_entry.sql`): id, time, action, account id, trace id and a JSON of details
+- **Audit log (`audit`, Stories 1.10 and 9.1).** `AuditLog.append(action, accountId, details)` (the system) and
+  `appendBy(actorId, action, accountId, details)` (an account) add one row to `audit_entry` (`V3__audit_entry.sql`,
+  `V64__audit_actor_and_rights.sql`): id, time, action, actor id, account id, trace id and a JSON of details
   that may hold only ids, whole numbers, flags and short lower-case codes, so a token, a hash, an
-  email address, a username or text is refused before any write. There is no update, delete or read
-  path; the refusal in the database comes with Story 9.1 and the reader with Epic 9.
+  email address, a username or text is refused before any write. There is no update or
+  delete path, and V64 revokes `update`, `delete` and `truncate` on the table from the application's own database
+  account (a superuser, as in test mode, ignores that). `actor_id` is null for the system, the installation and every
+  entry from before V64. What a user does to their own account names that account as the actor. `AuditLog.page` reads
+  the entries, newest first.
+- **Administration and the first administrator (`administration` and `accounts`, Story 9.1, public contract 1.78.0,
+  V64).** An administrator is an active account of the tier `allowlisted`, which only `accounts` sets.
+  - `Accounts.allowlist` does it in one transaction: the tier changes, the account is sealed again at its next version,
+    and `account.allowlisted` is appended. Open sessions therefore renew their token.
+  - `FirstAdministrator` makes the account whose address is `GMSHIELD_FIRST_ADMINISTRATOR` (whatever its case) an
+    administrator, with no actor and the detail `source: installation`. It looks at start and whenever an account
+    becomes active or changes address, and only while no account is allowlisted (a lock lets two starts grant once).
+    Several accounts with that address: none is chosen and a log line says so. The address is never logged, and a
+    failure is logged without failing the sign-in or the start.
+  - `GET /api/v1/administration/audit` reads the log: `action`, `account` (the username of the account concerned, not
+    of the actor), `limit` (1 to 50, default 20) and `offset`. `AdministratorFilter` answers every
+    `/api/v1/administration/**` with `session.required` (401) without a session, and to a user who is not an
+    administrator with the same `request.not_found` (404) as an unknown address. Usernames are looked up when read, so
+    a deleted account has none. `GET /api/v1/me` says `administrator`.
+  - Rolling back the backend needs nothing (V64 only adds a nullable column). Deploy the backend before the frontend.
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.
@@ -2994,6 +3014,7 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_PASSWORD_SIGN_UP` | `true` or `false` (default `false` outside test mode, `true` in test mode; set but empty is off): password sign-up (Story 8.1); outside test mode `true` requires `GMSHIELD_MAIL_APP_PASSWORD`. Keep it off in production until the frontend's `GMSHIELD_CLIENT_ADDRESS_HEADER` is set: Story 8.5's per-address counters need it |
 | `GMSHIELD_MAIL_APP_PASSWORD` | the Gmail app password of `resenhasecretarpg@gmail.com` (secret; required when password sign-up is on): entered by hand in `backend.env`; test mode refuses to start beside it |
 | `GMSHIELD_PUBLIC_URL` | the frontend's origin as the browser sees it, `https` with no path, or `http` only on `localhost`, `127.0.0.1` or `[::1]` (required; `.gmshield/pipeline.toml`): Google redirects to `<it>/auth/google/callback`, which must be a redirect URI of the OAuth client |
+| `GMSHIELD_FIRST_ADMINISTRATOR` | the email address of the first administrator (Story 9.1; optional, never logged): while no account is allowlisted, the account with it becomes one; a malformed address refuses the start |
 | `GMSHIELD_FRONTEND_CREDENTIAL` | the frontend's service credential (required, secret): 32 to 512 characters of `A-Z a-z 0-9 . _ ~ + / = -`; written by GMshield-pipeline's `deploy/data-credentials.sh` into `backend.env` and `frontend.env` |
 | `GMSHIELD_WORKER_CREDENTIAL` | the worker's credential (required, secret): the same characters, different from the frontend's; written by `deploy/data-credentials.sh` into `backend.env` and `worker.env` |
 | `GMSHIELD_JOB_CLAIM_LAPSE` | a claim lapses this long after its last renewal (default `90s`) |

@@ -459,8 +459,11 @@ class GoogleLinkFlowTest {
         return rows.getFirst();
     }
 
+    /** The actions of the account's entries, each naming the account as its actor (Story 9.1). */
     private List<String> actions(UUID accountId) {
-        return audit.rows.stream().filter(row -> accountId.equals(row.accountId())).map(AuditRow::action).toList();
+        List<AuditRow> found = audit.rows.stream().filter(row -> accountId.equals(row.accountId())).toList();
+        assertThat(found).allSatisfy(row -> assertThat(row.actorId()).as(row.action()).isEqualTo(accountId));
+        return found.stream().map(AuditRow::action).toList();
     }
 
     private String detailsOf(UUID accountId, String action) {

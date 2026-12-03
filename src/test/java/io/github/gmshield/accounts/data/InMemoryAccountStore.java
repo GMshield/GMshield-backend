@@ -2,11 +2,15 @@ package io.github.gmshield.accounts.data;
 
 import io.github.gmshield.shared.data.RollbackUndo;
 import java.util.Arrays;
+import java.util.Collection;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.locks.ReentrantLock;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 
 /**
  * {@code account} in memory, with the same unique keys as the table, for tests that run without PostgreSQL. An
@@ -197,6 +201,48 @@ public class InMemoryAccountStore implements AccountStore {
             return false;
         }
         RollbackUndo.onRollback(() -> rows.put(id, current));
+        return true;
+    }
+
+    /** When true, {@link #lockTiers} fails the way a lost database connection would. */
+    public volatile boolean failingTiers;
+    private final ReentrantLock tiers = new ReentrantLock();
+
+    @Override
+    public List<AccountRow> findByIds(Collection<UUID> ids) {
+        return rows.values().stream().filter(row -> ids.contains(row.id())).toList();
+    }
+
+    @Override
+    public List<AccountRow> findByTier(String tier) {
+        return rows.values().stream().filter(row -> row.tier().equals(tier)).toList();
+    }
+
+    @Override
+    public void lockTiers() {
+        if (failingTiers) {
+            throw new IllegalStateException("the account store is unavailable");
+        }
+        if (tiers.isHeldByCurrentThread()) {
+            return;
+        }
+        tiers.lock();
+        TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+            @Override
+            public void afterCompletion(int status) {
+                tiers.unlock();
+            }
+        });
+    }
+
+    @Override
+    public synchronized boolean updateTier(AccountRow row, int expectedSealVersion) {
+        AccountRow current = rows.get(row.id());
+        if (current == null || current.sealVersion() != expectedSealVersion) {
+            return false;
+        }
+        rows.put(row.id(), current.withTier(row.tier(), row.sealVersion(), row.seal()));
+        RollbackUndo.onRollback(() -> rows.put(row.id(), current));
         return true;
     }
 

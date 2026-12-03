@@ -103,6 +103,9 @@ gmshield:
   accounts:
     reauthentication-within: ${GMSHIELD_REAUTHENTICATION_WITHIN:10m}
     ledger-dir: ${GMSHIELD_LEDGER_DIR:/var/lib/gmshield/ledger}
+  # The first administrator (accounts.service.FirstAdministrator, Story 9.1): the email address of the account that becomes
+  # an administrator while nobody is one; empty means none. Checked by StartupSettings, in both modes; never logged.
+  first-administrator: ${GMSHIELD_FIRST_ADMINISTRATOR:}
   # Jobs (jobs module, Story 1.12), Spring durations: a claim lapses 90 s after its last renewal, the worker renews
   # every 30 s, a job has 3 attempts, an offer nobody claimed is made again after 2 min, the sweep runs every 10 s.
   # JobSettings refuses a start unless renew-every < claim-lapse, reoffer-after < 1 h and 1 <= max-attempts <= 100.

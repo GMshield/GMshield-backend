@@ -71,11 +71,13 @@ public class SignIn {
     private final Mailer mailer;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final Clock clock;
+    private final FirstAdministrator firstAdministrator;
 
     @SuppressWarnings("java:S107") // the collaborators of one flow, each used by it
     SignIn(SignInAttemptStore attempts, Accounts accounts, Sessions sessions, GoogleSignIn google, Vault vault,
            Library library, AccountConfirmationStore confirmations, AuditLog audit, AccountMails mails, Mailer mailer,
-           ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock) {
+           ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock,
+           FirstAdministrator firstAdministrator) {
         this.attempts = attempts;
         this.accounts = accounts;
         this.sessions = sessions;
@@ -88,6 +90,7 @@ public class SignIn {
         this.mailer = mailer;
         this.transactions = transactions;
         this.clock = clock.getIfAvailable(Clock::systemUTC);
+        this.firstAdministrator = firstAdministrator;
     }
 
     public record Started(String attemptToken, String authorizationUrl, Duration lifetime) {
@@ -151,6 +154,9 @@ public class SignIn {
                 });
             }
             Account account = accounts.withEmail(known.get(), identity.email());
+            if (!account.email().equals(known.get().email())) {
+                account = firstAdministrator.considered(account);
+            }
             log.atInfo().addKeyValue("accountId", account.id()).log("sign_in.returning");
             return new Outcome(Optional.of(sessions.start(account)));
         }
@@ -205,7 +211,7 @@ public class SignIn {
             throw failed;
         }
         attempts.delete(key);
-        return sessions.start(account);
+        return sessions.start(firstAdministrator.considered(account));
     }
 
     /**
@@ -241,9 +247,9 @@ public class SignIn {
                         return account;
                     }
                     Map<String, Object> details = Map.of("sealVersion", account.get().sealVersion());
-                    audit.append(AUDIT_GOOGLE_LINKED, found.id(), details);
+                    audit.appendBy(found.id(), AUDIT_GOOGLE_LINKED, found.id(), details);
                     if (unconfirmed) {
-                        audit.append(SignUp.AUDIT_CONFIRMED, found.id(), details);
+                        audit.appendBy(found.id(), SignUp.AUDIT_CONFIRMED, found.id(), details);
                     }
                     return account;
                 })), "a link decides");
@@ -254,7 +260,7 @@ public class SignIn {
                 .addKeyValue("outcome", unconfirmed ? "unconfirmed_taken" : "linked").log("sign_in.google_linked");
         mailer.send(mails.googleLinked(linked.get().email(), linked.get(), unconfirmed, language));
         // As for a returning Google account: Google's spelling of the address, then the session at the final seal version.
-        Account account = accounts.withEmail(linked.get(), identity.email());
+        Account account = firstAdministrator.considered(accounts.withEmail(linked.get(), identity.email()));
         return sessions.start(account);
     }
 

@@ -35,11 +35,12 @@ class SessionController {
         this.sessions = sessions;
     }
 
-    @Schema(name = "Me", requiredProperties = {"id", "username"})
+    @Schema(name = "Me", requiredProperties = {"id", "username", "administrator"})
     record Me(
             @Schema(description = "The account's id: the browser keys this account's pending rolls with it (Story 6.4)",
                     example = "01890a5d-ac96-774b-bcce-b302099a8057") UUID id,
-            @Schema(description = "The username, as typed", example = "mestre_ana") String username) {
+            @Schema(description = "The username, as typed", example = "mestre_ana") String username,
+            @Schema(description = "Whether the account is an administrator (Story 9.1)") boolean administrator) {
     }
 
     @GetMapping(path = ME, produces = MediaType.APPLICATION_JSON_VALUE)
@@ -47,7 +48,8 @@ class SessionController {
             + " session.renewal_required (401) when the token must be renewed first")
     ResponseEntity<Me> me(@RequestHeader(name = HEADER, required = false) String sessionToken) {
         Account account = sessions.account(sessionToken);
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Me(account.id(), account.username()));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Me(account.id(), account.username(),
+                account.administrator()));
     }
 
     @PostMapping(path = RENEWAL, produces = MediaType.APPLICATION_JSON_VALUE)

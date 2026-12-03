@@ -225,6 +225,38 @@ class ModuleBoundaryTest {
                 base + ".limits.service", base + ".materials.service", base + ".scope.service");
     }
 
+    /**
+     * AD-30 (Story 9.1): {@code administration} sees no content. Of the application's modules it may depend on
+     * {@code shared}, {@code accounts} and {@code audit} only: never on {@code vault} or a module that holds a library.
+     */
+    static ArchRule administrationSeesNoContent(String base) {
+        return noClasses().that().resideInAPackage(base + ".administration..").should()
+                .dependOnClassesThat(resideInAnyPackage(base + "..").and(com.tngtech.archunit.base.DescribedPredicate.not(
+                        resideInAnyPackage(base + ".administration..", base + ".shared..", base + ".accounts..",
+                                base + ".audit.."))))
+                .because("no library content may reach an administrator (AD-30)");
+    }
+
+    @Test
+    void theAdministrationDependsOnSharedAccountsAndAuditOnly() {
+        JavaClasses application = new ClassFileImporter()
+                .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+                .importPackages(GmshieldApplication.class.getPackageName());
+
+        assertThat(application.contain(io.github.gmshield.administration.service.AuditReads.class)).isTrue();
+        administrationSeesNoContent(GmshieldApplication.class.getPackageName()).check(application);
+    }
+
+    @Test
+    void anAdministrationThatUsesTheVaultOrALibraryModuleFails() {
+        JavaClasses fixtures = new ClassFileImporter().importPackages(FIXTURES + "administrators");
+
+        assertThatThrownBy(() -> administrationSeesNoContent(FIXTURES + "administrators").check(fixtures))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("ReadsVault").hasMessageContaining("ReadsLibrary")
+                .satisfies(e -> assertThat(e.getMessage()).doesNotContain("ReadsAccounts"));
+    }
+
     @Test
     void fixtureWithoutAViolationPasses() {
         assertThatCode(() -> ApplicationModules.of(FIXTURES + "valid").verify()).doesNotThrowAnyException();

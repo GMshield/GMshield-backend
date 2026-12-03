@@ -1,0 +1,426 @@
+package io.github.gmshield.accounts.web;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import io.github.gmshield.accounts.data.AccountRow;
+import io.github.gmshield.accounts.data.InMemoryAccountStore;
+import io.github.gmshield.accounts.service.DeletionLedger;
+import io.github.gmshield.audit.data.AuditRow;
+import io.github.gmshield.audit.data.InMemoryAuditStore;
+import io.github.gmshield.library.service.SystemDeletion;
+import io.github.gmshield.vault.service.Vault;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.net.URLEncoder;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
+import java.time.Duration;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.context.event.ApplicationReadyEvent;
+import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.context.ConfigurableApplicationContext;
+import org.springframework.context.annotation.Import;
+import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.bean.override.mockito.MockitoBean;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+
+/**
+ * Story 9.1 over HTTP in test mode, with a first administrator's address set: each way an account becomes active or
+ * changes its address makes it the administrator, and the audit log's route answers administrators only. Every test
+ * starts with no account and no entry.
+ */
+@SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
+        properties = {"GMSHIELD_MODE=test", "gmshield.first-administrator=Dona.Mesa@gmail.com"})
+@ActiveProfiles({"test-mode", "unit"})
+@Import(SignUpFlowTest.Stores.class)
+class AdministrationFlowTest {
+
+    private static final JsonMapper JSON = JsonMapper.builder().build();
+    /** A low-entropy phrase, so Gitleaks reads no secret. */
+    private static final String PHRASE = "aaaa bbbb cccc";
+    private static final String ADDRESS = "dona.mesa@gmail.com";
+    private static final String AUDIT = "/api/v1/administration/audit";
+
+    @Value("${local.server.port}")
+    private int port;
+    @Autowired
+    private InMemoryAccountStore accounts;
+    @Autowired
+    private InMemoryAuditStore audit;
+    @Autowired
+    private Vault vault;
+    @Autowired
+    private SignInFlowTest.MovableClock clock;
+    @Autowired
+    private DeletionLedger ledger;
+    @Autowired
+    private ConfigurableApplicationContext application;
+    /** What a deletion takes from the other modules: their stores are not in this context. */
+    @MockitoBean
+    private SystemDeletion deletion;
+
+    private final HttpClient client = HttpClient.newHttpClient();
+
+    @BeforeEach
+    void nobody() {
+        accounts.rows.clear();
+        audit.rows.clear();
+        accounts.failingTiers = false;
+        clock.advance(Duration.ofHours(2));
+    }
+
+    @Test
+    void aFirstGoogleSignInAtTheAddressIsTheAdministratorAtOnceWithoutARenewal() throws Exception {
+        String session = google("sub-1", ADDRESS, "dona");
+
+        JsonNode me = json(call("GET", SessionController.ME, session, null), 200);
+        assertThat(me.path("administrator").asBoolean()).isTrue();
+        assertThat(json(call("GET", AccountController.ACCOUNT, session, null), 200).path("tier").asString())
+                .isEqualTo("allowlisted");
+        assertGrantedOnce();
+    }
+
+    @Test
+    void aConfirmedAddressIsTheAdministratorAndAnotherAccountIsNot() throws Exception {
+        String session = confirmed("dona", ADDRESS);
+        String other = confirmed("outra", "outra@example.test");
+
+        assertThat(json(call("GET", SessionController.ME, session, null), 200).path("administrator").asBoolean()).isTrue();
+        assertThat(json(call("GET", SessionController.ME, other, null), 200).path("administrator").asBoolean()).isFalse();
+        assertGrantedOnce();
+    }
+
+    @Test
+    void aRecoveryThatConfirmsTheAddressGrants() throws Exception {
+        signUp("dona", ADDRESS);
+        assertThat(call("POST", "/api/v1/password-recovery", null, Map.of("email", ADDRESS)).statusCode()).isEqualTo(202);
+
+        JsonNode grant = json(call("POST", "/api/v1/password-recovery/reset", null,
+                Map.of("token", token(), "password", "aaaa bbbb dddd")), 200);
+
+        assertThat(json(call("GET", SessionController.ME, grant.path("sessionToken").asString(), null), 200)
+                .path("administrator").asBoolean()).isTrue();
+        assertGrantedOnce();
+    }
+
+    @Test
+    void googleReachingTheUnconfirmedAccountGrants() throws Exception {
+        signUp("dona", ADDRESS);
+
+        JsonNode answer = callback("sub-2", ADDRESS);
+
+        assertThat(json(call("GET", SessionController.ME, answer.path("session").path("sessionToken").asString(), null), 200)
+                .path("administrator").asBoolean()).isTrue();
+        assertGrantedOnce();
+    }
+
+    @Test
+    void aConfirmedEmailChangeGrantsAndTheSessionRenews() throws Exception {
+        String session = confirmed("dona", "antes@example.test");
+        assertThat(call("POST", AccountController.EMAIL, session, Map.of("email", ADDRESS, "currentPassword", PHRASE))
+                .statusCode()).isBetween(200, 204);
+        assertThat(call("POST", AccountController.EMAIL_CONFIRM, null, Map.of("token", token())).statusCode()).isEqualTo(204);
+
+        assertThat(json(call("GET", SessionController.ME, session, null), 401).path("code").asString())
+                .isEqualTo("session.renewal_required");
+        String renewed = json(call("POST", SessionController.RENEWAL, session, null), 200).path("sessionToken").asString();
+        assertThat(json(call("GET", SessionController.ME, renewed, null), 200).path("administrator").asBoolean()).isTrue();
+        assertGrantedOnce();
+    }
+
+    @Test
+    void aReturningGoogleAccountWhoseAddressChangedGrants() throws Exception {
+        google("sub-3", "antes@gmail.com", "dona");
+        assertThat(audit.rows).isEmpty();
+
+        JsonNode answer = callback("sub-3", ADDRESS);
+
+        assertThat(json(call("GET", SessionController.ME, answer.path("session").path("sessionToken").asString(), null), 200)
+                .path("administrator").asBoolean()).isTrue();
+        assertGrantedOnce();
+    }
+
+    @Test
+    void aFailedGrantLeavesTheSignInWorking() throws Exception {
+        accounts.failingTiers = true;
+
+        String session = google("sub-4", ADDRESS, "dona");
+
+        assertThat(json(call("GET", SessionController.ME, session, null), 200).path("administrator").asBoolean()).isFalse();
+        assertThat(audit.rows).isEmpty();
+    }
+
+    @Test
+    void theStartGrantsTheAccountThatAlreadyHasTheAddress() throws Exception {
+        UUID dona = eligibleAccountNotYetGranted();
+
+        started();
+
+        assertThat(accounts.findById(dona).orElseThrow().tier()).isEqualTo("allowlisted");
+        assertGrantedOnce();
+    }
+
+    @Test
+    void theStartDeletesAgainWhatTheLedgerListsBeforeItLooksForTheAdministrator() throws Exception {
+        UUID dona = eligibleAccountNotYetGranted();
+        ledger.pending(dona, Instant.now());
+        ledger.confirmed(dona, Instant.now());
+
+        started();
+
+        AccountRow after = accounts.findById(dona).orElseThrow();
+        assertThat(after.state()).isEqualTo("deleting");
+        assertThat(after.tier()).isEqualTo("ordinary");
+        assertThat(audit.rows).noneMatch(entry -> entry.action().equals("account.allowlisted"));
+    }
+
+    @Test
+    void theAuditLogIsNewestFirstWithUsernamesAndNoAddress() throws Exception {
+        String session = google("sub-5", ADDRESS, "dona");
+        UUID dona = onlyAccount();
+        UUID gone = UUID.randomUUID();
+        Instant later = audit.rows.getFirst().at().plusSeconds(60);
+        audit.rows.add(row(later, "account.blocked", dona, gone));
+        audit.rows.add(row(later, "account.blocked", dona, dona));
+
+        HttpResponse<String> answer = call("GET", AUDIT + "?limit=2", session, null);
+
+        assertThat(answer.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        assertThat(answer.body()).doesNotContainIgnoringCase(ADDRESS).doesNotContain("@");
+        JsonNode page = json(answer, 200);
+        assertThat(page.path("total").asInt()).isEqualTo(3);
+        assertThat(page.path("items").size()).isEqualTo(2);
+        JsonNode newest = page.path("items").path(0);
+        assertThat(newest.path("id").asString()).isGreaterThan(page.path("items").path(1).path("id").asString());
+        JsonNode last = json(call("GET", AUDIT + "?limit=2&offset=2", session, null), 200).path("items").path(0);
+        assertThat(last.path("action").asString()).isEqualTo("account.allowlisted");
+        assertThat(last.path("actorId").isNull()).isTrue();
+        assertThat(last.path("actorUsername").isNull()).isTrue();
+        assertThat(last.path("accountId").asString()).isEqualTo(dona.toString());
+        assertThat(last.path("accountUsername").asString()).isEqualTo("dona");
+        assertThat(last.path("details").path("source").asString()).isEqualTo("installation");
+        JsonNode blocked = json(call("GET", AUDIT + "?action=account.blocked", session, null), 200);
+        assertThat(blocked.path("total").asInt()).isEqualTo(2);
+        for (JsonNode item : blocked.path("items")) {
+            assertThat(item.path("actorUsername").asString()).isEqualTo("dona");
+            assertThat(item.path("accountUsername").isNull()).isEqualTo(item.path("accountId").asString().equals(gone.toString()));
+        }
+    }
+
+    @Test
+    void theAccountFilterIsAnExactUsernameWhateverItsCaseAndAnUnknownOneIsAnEmptyPage() throws Exception {
+        String session = google("sub-6", ADDRESS, "dona");
+        audit.rows.add(row(Instant.now(), "account.blocked", null, UUID.randomUUID()));
+
+        assertThat(json(call("GET", AUDIT + "?account=DONA", session, null), 200).path("total").asInt()).isEqualTo(1);
+        for (String unknown : new String[] {"don", "ninguem", "", "dona%20x", "a%40b.c"}) {
+            JsonNode page = json(call("GET", AUDIT + "?account=" + unknown, session, null), 200);
+            assertThat(page.path("total").asInt()).as(unknown).isZero();
+            assertThat(page.path("items").size()).as(unknown).isZero();
+        }
+        assertThat(json(call("GET", AUDIT + "?action=other.unknown", session, null), 200).path("total").asInt()).isZero();
+    }
+
+    @Test
+    void aBadLimitOffsetOrActionIsRefused() throws Exception {
+        String session = google("sub-7", ADDRESS, "dona");
+
+        for (String bad : new String[] {"limit=0", "limit=51", "limit=x", "limit=", "offset=-1", "offset=100001",
+            "offset=x", "action=", "action=Block", "action=account", "limit=99999999999"}) {
+            assertThat(json(call("GET", AUDIT + "?" + bad, session, null), 400).path("code").asString()).as(bad)
+                    .isEqualTo("request.invalid");
+        }
+        assertThat(call("GET", AUDIT + "?limit=50&offset=100000", session, null).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void anOrdinaryUserGetsWhatAnUnknownAddressGetsWhateverTheRequest() throws Exception {
+        String session = confirmed("outra", "outra@example.test");
+        JsonNode unknown = json(call("GET", "/api/v1/no-such-address", session, null), 404);
+
+        for (String[] request : new String[][] {{"GET", AUDIT}, {"GET", AUDIT + "?limit=0"}, {"POST", AUDIT},
+            {"DELETE", AUDIT}, {"GET", "/api/v1/administration"}, {"GET", "/api/v1/administration/x"}}) {
+            HttpResponse<String> answer = call(request[0], request[1], session, null);
+            JsonNode body = json(answer, 404);
+            assertThat(answer.headers().firstValue("Allow")).as(request[0] + request[1]).isEmpty();
+            assertThat(answer.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+            for (String field : unknown.propertyNames()) {
+                if (!field.equals("traceId")) {
+                    assertThat(body.path(field)).as(field).isEqualTo(unknown.path(field));
+                }
+            }
+        }
+    }
+
+    @Test
+    void withoutASessionItIsRequired() throws Exception {
+        assertThat(json(call("GET", AUDIT, null, null), 401).path("code").asString()).isEqualTo("session.required");
+        assertThat(json(call("GET", AUDIT, "A".repeat(43), null), 401).path("code").asString())
+                .isEqualTo("session.required");
+    }
+
+    @Test
+    void anAdministratorHasNoWayToChangeAnEntry() throws Exception {
+        String session = google("sub-8", ADDRESS, "dona");
+
+        for (String method : new String[] {"POST", "PUT", "PATCH", "DELETE"}) {
+            assertThat(call(method, AUDIT, session, null).statusCode()).as(method).isEqualTo(405);
+            assertThat(call(method, AUDIT + "/" + audit.rows.getFirst().id(), session, null).statusCode()).isEqualTo(404);
+        }
+        assertThat(audit.rows).hasSize(1);
+    }
+
+    @Test
+    void aTierEditedByHandGivesNoPrivilege() throws Exception {
+        String session = confirmed("outra", "outra@example.test");
+        AccountRow row = accounts.rows.values().iterator().next();
+        accounts.put(row.withTier("allowlisted", row.sealVersion(), row.seal()));
+
+        assertThat(json(call("GET", AUDIT, session, null), 500).path("code").asString()).isEqualTo("integrity.failed");
+    }
+
+    @Test
+    void whatAUserDoesToTheirOwnAccountNamesThemAsTheActor() throws Exception {
+        confirmed("outra", "outra@example.test");
+
+        assertThat(audit.rows).singleElement().satisfies(entry -> {
+            assertThat(entry.action()).isEqualTo("account.confirmed");
+            assertThat(entry.actorId()).isEqualTo(entry.accountId()).isEqualTo(onlyAccount());
+        });
+    }
+
+    // --- helpers
+
+    /** An active account at the address, its grant at sign-in failed; the store works again. */
+    private UUID eligibleAccountNotYetGranted() throws Exception {
+        accounts.failingTiers = true;
+        google("sub-start-" + UUID.randomUUID(), ADDRESS, "dona");
+        accounts.failingTiers = false;
+        UUID id = onlyAccount();
+        AccountRow row = accounts.findById(id).orElseThrow();
+        assertThat(row.state()).isEqualTo("active");
+        assertThat(row.tier()).isEqualTo("ordinary");
+        assertThat(audit.rows).isEmpty();
+        return id;
+    }
+
+    private void started() {
+        application.publishEvent(new ApplicationReadyEvent(new SpringApplication(), new String[0], application,
+                Duration.ZERO));
+    }
+
+    private void assertGrantedOnce() {
+        List<AuditRow> granted = audit.rows.stream().filter(entry -> entry.action().equals("account.allowlisted")).toList();
+        assertThat(granted).singleElement().satisfies(entry -> {
+            assertThat(entry.actorId()).isNull();
+            assertThat(entry.details()).isEqualTo("{\"source\":\"installation\"}");
+        });
+    }
+
+    private UUID onlyAccount() {
+        assertThat(accounts.rows).hasSize(1);
+        return accounts.rows.keySet().iterator().next();
+    }
+
+    private static AuditRow row(Instant at, String action, UUID actor, UUID account) {
+        return new AuditRow(UUID.randomUUID(), at, action, actor, account, "0".repeat(32), "{}");
+    }
+
+    private void signUp(String username, String email) throws Exception {
+        Map<String, Object> body = new HashMap<>();
+        body.put("username", username);
+        body.put("email", email);
+        body.put("password", PHRASE);
+        body.put("termsAccepted", true);
+        body.put("language", "pt-BR");
+        assertThat(call("POST", SignUpController.SIGN_UP, null, body).statusCode()).isEqualTo(202);
+        lastMailTo = email;
+    }
+
+    private String confirmed(String username, String email) throws Exception {
+        signUp(username, email);
+        return json(call("POST", SignUpController.CONFIRM, null, Map.of("token", token(), "password", PHRASE)), 200)
+                .path("sessionToken").asString();
+    }
+
+    private String lastMailTo = ADDRESS;
+
+    /** The token of the link in the newest mail: to the last signed-up address, else to the administrator's. */
+    private String token() throws Exception {
+        List<String> candidates = new ArrayList<>(List.of(ADDRESS, lastMailTo));
+        for (String email : candidates) {
+            HttpResponse<String> mail = call("GET", TestModeMailController.LATEST + "?to="
+                    + URLEncoder.encode(email, StandardCharsets.UTF_8), null, null);
+            String link = mail.statusCode() == 200 ? JSON.readTree(mail.body()).path("link").asString() : "";
+            if (link.contains("token=") && !used.contains(link)) {
+                used.add(link);
+                return link.substring(link.indexOf("token=") + 6);
+            }
+        }
+        throw new AssertionError("no fresh link was mailed");
+    }
+
+    private static final List<String> used = new ArrayList<>();
+
+    private String google(String sub, String email, String username) throws Exception {
+        Map<String, String> attempt = start();
+        assertThat(callback(attempt, sub, email).path("outcome").asString()).isEqualTo("username_required");
+        return json(call("POST", SignInController.COMPLETE, null, Map.of("attemptToken", attempt.get("token"),
+                "username", username, "termsAccepted", true)), 200).path("sessionToken").asString();
+    }
+
+    private JsonNode callback(String sub, String email) throws Exception {
+        return callback(start(), sub, email);
+    }
+
+    private JsonNode callback(Map<String, String> attempt, String sub, String email) throws Exception {
+        return json(call("POST", SignInController.CALLBACK, null, Map.of("attemptToken", attempt.get("token"), "state",
+                attempt.get("state"), "code", "stand-in." + sub + "." + email)), 200);
+    }
+
+    private Map<String, String> start() throws Exception {
+        JsonNode attempt = json(call("POST", SignInController.START, null, null), 200);
+        Map<String, String> started = new HashMap<>();
+        started.put("token", attempt.path("attemptToken").asString());
+        for (String pair : URI.create(attempt.path("authorizationUrl").asString()).getRawQuery().split("&")) {
+            if (pair.startsWith("state=")) {
+                started.put("state", URLDecoder.decode(pair.substring(6), StandardCharsets.UTF_8));
+            }
+        }
+        return started;
+    }
+
+    private HttpResponse<String> call(String method, String path, String session, Map<String, Object> body)
+            throws Exception {
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .header("Authorization", "Bearer " + SignInFlowTest.CREDENTIAL);
+        if (session != null) {
+            request.header("X-Session-Token", session);
+        }
+        if (body == null) {
+            request.method(method, HttpRequest.BodyPublishers.noBody());
+        } else {
+            request.header("Content-Type", "application/json")
+                    .method(method, HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(body)));
+        }
+        return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static JsonNode json(HttpResponse<String> response, int status) {
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(status);
+        return JSON.readTree(response.body());
+    }
+}

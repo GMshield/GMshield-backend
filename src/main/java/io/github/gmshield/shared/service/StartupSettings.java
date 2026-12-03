@@ -25,7 +25,8 @@ import java.util.stream.Collectors;
  * (off outside test mode, on in test mode). Outside test mode it turns on only beside the Gmail app password
  * {@code GMSHIELD_MAIL_APP_PASSWORD}, which is then required; the app password is a production secret in any case.
  *
- * In both modes the session timings, when set, must be positive durations with
+ * In both modes the first administrator's address (Story 9.1), when set, must be an email address, and the session
+ * timings, when set, must be positive durations with
  * overlap &lt; renew-after &lt; idle &le; absolute ({@code setting.invalid} otherwise).
  *
  * A refusal names settings and never prints a value.
@@ -74,6 +75,12 @@ public record StartupSettings(boolean testMode, boolean redisTls, String refusal
     public static final String PASSWORD_SIGN_UP = "GMSHIELD_PASSWORD_SIGN_UP";
     /** The Gmail app password of the sender address, entered by hand in the server's {@code backend.env}. */
     public static final String MAIL_APP_PASSWORD = "GMSHIELD_MAIL_APP_PASSWORD";
+
+    /**
+     * The email address of the first administrator (Story 9.1), optional, in both modes; never printed. An address an
+     * account could not have is refused.
+     */
+    public static final String FIRST_ADMINISTRATOR = "GMSHIELD_FIRST_ADMINISTRATOR";
 
     /** Session timings (Story 1.10), Spring durations ({@code 15m}, {@code PT15M}, {@code 60s}...), in both modes. */
     public static final String SESSION_RENEW_AFTER = "GMSHIELD_SESSION_RENEW_AFTER";
@@ -151,6 +158,9 @@ public record StartupSettings(boolean testMode, boolean redisTls, String refusal
             if (!badTimings.isEmpty()) {
                 return refuse(false, REASON_INVALID, badTimings);
             }
+            if (!validFirstAdministrator(environment)) {
+                return refuse(false, REASON_INVALID, List.of(FIRST_ADMINISTRATOR));
+            }
             String tls = environment.get(REDIS_TLS);
             if (isBlank(tls) || "true".equals(tls)) {
                 return allowed(false, true);
@@ -174,6 +184,9 @@ public record StartupSettings(boolean testMode, boolean redisTls, String refusal
         List<String> badTimings = invalidSessionTimings(environment);
         if (!badTimings.isEmpty()) {
             return refuse(true, REASON_INVALID, badTimings);
+        }
+        if (!validFirstAdministrator(environment)) {
+            return refuse(true, REASON_INVALID, List.of(FIRST_ADMINISTRATOR));
         }
         return allowed(true, false);
     }
@@ -341,6 +354,12 @@ public record StartupSettings(boolean testMode, boolean redisTls, String refusal
     /** Unset, {@code true} or {@code false}. */
     private static boolean validSwitch(String value) {
         return isBlank(value) || "true".equals(value.strip()) || "false".equals(value.strip());
+    }
+
+    /** Unset, blank or an email address. */
+    private static boolean validFirstAdministrator(Map<String, String> environment) {
+        String address = environment.get(FIRST_ADMINISTRATOR);
+        return isBlank(address) || EmailAddresses.valid(address.strip());
     }
 
     private static boolean isBlank(String value) {

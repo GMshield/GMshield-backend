@@ -4,6 +4,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
@@ -24,6 +25,10 @@ class JdbcAccountStore implements AccountStore {
             + " email_fingerprint, username, username_fingerprint, password_hash, terms_version, terms_accepted_at, seal_version,"
             + " seal, language, theme"
             + " from account ";
+
+    /** The lock of tier changes ({@code pg_advisory_xact_lock(int, int)}): the story's number, and one lock. */
+    private static final int TIER_LOCK_SPACE = 9001;
+    private static final int TIER_LOCK = 1;
 
     private final ObjectProvider<JdbcClient> jdbc;
 
@@ -251,6 +256,39 @@ class JdbcAccountStore implements AccountStore {
                 .param("googleIdFingerprint", row.googleIdFingerprint(), java.sql.Types.BINARY)
                 .param("usernameFingerprint", row.usernameFingerprint())
                 .param("emailFingerprint", row.emailFingerprint())
+                .param("sealVersion", row.sealVersion())
+                .param("seal", row.seal())
+                .param("id", row.id())
+                .param("expected", expectedSealVersion)
+                .update() == 1;
+    }
+
+    @Override
+    public List<AccountRow> findByIds(Collection<UUID> ids) {
+        if (ids.isEmpty()) {
+            return List.of();
+        }
+        return jdbc.getObject().sql(COLUMNS + "where id in (:ids)").param("ids", ids).query(JdbcAccountStore::row).list();
+    }
+
+    @Override
+    public List<AccountRow> findByTier(String tier) {
+        return jdbc.getObject().sql(COLUMNS + "where tier = :tier order by created_at, id").param("tier", tier)
+                .query(JdbcAccountStore::row).list();
+    }
+
+    @Override
+    public void lockTiers() {
+        jdbc.getObject().sql("select pg_advisory_xact_lock(:space, :lock)")
+                .param("space", TIER_LOCK_SPACE).param("lock", TIER_LOCK)
+                .query((rs, n) -> 1).list();
+    }
+
+    @Override
+    public boolean updateTier(AccountRow row, int expectedSealVersion) {
+        return jdbc.getObject().sql("update account set tier = :tier, seal_version = :sealVersion, seal = :seal,"
+                        + " updated_at = now() where id = :id and seal_version = :expected")
+                .param("tier", row.tier())
                 .param("sealVersion", row.sealVersion())
                 .param("seal", row.seal())
                 .param("id", row.id())

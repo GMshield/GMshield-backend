@@ -18,6 +18,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -91,7 +92,8 @@ public class AccountDeletion implements AccountRemoval {
                         return done;
                     }
                     deletion.deleteAccount();
-                    audit.append(AUDIT_REQUESTED, accountId, Map.of("sealVersion", done.get().sealVersion()));
+                    audit.appendBy(accountId, AUDIT_REQUESTED, accountId,
+                            Map.of("sealVersion", done.get().sealVersion()));
                     // Last: a pending line whose transaction then fails is skipped by the replay.
                     ledger.pending(accountId, now);
                     return done;
@@ -131,8 +133,12 @@ public class AccountDeletion implements AccountRemoval {
         }
     }
 
-    /** The replay at start (see the class); never fails the start. */
+    /**
+     * The replay at start (see the class); never fails the start. It runs before {@link FirstAdministrator}, which must
+     * not grant an account that a restore brought back.
+     */
     @EventListener(ApplicationReadyEvent.class)
+    @Order(0)
     void replayAtStart() {
         try {
             replay();

@@ -13,6 +13,8 @@ public record Account(UUID id, String tier, String state, boolean confirmed, Str
                       String username, int sealVersion, boolean hasPassword, String language, String theme) {
 
     public static final String TIER_ORDINARY = "ordinary";
+    /** On the allowlist (Story 9.1): an administrator. */
+    public static final String TIER_ALLOWLISTED = "allowlisted";
     public static final String STATE_ACTIVE = "active";
     /** A password account whose address is not confirmed yet (Story 8.1): it cannot sign in. */
     public static final String STATE_UNCONFIRMED = "unconfirmed";
@@ -31,6 +33,11 @@ public record Account(UUID id, String tier, String state, boolean confirmed, Str
     public Account(UUID id, String tier, String state, boolean confirmed, String googleId, String email, String username,
                    int sealVersion) {
         this(id, tier, state, confirmed, googleId, email, username, sealVersion, googleId == null);
+    }
+
+    /** Whether the account administers the installation: on the allowlist and active (Story 9.1). */
+    public boolean administrator() {
+        return TIER_ALLOWLISTED.equals(tier) && active();
     }
 
     public boolean active() {
