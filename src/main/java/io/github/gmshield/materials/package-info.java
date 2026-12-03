@@ -26,7 +26,11 @@
  * <p>From Story 4.5 part B, a record the GM deleted loses its index point by a job of kind {@code index.record_removal}
  * ({@code service.RecordRemovals}, created through {@code service.RecordIndexing}), whose input is a
  * {@code record_removal} row (V42); the removal retry sweep retries it as it does {@code index.removal}.
+ *
+ * <p>From Story 9.3 the {@code limits} module checks each new upload and counts each version's pages
+ * ({@code limits.service.UsageLimits}); {@code service.MaterialStorage} tells it how much an owner stores.
  */
 @org.springframework.modulith.ApplicationModule(displayName = "Materials",
-        allowedDependencies = {"shared :: service", "vault :: service", "jobs :: service", "library :: service"})
+        allowedDependencies = {"shared :: service", "vault :: service", "jobs :: service", "library :: service",
+                "limits :: service"})
 package io.github.gmshield.materials;

@@ -78,6 +78,14 @@ public class InMemoryUploadStorage implements UploadStorage {
         }
 
         @Override
+        public long lengths(UUID owner, Collection<UUID> versionIds) {
+            return rows.values().stream().filter(row -> row.ownerId().equals(owner)
+                    && versionIds.contains(row.versionId())
+                    && (row.state().equals(UploadRow.OPEN) || row.state().equals(UploadRow.COMPLETE)))
+                    .mapToLong(UploadRow::length).sum();
+        }
+
+        @Override
         public boolean takeLease(UUID id, UUID owner, long offset, UUID token, Instant until, Instant now) {
             return update(id, row -> row.ownerId().equals(owner) && row.state().equals(UploadRow.OPEN)
                             && row.expiresAt().isAfter(now) && row.offset() == offset && leaseFree(row, now),

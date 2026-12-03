@@ -160,6 +160,16 @@ gmshield:
     openai:
       full: ${GMSHIELD_MODEL_OPENAI_FULL:}
       lightweight: ${GMSHIELD_MODEL_OPENAI_LIGHTWEIGHT:}
+  # Limits (limits module, Story 9.3). For ordinary accounts: the largest file, the materials stored in all, the pages
+  # processed per month and the questions per day (Brasília time); Spring data sizes, 1MB being 1024 x 1024 bytes. For
+  # every account: from server-disk-percent of the file store's disk used on, new uploads are refused. LimitSettings
+  # refuses a start with a value under 1, or a percent over 100.
+  limits:
+    file-size: ${GMSHIELD_LIMIT_FILE_SIZE:100MB}
+    storage: ${GMSHIELD_LIMIT_STORAGE:500MB}
+    pages-per-month: ${GMSHIELD_LIMIT_PAGES_PER_MONTH:500}
+    questions-per-day: ${GMSHIELD_LIMIT_QUESTIONS_PER_DAY:50}
+    server-disk-percent: ${GMSHIELD_LIMIT_SERVER_DISK_PERCENT:85}
 
 server:
   port: 8080

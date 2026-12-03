@@ -10,6 +10,7 @@ import io.github.gmshield.library.data.SystemRow;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.service.TestLibraries;
+import io.github.gmshield.limits.service.TestLimits;
 import io.github.gmshield.materials.data.InMemoryMaterialStore;
 import io.github.gmshield.materials.data.InMemoryUploadStorage;
 import io.github.gmshield.materials.data.MaterialSystemRow;
@@ -101,9 +102,9 @@ class MaterialBelongingsTest {
                 beans.getBeanProvider(Clock.class));
         service = new Uploads(materials, uploads, vault, TestVaults.files(vault, root), library,
                 beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class),
-                (version, upload) -> { }, TestMaterials.NO_RECORDS, TestMaterials.NO_PROPOSALS);
+                (version, upload) -> { }, TestMaterials.NO_RECORDS, TestMaterials.NO_PROPOSALS, TestLimits.none());
         reads = new Materials(materials, uploads, vault, TestVaults.files(vault, root), ids -> java.util.Set.of(),
-                library, new IngestionSettings(4), TestMaterials.NO_RECORDS,
+                library, new IngestionSettings(4), TestMaterials.NO_RECORDS, TestLimits.none(),
                 beans.getBeanProvider(PlatformTransactionManager.class));
         belongings = new MaterialBelongings(materials, service, reads,
                 beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class));

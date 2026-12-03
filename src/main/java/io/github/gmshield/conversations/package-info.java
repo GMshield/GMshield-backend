@@ -8,9 +8,10 @@
  * {@code service.SystemConversationsDeletion} is this module's part of a system's deletion
  * ({@code library.service.SystemDeletionHandler}): the conversations of its campaigns, their answer jobs cancelled
  * first. From Story 5.4 part B a conversation's deletion lists and may take the artifacts saved from it through its own
- * {@code service.ConversationArtifacts} port, which the {@code artifacts} module implements.
+ * {@code service.ConversationArtifacts} port, which the {@code artifacts} module implements. From Story 9.3 each question
+ * and draft is counted, or refused, by {@code limits.service.UsageLimits}.
  */
 @org.springframework.modulith.ApplicationModule(displayName = "Conversations",
         allowedDependencies = {"shared :: service", "jobs :: service", "scope :: service", "library :: service",
-                "vault :: service"})
+                "vault :: service", "limits :: service"})
 package io.github.gmshield.conversations;

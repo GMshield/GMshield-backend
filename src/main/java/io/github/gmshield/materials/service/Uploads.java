@@ -1,6 +1,7 @@
 package io.github.gmshield.materials.service;
 
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.limits.service.UsageLimits;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.MaterialSystemRow;
@@ -64,6 +65,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * first one; the {@code ready} version keeps serving until the GM accepts the new one. A refused format, a whole-file
  * mismatch or an expiry ends only the new version: the material stays {@code ready} on the old one.
  *
+ * <p>From Story 9.3 a new upload, set, replacement image or replacement version is checked against the account's limits
+ * and the server's disk ({@link UsageLimits#checkUpload}) in the transaction that creates it: a refusal stores nothing.
+ *
  * <p>Another owner's upload, an unknown one and one being removed are all "not found". Nothing here logs a name, a
  * hash, a kind or where a material belongs; the file is never held whole in memory.
  */
@@ -107,10 +111,12 @@ public class Uploads {
     private final IngestionStart ingestion;
     private final ExtractedRecords records;
     private final OntologyProposals proposals;
+    private final UsageLimits limits;
 
     Uploads(MaterialStore materials, UploadStorage uploads, Vault vault, FileStore files, Library library,
             ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock,
-            IngestionStart ingestion, ExtractedRecords records, OntologyProposals proposals) {
+            IngestionStart ingestion, ExtractedRecords records, OntologyProposals proposals, UsageLimits limits) {
+        this.limits = limits;
         this.ingestion = ingestion;
         this.records = records;
         this.proposals = proposals;
@@ -212,6 +218,7 @@ public class Uploads {
         UUID uploadId = Ids.newId();
         Instant expiresAt = now.plus(LIFETIME);
         inTransaction(() -> {
+            limits.checkUpload(owner, List.of(length));
             insertMaterial(owner, materialId, versionId, material, checked, now);
             uploads.joined().insert(new UploadRow(uploadId, owner, versionId, length, 0, 0, null, expiresAt, null, null,
                     UploadRow.OPEN, now, now));
@@ -233,6 +240,8 @@ public class Uploads {
         Instant expiresAt = now.plus(LIFETIME);
         inTransaction(() -> {
             insertReplacement(owner, materialId, versionId, now);
+            // After the material's lock, as every check of the account's use (UsageLimits); the version holds nothing yet.
+            limits.checkUpload(owner, List.of(length));
             uploads.joined().insert(new UploadRow(uploadId, owner, versionId, length, 0, 0, null, expiresAt, null, null,
                     UploadRow.OPEN, now, now));
             return null;

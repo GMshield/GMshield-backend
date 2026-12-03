@@ -39,3 +39,8 @@ gmshield:
   # the closed state. Its mails go to the in-memory outbox (GET /api/v1/test-mode/mail/latest), never to Gmail.
   sign-up:
     password: ${GMSHIELD_PASSWORD_SIGN_UP:true}
+  # Limits (Story 9.3): the pipeline's SM-1 leak gate asks over 80 questions as one new (ordinary) account, and a test
+  # must not depend on how full the machine's disk is. A test of a limit sets its own value.
+  limits:
+    questions-per-day: ${GMSHIELD_LIMIT_QUESTIONS_PER_DAY:1000}
+    server-disk-percent: ${GMSHIELD_LIMIT_SERVER_DISK_PERCENT:100}

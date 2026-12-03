@@ -4,6 +4,7 @@ import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.CurrentVersion;
 import io.github.gmshield.jobs.service.Jobs;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.limits.service.UsageLimits;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialSystemRow;
 import io.github.gmshield.materials.data.PageRangeRow;
@@ -109,6 +110,7 @@ public class Materials {
     private final FileStore files;
     private final IngestionSettings settings;
     private final ExtractedRecords records;
+    private final UsageLimits limits;
 
     /** Those of these jobs of the bound owner that are offered or running ({@link Jobs#inProgress}). */
     @FunctionalInterface
@@ -118,20 +120,22 @@ public class Materials {
 
     @Autowired
     Materials(MaterialStore materials, UploadStorage uploads, Vault vault, FileStore files, Jobs jobs, Library library,
-              IngestionSettings settings, ExtractedRecords records,
+              IngestionSettings settings, ExtractedRecords records, UsageLimits limits,
               ObjectProvider<PlatformTransactionManager> transactions) {
-        this(materials, uploads, vault, files, jobs::inProgress, library, settings, records, transactions);
+        this(materials, uploads, vault, files, jobs::inProgress, library, settings, records, limits, transactions);
     }
 
     /**
      * {@code library}: the campaigns of a system ({@link Library#campaignIdsOf}, Story 3.1) and the places a material
      * belongs to ({@link Library#places}, Story 3.3). {@code records}: the counts of a version's records by type for
-     * its report (Story 4.2).
+     * its report (Story 4.2). {@code limits}: whether a failed version's pages fit in its account's month, for its
+     * retry (Story 9.3).
      */
     Materials(MaterialStore materials, UploadStorage uploads, Vault vault, FileStore files, JobsInProgress inProgress,
-              Library library, IngestionSettings settings, ExtractedRecords records,
+              Library library, IngestionSettings settings, ExtractedRecords records, UsageLimits limits,
               ObjectProvider<PlatformTransactionManager> transactions) {
         this.library = library;
+        this.limits = limits;
         this.records = records;
         this.settings = settings;
         this.materials = materials;
@@ -859,7 +863,7 @@ public class Materials {
                     upload == null ? null : new Upload(upload.id(), upload.offset(), upload.length(), upload.expiresAt()),
                     pages, FAILED.equals(row.version().state()) ? row.version().failureCode() : null,
                     actions(row.version().state(), pages == null ? 0 : pages.unreadable(),
-                            IngestionSteps.retryCheck(materials, uploads, settings,
+                            IngestionSteps.retryCheck(materials, uploads, settings, limits,
                                     row.version()) == IngestionSteps.RetryCheck.ALLOWED),
                     imageSet(row.version(), sets.get(row.version().id())), row.material().version(),
                     row.version().sizeBytes(), belongings.getOrDefault(row.material().id(), Belonging.NOWHERE),

@@ -47,10 +47,10 @@ below), `audit` (the append-only audit log, below; it may use `shared`), `jobs` 
 survives a restart, below; it may use `shared` and `vault`, and no feature module but, from Story 8.7, `library`'s
 deletion handler port), `library` (systems,
 campaigns and, from Story 6.1, their Shields, below; it may use `shared` and `vault`), `materials` (materials and the resumable upload of their
-files, below; it may use `shared`, `vault`, `jobs` and `library`), `scope` (what a campaign may use, below; it may
+files, below; it may use `shared`, `vault`, `jobs`, `library` and, from Story 9.3, `limits`), `scope` (what a campaign may use, below; it may
 use `shared`, `library`, `materials` and `vault`), `limits` (the model setting and the usage of model calls, below; it may use `shared` and
-`jobs`, and from Story 8.7 `library`), `conversations` (a campaign's conversation and its answers, Story 2.4, below; it may use `shared`, `jobs`,
-`scope`, `library` and `vault`), `knowledge` (each system's ontology, Story 4.1, and the extracted records, Story 4.2, below; it may
+`jobs`, from Story 8.7 `library` and from Story 9.2 `accounts`; from Story 9.3 `materials` and `conversations` may use it), `conversations` (a campaign's conversation and its answers, Story 2.4, below; it may use `shared`, `jobs`,
+`scope`, `library`, `vault` and, from Story 9.3, `limits`), `knowledge` (each system's ontology, Story 4.1, and the extracted records, Story 4.2, below; it may
 use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `library` nor `materials` may use it), `artifacts` (what the GM writes and keeps in a campaign, Story 5.1, below; it may use `shared`, `vault`, `library` and `knowledge`) `accounts` (sign-in with Google, accounts and sessions, below; it may use `shared`, `vault`, `audit` and
 `library`), from Story 8.6 part B, `exports` (the export of an account's data, below; it may use `shared`, `vault`,
 `library`, `artifacts`, `conversations`, `materials` and, from part C, `accounts`, `knowledge` and `scope`) and, from Story 9.1, `administration` (what administrators read,
@@ -2798,8 +2798,30 @@ below; it may use `shared`, `accounts` and `audit`, and nothing else).
     the installation's total stays.
   - V65 also prices the calls stored before it. A call whose model has no price keeps a null cost and is in no total.
     Rolling back: see the note in V65.
+- **Limits of an ordinary account (`limits`, Story 9.3, V66).** `UsageLimits` counts what each account uses and refuses
+  what passes a limit. Only ordinary accounts are refused, but use is counted for both tiers. The tier is read from the
+  sealed account at each check; a missing or unreadable account is refused (`limit.account_unreadable`, 403).
+  - **Files and storage** are checked when an upload, an image set, a replacement image or a new version is created, and
+    when an accepted material is read again, which copies its file. Each photo is a file. Uploads in progress count with their full size. Discarded versions and those that failed for a
+    password hold nothing. `materials.service.MaterialStorage` answers the bytes through `limits.service.StoredBytes`.
+  - **Pages** are counted once per version (`version_pages`), when the cleaning report gives the total. Passing the limit
+    fails the version with `ingestion.page_limit`: no step is offered and nothing is counted. Reading an accepted
+    material again counts its pages again. Retry and read-again are refused first when the known total does not fit.
+  - **Questions** are counted per day (`account_day_questions`) in the transaction that records the turn: chat questions
+    and drafts, never rule checks, balance checks or searches.
+  - **Reset.** Days and months are those of `America/Sao_Paulo`.
+  - **Races.** The upload check and the counting of pages and questions lock the account's row of
+    `account_usage_lock` before they read. It is always the last lock taken, after the material, version or
+    conversation. The early page checks (`checkPages`, `pagesFit`) take no lock: the count decides.
+  - **Server disk.** At `server-disk-percent` of the file store's disk, every new upload and every reading
+    again of an accepted material is refused, for either tier.
+  - **Refusals:** `limit.file_size` (413), `limit.storage`, `limit.pages` and `limit.server_storage` (403),
+    `limit.questions` (429, with `retryAfterSeconds`), with `limit`, `value`, `used` and, for pages and questions,
+    `resetsAt`. `GET /api/v1/account/usage` answers the caller's use.
+  - An account's deletion removes its counts. Test mode allows 1000 questions and refuses uploads only at a full disk
+    (100%). Rolling back: see V66.
 - **Ask a question (`conversations`, Story 2.4, public contract 1.11.0, internal contract 1.10.0).** The tenth module;
-  it may use `shared`, `jobs`, `scope`, `library` and `vault`. `/api/v1/conversations/**` and `/api/v1/turns/**` join
+  it may use `shared`, `jobs`, `scope`, `library`, `vault` and, from Story 9.3, `limits`. `/api/v1/conversations/**` and `/api/v1/turns/**` join
   the library routes (`LibraryOwnerFilter`): the session's account is the owner.
   - `GET /api/v1/conversations/current` answers `{campaignId, hasSources, indexing}`: the current campaign, whether
     `Scopes.resolve(campaign, STARTING)` has an allowed source or a pending passage (from public contract 1.15.0, read
@@ -3058,6 +3080,11 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_MODEL_AZURE_OPENAI_FULL`, `GMSHIELD_MODEL_AZURE_OPENAI_LIGHTWEIGHT` | Azure OpenAI's deployment per tier (default `gpt-6.1-terra` for both) |
 | `GMSHIELD_MODEL_ANTHROPIC_FULL`, `GMSHIELD_MODEL_ANTHROPIC_LIGHTWEIGHT` | Anthropic's model per tier (default `claude-sonnet-5-5` and `claude-haiku-5-5`) |
 | `GMSHIELD_MODEL_OPENAI_FULL`, `GMSHIELD_MODEL_OPENAI_LIGHTWEIGHT` | OpenAI's model per tier (no default: OpenAI cannot be selected until both are set) |
+| `GMSHIELD_LIMIT_FILE_SIZE` | the largest file of an ordinary account (Story 9.3; default `100MB`, 1 MB being 1024 x 1024 bytes) |
+| `GMSHIELD_LIMIT_STORAGE` | the materials an ordinary account may store (default `500MB`) |
+| `GMSHIELD_LIMIT_PAGES_PER_MONTH` | the pages processed for an ordinary account per month (default `500`) |
+| `GMSHIELD_LIMIT_QUESTIONS_PER_DAY` | the questions of an ordinary account per day (default `50`) |
+| `GMSHIELD_LIMIT_SERVER_DISK_PERCENT` | new uploads are refused, for every account, from this share of the file store's disk used (default `85`, 1 to 100) |
 | `GMSHIELD_SESSION_RENEW_AFTER` | when the frontend renews a token (default `15m`; Spring durations such as `20s`, `15m`, `PT15M`) |
 | `GMSHIELD_SESSION_OVERLAP` | how long the previous token still serves after a renewal (default `60s`) |
 | `GMSHIELD_SESSION_IDLE_TIMEOUT` | a session ends after this long without a call (default `24h`) |

@@ -12,6 +12,7 @@ import io.github.gmshield.jobs.service.Jobs;
 import io.github.gmshield.jobs.service.Lane;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.service.SystemDeletion;
+import io.github.gmshield.limits.service.UsageLimits;
 import io.github.gmshield.scope.service.CampaignScopes;
 import io.github.gmshield.scope.service.Indexing;
 import io.github.gmshield.scope.service.IndexingFailure;
@@ -64,7 +65,8 @@ import tools.jackson.databind.node.ObjectNode;
  *       {@code request.invalid}, nothing recorded), on a campaign of the owner (else {@code request.not_found}). In one
  *       transaction: the conversation (Story 3.10: the one named, a new one of an area, or the campaign's latest
  *       {@code questions} one; made on its first question), the turn with the question
- *       encrypted, its language ({@link Languages}) and the campaign's stored scope settings frozen on it (Story 3.5,
+ *       encrypted, its count against the owner's limit of the day (Story 9.3, {@link UsageLimits#countQuestion}: past
+ *       it, {@code limit.questions} and nothing is recorded), its language ({@link Languages}) and the campaign's stored scope settings frozen on it (Story 3.5,
  *       {@link CampaignScopes#settings}: the switches and the materials off), and its
  *       {@code question.answer} job, or {@code content.draft} for a draft (Story 5.3 part A), on the interactive
  *       lane.</li>
@@ -198,6 +200,7 @@ public class Conversations {
     private final Scopes scopes;
     private final CampaignScopes campaignScopes;
     private final Jobs jobs;
+    private final UsageLimits limits;
     private final Vault vault;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final ObjectProvider<AnswerJobs> answers;
@@ -206,7 +209,7 @@ public class Conversations {
     private final Clock clock;
 
     Conversations(ConversationStore store, TurnReferenceStore referenceStore, Library library, Scopes scopes,
-                  CampaignScopes campaignScopes, Jobs jobs, Vault vault,
+                  CampaignScopes campaignScopes, Jobs jobs, UsageLimits limits, Vault vault,
                   ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<AnswerJobs> answers,
                   ObjectProvider<SystemDeletion> deletions, ObjectProvider<ConversationArtifacts> savedArtifacts,
                   ObjectProvider<Clock> clock) {
@@ -216,6 +219,7 @@ public class Conversations {
         this.scopes = scopes;
         this.campaignScopes = campaignScopes;
         this.jobs = jobs;
+        this.limits = limits;
         this.vault = vault;
         this.transactions = transactions;
         this.answers = answers;
@@ -465,6 +469,8 @@ public class Conversations {
             }
             Instant now = now();
             ConversationRow conversation = conversationFor(owner, campaignId, conversationId, area, asked, now);
+            // Story 9.3: counted here, or refused with nothing recorded. After the conversation's lock (UsageLimits).
+            limits.countQuestion(owner);
             UUID turnId = Ids.newId();
             ScopeSettings settings = campaignScopes.settings(campaignId);
             // Story 7.1: the campaign's party, frozen with the turn, so a change applies from the next question.

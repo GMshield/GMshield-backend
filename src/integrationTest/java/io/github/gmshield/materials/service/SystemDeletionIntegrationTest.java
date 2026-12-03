@@ -3,6 +3,8 @@ package io.github.gmshield.materials.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.artifacts.service.Artifacts;
 import io.github.gmshield.conversations.service.Conversations;
 import io.github.gmshield.library.service.Language;
@@ -61,6 +63,8 @@ class SystemDeletionIntegrationTest {
 
     private static final int KIB = 1024;
 
+    @Autowired
+    private Accounts accounts;
     @Autowired
     private Uploads uploads;
     @Autowired
@@ -362,7 +366,7 @@ class SystemDeletionIntegrationTest {
     // --- helpers
 
     private Owner owner() throws Exception {
-        UUID id = Ids.newId();
+        UUID id = TestAccounts.ordinary(accounts);
         return as(id, () -> {
             new TransactionTemplate(transactions).executeWithoutResult(status -> library.createStarter(Language.PT_BR));
             Library.Campaign campaign = library.currentCampaign().orElseThrow();

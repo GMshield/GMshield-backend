@@ -205,7 +205,7 @@ class IngestionIntegrationTest {
 
     @Test
     void aSetsImagesStepReadsEachImageInOrderAndItsReportRemovesEveryImagesRawUpload() throws Exception {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         byte[] first = image(0xd8, 70_000);
         byte[] second = image(0x50, 9000);
         ImageSets.Created set = as(owner, () -> imageSets.create("Ficha", Uploads.Details.NONE, List.of(
@@ -1603,7 +1603,7 @@ class IngestionIntegrationTest {
     @Test
     void recordsAreStoredEncryptedRemovedBeforeTheirPassagesClearedOnReprocessAndCountedOnceAccepted()
             throws Exception {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         write(owner, () -> library.createStarter(Language.EN));
         UUID system = jdbc.sql("select id from system where owner_id = ?").param(owner).query(UUID.class).single();
         Chain chain = completed(owner, pdf(MIB), new Uploads.Details(null, null, null, List.of(system.toString())));
@@ -1804,7 +1804,7 @@ class IngestionIntegrationTest {
     @Test
     void proposalsAreStoredEncryptedShareTheSystemsNameSpaceAndGoWithTheirVersionAndMaterialOnPostgres()
             throws Exception {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         write(owner, () -> library.createStarter(Language.EN));
         UUID system = jdbc.sql("select id from system where owner_id = ?").param(owner).query(UUID.class).single();
         Chain chain = completed(owner, pdf(MIB), new Uploads.Details(null, null, null, List.of(system.toString())));
@@ -1925,7 +1925,7 @@ class IngestionIntegrationTest {
     @Test
     void aSystemsRecordsAreListedByNameFromItsReadyVersionsOnlyAndOneOpensWithItsReferencesGroupedOnPostgres()
             throws Exception {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         write(owner, () -> library.createStarter(Language.EN));
         UUID system = jdbc.sql("select id from system where owner_id = ?").param(owner).query(UUID.class).single();
         UUID campaign = jdbc.sql("select id from campaign where owner_id = ?").param(owner).query(UUID.class).single();
@@ -2046,7 +2046,7 @@ class IngestionIntegrationTest {
     @Test
     void aRecordsNameFingerprintFindsItsExactNameWithinTheScopeAndASearchStoresAndReadsRecordResultsOnPostgres()
             throws Exception {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         write(owner, () -> library.createStarter(Language.EN));
         UUID system = jdbc.sql("select id from system where owner_id = ?").param(owner).query(UUID.class).single();
         UUID campaign = jdbc.sql("select id from campaign where owner_id = ?").param(owner).query(UUID.class).single();
@@ -2165,7 +2165,7 @@ class IngestionIntegrationTest {
     // --- helpers
 
     private Chain completed(byte[] content) throws Exception {
-        return completed(Ids.newId(), content, Uploads.Details.NONE);
+        return completed(TestAccounts.ordinary(accounts), content, Uploads.Details.NONE);
     }
 
     /** A completed PDF of {@code owner}, with these details (Story 3.4: a replacement names its material). */

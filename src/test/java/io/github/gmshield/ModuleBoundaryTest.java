@@ -218,6 +218,9 @@ class ModuleBoundaryTest {
                 .because("artifacts saves a draft through conversations, never the other way (Story 5.4 part A), and"
                         + " implements its ConversationArtifacts port (part B)")
                 .check(application);
+        noClasses().that().resideInAPackage(base + ".limits..").should().dependOnClassesThat()
+                .resideInAnyPackage(base + ".materials..", base + ".conversations..")
+                .because("limits learns what is stored through its own StoredBytes (Story 9.3)").check(application);
         List<String> handlers = application.get(io.github.gmshield.library.service.SystemDeletionHandler.class)
                 .getAllSubclasses().stream().map(JavaClass::getPackageName).sorted().toList();
         assertThat(handlers).containsExactly(base + ".artifacts.service", base + ".conversations.service",

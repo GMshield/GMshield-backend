@@ -163,7 +163,7 @@ class ConversationIntegrationTest {
 
     @Test
     void aQuestionItsBatchesItsUsageAndItsEndAreStoredOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -258,7 +258,7 @@ class ConversationIntegrationTest {
 
     @Test
     void aCompletedTurnsReferencesAreStoredByValueOnPostgresAndShowRemovedLater() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -342,7 +342,7 @@ class ConversationIntegrationTest {
 
     @Test
     void aCitedRecordIsStoredByValueAsAReferenceOfItsOwnOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -430,7 +430,7 @@ class ConversationIntegrationTest {
 
     @Test
     void aStopEndsTheTurnAtOnceOnPostgresAndTheNextBatchIsToldToStop() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -493,7 +493,7 @@ class ConversationIntegrationTest {
 
     @Test
     void aModelMarkerIsStoredOnlyForATurnWhoseModelKnowledgeIsOnAndItsEndingSaysSo() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -524,7 +524,7 @@ class ConversationIntegrationTest {
 
     @Test
     void aSearchItsResultsAndItsPruningAreStoredOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -617,7 +617,7 @@ class ConversationIntegrationTest {
 
     @Test
     void aRecordOfAnApprovedTypeIsStoredWithItsKeyAndFoundByASearchFilteredByItOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID[] campaignAndSystem = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             Library.Campaign current = library.currentCampaign().orElseThrow();
@@ -672,7 +672,7 @@ class ConversationIntegrationTest {
 
     @Test
     void conversationsByAreaAreListedRenamedAndCarryTheirHistoryOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -753,7 +753,7 @@ class ConversationIntegrationTest {
 
     @Test
     void aDismissedTurnLeavesTheTurnsTheCountsAndTheHistoryOnPostgresUntilItsUndo() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -798,7 +798,7 @@ class ConversationIntegrationTest {
 
     @Test
     void theSavedAnswersAreListedAcrossCampaignsNewestFirstLeavingOutArchivedAndDismissedOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         Library.Campaign starter = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow();
@@ -824,7 +824,7 @@ class ConversationIntegrationTest {
         Conversations.Asked running = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Ainda?",
                 first.conversationId(), null));
         // Another owner's saved answer is never listed.
-        UUID stranger = Ids.newId();
+        UUID stranger = TestAccounts.ordinary(accounts);
         UUID theirCampaign = as(stranger, () -> {
             library.createStarter(Language.EN);
             return library.currentCampaign().orElseThrow().id();
@@ -906,7 +906,7 @@ class ConversationIntegrationTest {
 
     @Test
     void aDraftIsATurnOfKindDraftWithAContentDraftJobAndAQuestionDefaultsToQuestionOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -965,7 +965,7 @@ class ConversationIntegrationTest {
 
     @Test
     void aTurnFreezesTheCampaignsPartyEncryptedOnPostgresAndAQuestionsAndADraftsClaimCarryIt() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             Library.Campaign current = library.currentCampaign().orElseThrow();
@@ -993,7 +993,7 @@ class ConversationIntegrationTest {
 
     @Test
     void aDraftsProposalIsStoredWithItsDoneEventTheNameEncryptedAtRestAndReadBackOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -1044,7 +1044,7 @@ class ConversationIntegrationTest {
 
     @Test
     void aSavedDraftIsAnArtifactOfItsConversationWithItsReferencesSealedAndBothLinksGoToNullOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -1123,7 +1123,7 @@ class ConversationIntegrationTest {
 
     @Test
     void aSavedDraftCitingAnArtifactCopiesItsReferenceAndTheRowsGoWithTheArtifactsRowOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -1173,7 +1173,7 @@ class ConversationIntegrationTest {
 
     @Test
     void aDeclineIsKeptOnceAndADeletingSavedArtifactIsLetGoByAReopenOrANewSaveOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -1309,7 +1309,7 @@ class ConversationIntegrationTest {
 
     @Test
     void theListIsMostRecentlyAskedFirstOnPostgresAndAnAreaLessQuestionContinuesTheMostRecentlyAskedOne() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -1334,7 +1334,7 @@ class ConversationIntegrationTest {
 
     @Test
     void aConversationsTurnsAreItsNewest200OldestFirstOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -1367,7 +1367,7 @@ class ConversationIntegrationTest {
 
     @Test
     void aRenameWhoseRowMovedAfterItWasReadIsAConflictAtTheFlushAndChangesNothing() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();

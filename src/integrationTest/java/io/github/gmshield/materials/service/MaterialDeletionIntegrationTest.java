@@ -2,6 +2,8 @@ package io.github.gmshield.materials.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.jobs.service.JobClaims;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
@@ -66,6 +68,8 @@ class MaterialDeletionIntegrationTest {
     private static final Set<String> LISTED = Set.of("uploading", "waiting", "processing", "needs_review", "ready",
             "superseded", "failed");
 
+    @Autowired
+    private Accounts accounts;
     @Autowired
     private Uploads uploads;
     @Autowired
@@ -430,7 +434,7 @@ class MaterialDeletionIntegrationTest {
     // --- helpers
 
     private Owner owner() throws Exception {
-        UUID id = Ids.newId();
+        UUID id = TestAccounts.ordinary(accounts);
         return as(id, () -> {
             new TransactionTemplate(transactions).executeWithoutResult(status -> library.createStarter(Language.PT_BR));
             Library.Campaign campaign = library.currentCampaign().orElseThrow();

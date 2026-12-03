@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.gmshield.accounts.data.AccountStore;
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.UploadRow;
@@ -122,6 +124,8 @@ class UploadIntegrationTest {
     @Value("${local.server.port}")
     private int port;
     @Autowired
+    private Accounts accountService;
+    @Autowired
     private Uploads uploads;
     @Autowired
     private UploadSweep sweep;
@@ -150,7 +154,7 @@ class UploadIntegrationTest {
 
     @Test
     void aFileInThreePartsIsStoredOnlyEncryptedAndReadsBackWholeAndItsVersionWaits() throws Exception {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accountService);
         byte[] content = pdf(9 * MIB + 321);
         UUID id = as(owner, () -> uploads.create(content.length, "Livro do Mestre.pdf")).uploadId();
         Map<String, Object> created = row("select * from upload where id = ?", id);
@@ -201,7 +205,7 @@ class UploadIntegrationTest {
 
     @Test
     void oneLeaseAtATimeTwoConcurrentPartsGiveOneSuccessAndOneBusy() throws Exception {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accountService);
         byte[] content = pdf(8 * MIB);
         UUID id = as(owner, () -> uploads.create(content.length, "book.pdf")).uploadId();
         CountDownLatch firstStarted = new CountDownLatch(1);
@@ -253,7 +257,7 @@ class UploadIntegrationTest {
 
     @Test
     void aRefusedFormatAndAWrongWholeFileChecksumLeaveNoPieceBehind() throws Exception {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accountService);
         byte[] zip = new byte[] {'P', 'K', 3, 4, 20, 0, 0, 0, 8, 0, 0, 0};
         UUID refused = as(owner, () -> uploads.create(zip.length, "rules.md")).uploadId();
         UUID refusedVersion = (UUID) row("select version_id from upload where id = ?", refused).get("version_id");
@@ -278,7 +282,7 @@ class UploadIntegrationTest {
 
     @Test
     void theSweepDiscardsAnExpiredUploadAndFinishesARemovalStoppedAfterAnyStep() throws Exception {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accountService);
         byte[] part = pdf(4096);   // the first 4 KiB of a 5000-byte file: enough to tell its format
         UUID[] ids = new UUID[3];
         UUID[] versions = new UUID[3];
@@ -430,7 +434,7 @@ class UploadIntegrationTest {
 
     @Test
     void twoImagesCompletingAtOnceStartTheirSetOnceWithTheNamesStoredOnlyEncrypted() throws Exception {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accountService);
         List<byte[]> images = List.of(jpeg(5 * MIB + 7), jpeg(3 * MIB), jpeg(70_000));
         ImageSets.Created set = as(owner, () -> sets.create("Ficha", Uploads.Details.NONE, List.of(
                 new ImageSets.Image("foto-1.jpg", images.get(0).length),
@@ -482,7 +486,7 @@ class UploadIntegrationTest {
 
     @Test
     void aFailedImageIsKeptApartThenLeftOutAndTheSetsPlacesCloseUpInPostgres() throws Exception {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accountService);
         List<byte[]> images = List.of(jpeg(9000), jpeg(9000), jpeg(9000));
         ImageSets.Created set = as(owner, () -> sets.create("Ficha", Uploads.Details.NONE, List.of(
                 new ImageSets.Image("a.jpg", 9000), new ImageSets.Image("b.jpg", 9000),
@@ -517,7 +521,7 @@ class UploadIntegrationTest {
 
     @Test
     void theSweepFailsAnExpiredImageAloneAndDiscardsASetNobodyCanFinishItsCompleteImagesIncluded() throws Exception {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accountService);
         ImageSets.Created kept = as(owner, () -> sets.create("Ficha", Uploads.Details.NONE, List.of(
                 new ImageSets.Image("a.jpg", 9000), new ImageSets.Image("b.jpg", 9000))));
         UUID first = kept.images().get(0).uploadId();

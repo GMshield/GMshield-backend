@@ -769,7 +769,11 @@ class MaterialController {
             + " cap. From contract 1.23.0, on a ready material: a new version, waiting, read from a copy of the ready"
             + " version's cleaned original, which keeps serving unchanged until the new one is accepted;"
             + " material.version_in_progress (409) while another version is on its way; request.not_found (404) also"
-            + " for a material whose every place is being deleted." + ACTION_SUMMARY,
+            + " for a material whose every place is being deleted."
+            + " From contract 1.79.0: limit.pages (403, params limit, value, used and resetsAt) when a ready material's pages"
+            + " do not fit an ordinary account's month; limit.storage (403) when the copy"
+            + " of its file passes an ordinary account's storage, and limit.server_storage (403) for any account while"
+            + " the server's disk is too full (params limit, value and used)." + ACTION_SUMMARY,
             parameters = @Parameter(name = SESSION_HEADER, in = ParameterIn.HEADER,
                     description = "The session token", schema = @Schema(type = "string")))
     ResponseEntity<MaterialView> reprocess(
@@ -781,7 +785,9 @@ class MaterialController {
     @PostMapping(path = RETRY, produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "retryMaterial", summary = "Starts again the failed current version of one of the account's"
             + " materials, from its cleaned original or its uploaded file: it becomes processing."
-            + " ingestion.too_many_steps (409) when a new step would pass the version's step cap." + ACTION_SUMMARY,
+            + " ingestion.too_many_steps (409) when a new step would pass the version's step cap."
+            + " From contract 1.79.0: limit.pages (403, params limit, value, used and resetsAt) when the version's pages"
+            + " do not fit an ordinary account's month." + ACTION_SUMMARY,
             parameters = @Parameter(name = SESSION_HEADER, in = ParameterIn.HEADER,
                     description = "The session token", schema = @Schema(type = "string")))
     ResponseEntity<MaterialView> retry(

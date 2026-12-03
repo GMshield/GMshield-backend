@@ -71,6 +71,9 @@ public interface UploadStore {
     /** Uploads whose removal has started and not finished. */
     List<UploadRow> removing(int limit);
 
+    /** The full sizes of {@code owner}'s open and complete uploads of these versions, in all (Story 9.3). */
+    long lengths(UUID owner, Collection<UUID> versionIds);
+
     // --- image sets (Story 1.21)
 
     /** The uploads of {@code owner}'s version that are not being removed: members by position. */

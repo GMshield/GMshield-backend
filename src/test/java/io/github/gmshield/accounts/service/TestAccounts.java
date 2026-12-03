@@ -4,7 +4,9 @@ import io.github.gmshield.accounts.data.AccountStore;
 import io.github.gmshield.shared.service.OwnerContext;
 import io.github.gmshield.vault.service.Vault;
 import java.time.Instant;
+import java.util.Optional;
 import java.util.UUID;
+import java.util.function.Function;
 
 /** Sealed accounts for tests whose owner signs in nowhere (Story 9.2: a job's model follows its owner's account). */
 public final class TestAccounts {
@@ -15,6 +17,16 @@ public final class TestAccounts {
     /** The accounts of {@code store}, without the rest of the application. */
     public static Accounts over(AccountStore store, Vault vault) {
         return new Accounts(store, vault);
+    }
+
+    /** Accounts of which only the sealed tier is read, as {@code tiers} answers it (Story 9.3). */
+    public static Accounts ofTier(Function<UUID, Optional<String>> tiers) {
+        return new Accounts(null, io.github.gmshield.vault.service.TestVaults.vault()) {
+            @Override
+            public Optional<String> sealedTier(UUID id) {
+                return tiers.apply(id);
+            }
+        };
     }
 
     /** A new ordinary, active account; answers its id. */

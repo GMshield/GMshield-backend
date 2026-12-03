@@ -983,7 +983,7 @@ class IngestionFlowTest {
 
     @Test
     void aTextUploadsReportGivesItsOriginalItsPagesAndItsTextsAndEndsTheChain() throws Exception {
-        Gm gm = signUp();
+        Gm gm = allowlist(signUp());
         byte[] text = "# Regras\n\nTexto da casa.\n".repeat(300).getBytes(StandardCharsets.UTF_8);
         Uploaded uploaded = upload(gm, text, "regras.md", null);
         JsonNode claim = claim(uploaded.jobId());
@@ -5097,7 +5097,8 @@ class IngestionFlowTest {
                 .containsExactly("image-" + set.uploadIds().get(0), "image-" + last, "image-" + set.uploadIds().get(2));
         // A place whose image has not failed is neither replaced nor left out.
         SetMade other = createSet(gm, "Outra", List.of(jpeg(9000)), List.of("x.jpg"));
-        assertReplaceOverTwoGibibytesIsRefused(gm);
+        Gm allowlisted = allowlist(signUp());
+        assertReplaceOverTwoGibibytesIsRefused(allowlisted);
         refused(setRequest(gm, "POST", "/api/v1/image-sets/" + other.versionId() + "/images/1",
                 "{\"name\":\"y.jpg\",\"length\":9000}"), "upload.image_not_failed");
         refused(setRequest(gm, "DELETE", "/api/v1/image-sets/" + other.versionId() + "/images/1", null),
@@ -5550,6 +5551,249 @@ class IngestionFlowTest {
 
     private URI uri(String path) {
         return URI.create("http://127.0.0.1:" + port + path);
+    }
+
+    // --- limits (Story 9.3)
+
+    @Autowired
+    private io.github.gmshield.accounts.service.Accounts accountService;
+    @Autowired
+    private io.github.gmshield.limits.data.InMemoryLimitStore limitStore;
+
+    /** The account allowlisted (the limits apply to ordinary accounts only), with the session that this renews. */
+    private Gm allowlist(Gm gm) throws Exception {
+        io.github.gmshield.accounts.service.TestAccounts.allowlist(accountService, gm.id());
+        HttpResponse<String> renewed = send("POST", "/api/v1/session/renewal", null, session(gm));
+        assertThat(renewed.statusCode()).as(renewed.body()).isEqualTo(200);
+        return new Gm(gm.id(), json(renewed).path("sessionToken").asString());
+    }
+
+    /** The account's pages of this month become {@code pages}, counted for a version that is not here. */
+    private void usedPages(Gm gm, int pages) {
+        java.time.LocalDate month = java.time.LocalDate.now(io.github.gmshield.limits.service.UsageLimits.ZONE)
+                .withDayOfMonth(1);
+        limitStore.pages.values().removeIf(row -> row.ownerId().equals(gm.id()));
+        limitStore.addPages(Ids.newId(), gm.id(), month, pages);
+    }
+
+    private long pagesOf(Gm gm) throws Exception {
+        return json(get(gm, "/api/v1/account/usage")).path("pages").path("used").asLong();
+    }
+
+    private JsonNode refusedForPages(HttpResponse<String> answer) {
+        assertThat(answer.statusCode()).as(answer.body()).isEqualTo(403);
+        assertThat(json(answer).path("code").asString()).isEqualTo("limit.pages");
+        return json(answer).path("params");
+    }
+
+    /** A clean step's report of {@code total} pages in one batch; answers the version's steps before it. */
+    private void reportClean(Gm gm, Uploaded uploaded, UUID jobId, int total) throws Exception {
+        JsonNode claim = claim(jobId);
+        UUID original = output(jobId, claim, pdf(4000));
+        UUID batch = output(jobId, claim, pdf(4000));
+        HttpResponse<String> reported = outcome(jobId, claim, "{\"outcome\":\"done\",\"result\":{\"pipelineVersion\":\"1\","
+                + "\"pageTotal\":" + total + ",\"original\":{\"fileId\":\"" + original + "\"},\"batches\":[{\"fileId\":\""
+                + batch + "\",\"firstPage\":1,\"lastPage\":" + total + "}],\"next\":[{\"stage\":\"read\",\"firstPage\":1,"
+                + "\"lastPage\":" + total + ",\"input\":\"" + batch + "\"}]}}");
+        assertThat(reported.statusCode()).as(reported.body()).isEqualTo(204);
+    }
+
+    @Test
+    void aMaterialPastThePageLimitFailsWithItsTotalAndOffersNoStepAndChargesNothing() throws Exception {
+        Gm gm = signUp();
+        Uploaded uploaded = upload(gm, pdf(MIB), "Livro.pdf", null);
+        usedPages(gm, 480);
+
+        reportClean(gm, uploaded, uploaded.jobId(), 30);
+
+        JsonNode read = json(get(gm, "/api/v1/materials/" + uploaded.materialId()));
+        assertThat(read.path("state").asString()).isEqualTo("failed");
+        assertThat(read.path("failure").asString()).isEqualTo("ingestion.page_limit");
+        assertThat(read.path("pages").path("total").asInt()).isEqualTo(30);
+        assertThat(actions(gm, uploaded)).containsExactly("discard");
+        assertThat(steps(uploaded.versionId())).singleElement().satisfies(step -> assertThat(step.endedAt()).isNotNull());
+        assertThat(OwnerContext.callAs(gm.id(), () -> materials.versionFiles(uploaded.versionId()))).isEmpty();
+        assertThat(pagesOf(gm)).isEqualTo(480);
+        // The files of the refused report go with its job.
+        sweep.sweep();
+        assertThat(jobs.outputs.values()).noneMatch(output -> output.ownerId().equals(gm.id()));
+
+        JsonNode params = refusedForPages(act(gm, uploaded, "retry"));
+        assertThat(params.path("limit").asString()).isEqualTo("pages");
+        assertThat(params.path("value").asInt()).isEqualTo(500);
+        assertThat(params.path("used").asInt()).isEqualTo(480);
+        assertThat(params.path("resetsAt").asString()).endsWith("T03:00:00Z");
+        assertThat(steps(uploaded.versionId())).hasSize(1);
+
+        // Once its pages fit (a new month, or a change of tier), a retry reads the raw file again and counts them.
+        usedPages(gm, 470);
+        assertThat(actions(gm, uploaded)).containsExactly("retry", "discard");
+        assertThat(act(gm, uploaded, "retry").statusCode()).isEqualTo(200);
+        assertThat(pagesOf(gm)).isEqualTo(470);
+        reportClean(gm, uploaded, offeredStep(uploaded.versionId()).jobId(), 30);
+        assertThat(state(gm, uploaded)).isEqualTo("processing");
+        assertThat(pagesOf(gm)).isEqualTo(500);
+    }
+
+    @Test
+    void aVersionCountedBeforeIsRetriedWhateverIsUsedAndNotCountedAgain() throws Exception {
+        Gm gm = signUp();
+        Uploaded uploaded = upload(gm, pdf(MIB), "Livro.pdf", null);
+        reportClean(gm, uploaded, uploaded.jobId(), 30);
+        assertThat(pagesOf(gm)).isEqualTo(30);
+        StepRow next = offeredStep(uploaded.versionId());
+        assertThat(outcome(next.jobId(), claim(next.jobId()),
+                "{\"outcome\":\"failed\",\"code\":\"ingestion.step_failed\",\"retry\":false}").statusCode()).isEqualTo(204);
+        limitStore.addPages(Ids.newId(), gm.id(), java.time.LocalDate
+                .now(io.github.gmshield.limits.service.UsageLimits.ZONE).withDayOfMonth(1), 470);
+
+        assertThat(act(gm, uploaded, "retry").statusCode()).isEqualTo(200);
+        reportClean(gm, uploaded, offeredStep(uploaded.versionId()).jobId(), 31);
+
+        assertThat(state(gm, uploaded)).isEqualTo("processing");
+        assertThat(pagesOf(gm)).isEqualTo(500);
+    }
+
+    @Test
+    void readingAnAcceptedMaterialAgainCountsItsPagesAgainAndIsRefusedUpFrontWhenTheyDoNotFit() throws Exception {
+        Gm gm = signUp();
+        byte[] text = "# Regras\n\nTexto da casa.\n".repeat(300).getBytes(StandardCharsets.UTF_8);
+        Uploaded uploaded = upload(gm, text, "regras.md", null);
+        reportText(uploaded.jobId(), text);
+        accept(gm, uploaded);
+        assertThat(pagesOf(gm)).isEqualTo(10);
+        usedPages(gm, 491);
+        int versions = materials.versions.size();
+
+        refusedForPages(act(gm, uploaded, "reprocess"));
+
+        assertThat(materials.versions).hasSize(versions);
+        usedPages(gm, 490);
+        assertThat(act(gm, uploaded, "reprocess").statusCode()).isEqualTo(200);
+        assertThat(pagesOf(gm)).isEqualTo(490);
+        UUID again = materials.versions.values().stream().filter(version -> version.ownerId().equals(gm.id())
+                && !version.id().equals(uploaded.versionId())).findFirst().orElseThrow().id();
+        reportText(offeredStep(again).jobId(), text);
+        assertThat(pagesOf(gm)).isEqualTo(500);
+    }
+
+    @Test
+    void readingAnAcceptedMaterialAgainIsRefusedWhenTheCopyOfItsFileDoesNotFitTheStorage() throws Exception {
+        Gm gm = signUp();
+        byte[] text = "# Regras\n\nTexto da casa.\n".repeat(300).getBytes(StandardCharsets.UTF_8);
+        Uploaded uploaded = upload(gm, text, "regras.md", null);
+        reportText(uploaded.jobId(), text);
+        accept(gm, uploaded);
+        // Uploads in progress leave room for one byte less than the file.
+        long file = 104857600;
+        long last = file - 2L * text.length + 1;
+        HttpResponse<String> filling = setRequest(gm, "POST", "/api/v1/image-sets", "{\"name\":\"Cheio\",\"images\":["
+                + ("{\"name\":\"a.jpg\",\"length\":" + file + "},").repeat(4)
+                + "{\"name\":\"b.jpg\",\"length\":" + last + "}]}");
+        assertThat(filling.statusCode()).as(filling.body()).isEqualTo(201);
+        int versions = materials.versions.size();
+        int steps = materials.steps.size();
+        long stored = storedFiles();
+
+        HttpResponse<String> refused = act(gm, uploaded, "reprocess");
+
+        assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+        assertThat(json(refused).path("code").asString()).isEqualTo("limit.storage");
+        assertThat(materials.versions).hasSize(versions);
+        assertThat(materials.steps).hasSize(steps);
+        assertThat(storedFiles()).isEqualTo(stored);
+
+        // Once there is room (the uploads in progress are gone), it is read again.
+        uploads.rows.values().removeIf(row -> row.ownerId().equals(gm.id()) && row.state().equals("open"));
+        assertThat(act(gm, uploaded, "reprocess").statusCode()).isEqualTo(200);
+        assertThat(storedFiles()).isGreaterThan(stored);
+    }
+
+    private long storedFiles() throws java.io.IOException {
+        try (java.util.stream.Stream<java.nio.file.Path> all = java.nio.file.Files.walk(filesDir)) {
+            return all.filter(java.nio.file.Files::isRegularFile).count();
+        }
+    }
+
+    @Test
+    void aReportWhoseOwnersAccountIsGoneOrUnreadableFailsTheVersionAndCountsNothing() throws Exception {
+        for (boolean gone : List.of(true, false)) {
+            Gm gm = signUp();
+            Uploaded uploaded = upload(gm, pdf(MIB), "Livro.pdf", null);
+            AccountRow row = accounts.rows.get(gm.id());
+            if (gone) {
+                accounts.rows.remove(gm.id());
+            } else {
+                // A tier edited by hand keeps its old seal.
+                accounts.put(row.withTier("allowlisted", row.sealVersion(), row.seal()));
+            }
+
+            reportClean(gm, uploaded, uploaded.jobId(), 30);
+
+            assertThat(materials.versions.get(uploaded.versionId()).state()).isEqualTo("failed");
+            assertThat(materials.versions.get(uploaded.versionId()).failureCode()).isEqualTo("ingestion.step_failed");
+            assertThat(steps(uploaded.versionId())).singleElement()
+                    .satisfies(step -> assertThat(step.endedAt()).isNotNull());
+            assertThat(limitStore.pages.values()).noneMatch(counted -> counted.ownerId().equals(gm.id()));
+        }
+    }
+
+    /** A text step's report of 10 pages, all read. */
+    private void reportText(UUID jobId, byte[] text) throws Exception {
+        JsonNode claim = claim(jobId);
+        UUID original = output(jobId, claim, text);
+        UUID pages = output(jobId, claim, "{\"pages\":[]}".getBytes(StandardCharsets.UTF_8));
+        HttpResponse<String> reported = outcome(jobId, claim, "{\"outcome\":\"done\",\"result\":{\"pipelineVersion\":\"2\","
+                + "\"pageTotal\":10,\"original\":{\"fileId\":\"" + original + "\"},\"pages\":["
+                + range(1, 10, "outcome", "read_directly") + "],\"texts\":[{\"fileId\":\"" + pages
+                + "\",\"firstPage\":1,\"lastPage\":10}],\"next\":[]}}");
+        assertThat(reported.statusCode()).as(reported.body()).isEqualTo(204);
+    }
+
+    @Test
+    void eachPhotoOfASetIsAFileAndAReplacementImageAndVersionAreCheckedToo() throws Exception {
+        Gm gm = signUp();
+        int before = materials.versions.size();
+        HttpResponse<String> large = setRequest(gm, "POST", "/api/v1/image-sets", "{\"name\":\"Grandes\",\"images\":["
+                + "{\"name\":\"a.jpg\",\"length\":9000},{\"name\":\"b.jpg\",\"length\":104857601}]}");
+        assertThat(large.statusCode()).isEqualTo(413);
+        assertThat(json(large).path("code").asString()).isEqualTo("limit.file_size");
+        assertThat(materials.versions).hasSize(before);
+
+        // 4 x 100 MB in progress, with their full size, and a failed photo, which holds nothing.
+        HttpResponse<String> created = setRequest(gm, "POST", "/api/v1/image-sets", "{\"name\":\"Cheio\",\"images\":["
+                + "{\"name\":\"1.jpg\",\"length\":104857600},{\"name\":\"2.jpg\",\"length\":104857600},"
+                + "{\"name\":\"3.jpg\",\"length\":104857600},{\"name\":\"4.jpg\",\"length\":104857600},"
+                + "{\"name\":\"5.jpg\",\"length\":9000}]}");
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+        UUID setId = UUID.fromString(json(created).path("id").asString());
+        assertThat(patch(gm, UUID.fromString(json(created).path("images").get(4).path("uploadId").asString()), 0,
+                pdf(9000)).statusCode()).isEqualTo(415);
+        assertThat(json(get(gm, "/api/v1/account/usage")).path("storage").path("used").asLong()).isEqualTo(419430400);
+        String path = "/api/v1/image-sets/" + setId + "/images/5";
+        HttpResponse<String> tooLarge = setRequest(gm, "POST", path, "{\"name\":\"5.jpg\",\"length\":104857601}");
+        assertThat(json(tooLarge).path("code").asString()).isEqualTo("limit.file_size");
+        HttpResponse<String> replaced = setRequest(gm, "POST", path, "{\"name\":\"5.jpg\",\"length\":104857600}");
+        assertThat(replaced.statusCode()).as(replaced.body()).isEqualTo(201);
+        HttpResponse<String> full = setRequest(gm, "POST", "/api/v1/image-sets",
+                "{\"name\":\"Mais\",\"images\":[{\"name\":\"6.jpg\",\"length\":1}]}");
+        assertThat(full.statusCode()).isEqualTo(403);
+        assertThat(json(full).path("code").asString()).isEqualTo("limit.storage");
+
+        Gm other = signUp();
+        byte[] text = "# Regras\n\nTexto da casa.\n".repeat(300).getBytes(StandardCharsets.UTF_8);
+        Uploaded ready = upload(other, text, "regras.md", null);
+        reportText(ready.jobId(), text);
+        accept(other, ready);
+        int versions = materials.versions.size();
+        HttpResponse<String> newVersion = send("POST", "/api/v1/uploads", null, session(other), "Tus-Resumable", TUS,
+                "Upload-Length", "104857601", "Upload-Metadata", "filename "
+                        + Base64.getEncoder().encodeToString("a.md".getBytes(StandardCharsets.UTF_8)) + ",material "
+                        + Base64.getEncoder().encodeToString(ready.materialId().getBytes(StandardCharsets.UTF_8)));
+        assertThat(newVersion.statusCode()).as(newVersion.body()).isEqualTo(413);
+        assertThat(json(newVersion).path("code").asString()).isEqualTo("limit.file_size");
+        assertThat(materials.versions).hasSize(versions);
+        assertThat(uploads.rows.values()).noneMatch(row -> row.ownerId().equals(other.id()) && row.state().equals("open"));
     }
 
     private Gm signUp() throws Exception {

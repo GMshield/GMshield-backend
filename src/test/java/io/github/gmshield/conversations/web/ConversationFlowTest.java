@@ -165,7 +165,8 @@ import tools.jackson.databind.json.JsonMapper;
  * declined and saved again; and another owner's turn not found.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"GMSHIELD_MODE=test",
-    "gmshield.conversations.keep-alive=400ms", "gmshield.conversations.poll=100ms"})
+    "gmshield.conversations.keep-alive=400ms", "gmshield.conversations.poll=100ms",
+    "gmshield.limits.questions-per-day=50"})
 @ActiveProfiles({"test-mode", "unit"})
 class ConversationFlowTest {
 
@@ -4047,6 +4048,78 @@ class ConversationFlowTest {
             }
         }
         throw new AssertionError("turn not listed: " + turnId);
+    }
+
+    // --- limits (Story 9.3)
+
+    @Autowired
+    private io.github.gmshield.limits.data.InMemoryLimitStore limitStore;
+    @Autowired
+    private io.github.gmshield.accounts.service.Accounts accountService;
+
+    private void usedQuestions(Gm gm, int questions) {
+        limitStore.questions.put(new io.github.gmshield.limits.data.InMemoryLimitStore.AccountDay(gm.id(),
+                java.time.LocalDate.ofInstant(clock.instant(), io.github.gmshield.limits.service.UsageLimits.ZONE)),
+                questions);
+    }
+
+    private long questionsOf(Gm gm) throws Exception {
+        return json(get(gm, "/api/v1/account/usage")).path("questions").path("used").asLong();
+    }
+
+    @Test
+    void theFiftyFirstQuestionOrDraftIsRefusedAndNothingIsRecorded() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        usedQuestions(gm, 48);
+        assertThat(ask(gm, gm.campaign(), QUESTION).statusCode()).isEqualTo(201);
+        assertThat(askKind(gm, "Crie um item", null, "questions", "draft").statusCode()).isEqualTo(201);
+        assertThat(questionsOf(gm)).isEqualTo(50);
+        int turns = conversations.turns.size();
+        int rows = conversations.conversations.size();
+        int jobRows = jobs.rows.size();
+
+        for (String kind : List.of("question", "draft")) {
+            HttpResponse<String> refused = askKind(gm, QUESTION, null, "questions", kind);
+
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(429);
+            assertThat(json(refused).path("code").asString()).isEqualTo("limit.questions");
+            assertThat(json(refused).path("params").path("value").asInt()).isEqualTo(50);
+            assertThat(json(refused).path("params").path("used").asInt()).isEqualTo(50);
+            assertThat(json(refused).path("params").path("resetsAt").asString()).endsWith("T03:00:00Z");
+            assertThat(refused.headers().firstValue("Retry-After"))
+                    .contains(json(refused).path("params").path("retryAfterSeconds").asString());
+        }
+        assertThat(conversations.turns).hasSize(turns);
+        assertThat(conversations.conversations).hasSize(rows);
+        assertThat(jobs.rows).hasSize(jobRows);
+        assertThat(questionsOf(gm)).isEqualTo(50);
+
+        // A search is not counted, at the limit either; an allowlisted account is counted and not refused.
+        assertThat(createSearch(gm, gm.campaign(), QUERY, null, null).statusCode()).isEqualTo(202);
+        assertThat(questionsOf(gm)).isEqualTo(50);
+        io.github.gmshield.accounts.service.TestAccounts.allowlist(accountService, gm.id());
+        HttpResponse<String> renewed = send(gm, "POST", "/api/v1/session/renewal", "");
+        Gm allowlisted = new Gm(gm.id(), json(renewed).path("sessionToken").asString(), gm.campaign());
+        assertThat(ask(allowlisted, gm.campaign(), QUESTION).statusCode()).isEqualTo(201);
+        assertThat(questionsOf(allowlisted)).isEqualTo(51);
+    }
+
+    @Test
+    void aFailedAnswerAndADeletedConversationGiveNoQuestionBackAndAnInvalidQuestionCountsNothing() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        HttpResponse<String> asked = ask(gm, gm.campaign(), QUESTION);
+        Claim claim = claim(conversations.turns.get(turnId(asked)).jobId());
+        assertThat(report(claim, "{\"outcome\":\"failed\",\"code\":\"model.unavailable\",\"retry\":false}").statusCode())
+                .isEqualTo(204);
+        assertThat(ask(gm, gm.campaign(), QUESTION).statusCode()).isEqualTo(201);
+        assertThat(ask(gm, gm.campaign(), "  ").statusCode()).isEqualTo(400);
+        assertThat(ask(gm, UUID.randomUUID(), QUESTION).statusCode()).isEqualTo(404);
+        assertThat(send(gm, "DELETE", "/api/v1/conversations/" + conversationOf(asked), "").statusCode())
+                .isEqualTo(202);
+
+        assertThat(questionsOf(gm)).isEqualTo(2);
     }
 
     private HttpResponse<String> askKind(Gm gm, String question, UUID conversation, String area, String kind)
