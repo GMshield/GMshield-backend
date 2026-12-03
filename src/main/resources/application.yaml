@@ -170,6 +170,11 @@ gmshield:
     pages-per-month: ${GMSHIELD_LIMIT_PAGES_PER_MONTH:500}
     questions-per-day: ${GMSHIELD_LIMIT_QUESTIONS_PER_DAY:50}
     server-disk-percent: ${GMSHIELD_LIMIT_SERVER_DISK_PERCENT:85}
+  # Request rates (limits module, Story 9.4), for every account and every visitor address: requests to /api/v1 per minute.
+  # A sixth of them comes back every 10 seconds. RequestRateSettings refuses a start with a value under 6.
+  request-rates:
+    account-per-minute: ${GMSHIELD_RATE_ACCOUNT_PER_MINUTE:600}
+    address-per-minute: ${GMSHIELD_RATE_ADDRESS_PER_MINUTE:1200}
 
 server:
   port: 8080

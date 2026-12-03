@@ -44,3 +44,8 @@ gmshield:
   limits:
     questions-per-day: ${GMSHIELD_LIMIT_QUESTIONS_PER_DAY:1000}
     server-disk-percent: ${GMSHIELD_LIMIT_SERVER_DISK_PERCENT:100}
+  # Request rates (Story 9.4): very high, so the pipeline's scans and leak gates are never refused. A test of a rate sets
+  # its own value.
+  request-rates:
+    account-per-minute: ${GMSHIELD_RATE_ACCOUNT_PER_MINUTE:1000000}
+    address-per-minute: ${GMSHIELD_RATE_ADDRESS_PER_MINUTE:1000000}

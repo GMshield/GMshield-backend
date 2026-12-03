@@ -11,6 +11,7 @@ val springModulithVersion = "2.2.0-RC1"
 val springdocVersion = "3.2.0"
 val pdfboxVersion = "3.0.8"
 val bouncyCastleVersion = "1.87"
+val bucket4jVersion = "8.23.0"
 
 group = "io.github.gmshield"
 version = "0.1.0"
@@ -62,6 +63,8 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-mail")
     implementation("org.springframework.security:spring-security-crypto")
     implementation("org.bouncycastle:bcprov-jdk18on:$bouncyCastleVersion")
+    // Story 9.4: the request rates, token buckets in Redis through the Lettuce client Spring Boot brings (see README.md).
+    implementation("com.bucket4j:bucket4j_jdk17-lettuce:$bucket4jVersion")
     runtimeOnly("org.flywaydb:flyway-database-postgresql")
     runtimeOnly("org.postgresql:postgresql")
 

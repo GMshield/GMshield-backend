@@ -136,6 +136,14 @@ public class Sessions {
     }
 
     /**
+     * The id of the account a token's session belongs to, empty without one (Story 9.4: the request rates). It only reads
+     * Redis: it refuses nothing, writes nothing and says nothing about whether the session may still be used.
+     */
+    public Optional<UUID> accountIdOf(String token) {
+        return Tokens.wellFormed(token) ? store.findByToken(hash(token)).map(Session::accountId) : Optional.empty();
+    }
+
+    /**
      * The active account of a session token signed in at most {@code within} ago (Story 8.7: an account deletion needs a
      * fresh sign-in, by password or Google). The sign-in time is the session's {@code createdAt}, which a renewal keeps.
      * Every refusal of {@link #account} first; then an older sign-in is {@code session.reauthentication_required} (403),

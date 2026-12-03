@@ -9,6 +9,8 @@ import java.util.Map;
 /**
  * The refusals of the limits (Story 9.3). Params: {@code limit} (its name), {@code value}, {@code used} and, for pages and
  * questions, {@code resetsAt}; bytes for a file (its own size) and for storage, whole percent for the server's disk.
+ * From Story 9.4 {@link #requestRate}, with {@code limit} and {@code retryAfterSeconds} only: it never says which count was
+ * passed.
  */
 final class LimitProblems {
 
@@ -18,6 +20,7 @@ final class LimitProblems {
     static final String PAGES = "pages";
     static final String QUESTIONS = "questions";
     static final String SERVER_STORAGE = "server_storage";
+    static final String REQUEST_RATE = "request_rate";
 
     private LimitProblems() {
     }
@@ -42,6 +45,11 @@ final class LimitProblems {
 
     static ApiException serverStorage(long value, long used) {
         return refused(403, SERVER_STORAGE, "Server storage full", params(SERVER_STORAGE, value, used, null));
+    }
+
+    static ApiException requestRate(long retryAfterSeconds) {
+        return refused(429, REQUEST_RATE, "Too many requests",
+                Map.of("limit", REQUEST_RATE, "retryAfterSeconds", retryAfterSeconds));
     }
 
     /** The account is missing or its seal fails: no tier may be assumed, so nothing is allowed. */

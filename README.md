@@ -18,6 +18,7 @@ image are the newest release at least two weeks old that day, and images are als
 | JaCoCo | 0.8.16 | `build.gradle.kts` |
 | Apache PDFBox | 3.0.8 (Apache-2.0; Story 5.7, checked 2026-11-27), with Noto Sans Regular and Bold (SIL OFL 1.1, `src/main/resources/fonts/OFL.txt`) | `build.gradle.kts`, `src/main/resources/fonts/` |
 | Bouncy Castle (`bcprov-jdk18on`) | 1.87 (Bouncy Castle Licence, MIT style; released 2026-11-11, checked 2026-11-30): Argon2id for spring-security-crypto (Story 8.1); spring-security-crypto and spring-boot-starter-mail come from the Spring Boot BOM | `build.gradle.kts` |
+| Bucket4j (`bucket4j_jdk17-lettuce`) | 8.23.0 (Apache-2.0; Story 9.4, the newest on 2026-12-03): the request rates in Redis. Its pom names Lettuce 6.1.8 as provided; the integration tests run it on the Lettuce 7.8.0 that Spring Boot brings | `build.gradle.kts` |
 | Gradle | 9.8.2 (released 2026-10-19), wrapper committed with the distribution checksum | `gradle/wrapper/gradle-wrapper.properties` |
 | Build image | `eclipse-temurin:27.0.1.0-jdk-alpine` (JDK released 2026-10-24) | `Dockerfile` |
 | Runtime image | `eclipse-temurin:27.0.1.0-jre-alpine` | `Dockerfile` |
@@ -2820,6 +2821,23 @@ below; it may use `shared`, `accounts` and `audit`, and nothing else).
     `resetsAt`. `GET /api/v1/account/usage` answers the caller's use.
   - An account's deletion removes its counts. Test mode allows 1000 questions and refuses uploads only at a full disk
     (100%). Rolling back: see V66.
+- **Request rates (`limits`, Story 9.4, public contract 1.80.0).** `RequestRateFilter` counts every `/api/v1` request,
+  except `/api/v1/version`, after the service credential is checked and before any other filter or controller.
+  - **Two counts.** The visitor address (`X-Client-Address`, read as in Story 8.5) is judged first, then the account the
+    session token belongs to. A request refused for the account still counts for the address. Without an address only
+    the account is counted. A token of no session counts for the address only. Both tiers are counted.
+  - **Rates.** 600 requests per minute for an account and 1200 for an address (`RequestRateSettings`). Test mode uses
+    1,000,000 for both. A bucket holds one minute of requests and gets a sixth back every 10 seconds, so a wait is at
+    most 10 seconds and then leaves room for a whole page.
+  - **Redis.** One Bucket4j bucket per key, `gmshield:limit:rate:account:<id>` and
+    `gmshield:limit:rate:address:<hex of vault.tokenHash("rate-address", IP or /64)>`, shared by every process. A key
+    expires when its bucket would be full again. A newer process applies its own rate to a bucket that exists.
+    `RedisRateStore` has its own connection. Requests for one key take turns inside a process.
+  - **Refusal:** 429 `limit.request_rate`, with `limit` (`request_rate`), `retryAfterSeconds` and `Retry-After`. It does
+    not say which count was passed. The log line `limit.refused` does (`count`), with the account id and never an address
+    or its hash.
+  - **When Redis fails**, the request goes on and `limit.rate_unavailable` is logged. The wait for the counter's turn and
+    the wait for Redis are separate, each at most 1 second. Opening the first connection can take longer.
 - **Ask a question (`conversations`, Story 2.4, public contract 1.11.0, internal contract 1.10.0).** The tenth module;
   it may use `shared`, `jobs`, `scope`, `library`, `vault` and, from Story 9.3, `limits`. `/api/v1/conversations/**` and `/api/v1/turns/**` join
   the library routes (`LibraryOwnerFilter`): the session's account is the owner.
@@ -3085,6 +3103,8 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_LIMIT_PAGES_PER_MONTH` | the pages processed for an ordinary account per month (default `500`) |
 | `GMSHIELD_LIMIT_QUESTIONS_PER_DAY` | the questions of an ordinary account per day (default `50`) |
 | `GMSHIELD_LIMIT_SERVER_DISK_PERCENT` | new uploads are refused, for every account, from this share of the file store's disk used (default `85`, 1 to 100) |
+| `GMSHIELD_RATE_ACCOUNT_PER_MINUTE` | requests to `/api/v1` per minute of one account (Story 9.4; default `600`, at least 6; test mode 1000000) |
+| `GMSHIELD_RATE_ADDRESS_PER_MINUTE` | requests to `/api/v1` per minute from one visitor address (default `1200`, at least 6; test mode 1000000) |
 | `GMSHIELD_SESSION_RENEW_AFTER` | when the frontend renews a token (default `15m`; Spring durations such as `20s`, `15m`, `PT15M`) |
 | `GMSHIELD_SESSION_OVERLAP` | how long the previous token still serves after a renewal (default `60s`) |
 | `GMSHIELD_SESSION_IDLE_TIMEOUT` | a session ends after this long without a call (default `24h`) |
