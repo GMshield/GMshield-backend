@@ -53,6 +53,8 @@ import io.github.gmshield.vault.service.Vault;
 import java.io.ByteArrayOutputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
@@ -65,6 +67,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.support.BeanDefinitionRegistry;
@@ -1601,6 +1604,52 @@ class ArtifactsIntegrationTest {
     private long waitingOnLocks() {
         return jdbc.sql("select count(*) from pg_stat_activity where datname = current_database()"
                 + " and wait_event_type = 'Lock'").query(Long.class).single();
+    }
+
+    // --- Story 9.10
+
+    @Test
+    void aRuleCheckAndABalanceCheckOfAnAllowlistedAccountGetTheLightweightModelWhileTheCeilingIsReached()
+            throws Exception {
+        freeTheIngestionLane();
+        Owner a = owner();
+        TestAccounts.allowlist(accounts, a.id());
+        systemRecord(a, "Ataque de Oportunidade", "rule");
+        for (String name : List.of("Espada Longa +1", "Escudo +1", "Botas Élficas")) {
+            systemRecord(a, name, "item");
+        }
+        UUID house = as(a.id(), () -> artifacts.create(a.campaign(), new Artifacts.Written("rule",
+                "Sem ataques de oportunidade", List.of(), "Nunca há ataques de oportunidade."))).orElseThrow().id();
+        UUID sword = as(a.id(), () -> artifacts.create(a.campaign(), new Artifacts.Written("item", "Espada +3",
+                List.of(new Artifacts.Field("Bônus", "+3")), "Forte demais."))).orElseThrow().id();
+
+        for (String tier : List.of("full", "lightweight")) {
+            spent("full".equals(tier) ? 9_999_999 : 10_000_000, 1);
+            UUID rule = as(a.id(), () -> artifacts.checkRule(a.campaign(), house)).orElseThrow();
+            UUID balance = as(a.id(), () -> artifacts.checkBalance(a.campaign(), sword)).orElseThrow();
+            for (UUID job : List.of(
+                    jdbc.sql("select job_id from rule_check where id = ?").param(rule).query(UUID.class).single(),
+                    jdbc.sql("select job_id from balance_check where id = ?").param(balance).query(UUID.class).single())) {
+                assertThat(claims.claim(job, null, List.of("azure-openai")).model().tier()).isEqualTo(tier);
+                assertThat(jdbc.sql("select model_tier from job where id = ?").param(job).query(String.class).single())
+                        .isEqualTo(tier);
+            }
+        }
+    }
+
+    /** This month's cost and the ceiling; a cent is 10,000,000 nano-dollars (Story 9.10). */
+    private void spent(long nanos, long ceilingCents) {
+        jdbc.sql("insert into installation_month_cost (month, cost_nanos) values (?, ?)"
+                + " on conflict (month) do update set cost_nanos = excluded.cost_nanos")
+                .params(LocalDate.now(ZoneOffset.UTC).withDayOfMonth(1), nanos).update();
+        jdbc.sql("insert into setting (name, value, version) values ('spending_ceiling', ?, 1)"
+                + " on conflict (name) do update set value = excluded.value").param(ceilingCents).update();
+    }
+
+    /** The database is shared by every test: no ceiling may stay. */
+    @AfterEach
+    void removeTheCeiling() {
+        jdbc.sql("delete from setting").update();
     }
 
     // --- Story 7.5 part A

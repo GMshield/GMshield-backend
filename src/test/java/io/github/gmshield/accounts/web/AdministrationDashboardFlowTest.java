@@ -20,6 +20,7 @@ import io.github.gmshield.jobs.data.JobMemoryStores;
 import io.github.gmshield.jobs.data.JobRow;
 import io.github.gmshield.limits.data.InMemoryLimitStore;
 import io.github.gmshield.limits.data.InMemoryLimitStore.AccountDay;
+import io.github.gmshield.limits.data.InMemorySettingStore;
 import io.github.gmshield.limits.data.InMemoryUsageStore;
 import io.github.gmshield.limits.data.InMemoryUsageStore.AccountMonth;
 import io.github.gmshield.limits.service.ServerFigures;
@@ -74,6 +75,7 @@ class AdministrationDashboardFlowTest {
     private static final String ADDRESS = "dona.mesa@gmail.com";
     private static final String ACCOUNTS = "/api/v1/administration/accounts";
     private static final String SERVER = "/api/v1/administration/server";
+    private static final String SPENDING = "/api/v1/spending";
 
     @TestConfiguration(proxyBeanMethods = false)
     static class Usage {
@@ -96,6 +98,8 @@ class AdministrationDashboardFlowTest {
     private InMemoryAccountActivityStore activity;
     @Autowired
     private InMemoryLimitStore limits;
+    @Autowired
+    private InMemorySettingStore settings;
     @Autowired
     private InMemoryUsageStore usage;
     @Autowired
@@ -129,6 +133,8 @@ class AdministrationDashboardFlowTest {
 
     @AfterEach
     void stopLog() {
+        settings.rows.clear();
+        usage.failing = false;
         root.detachAppender(logged);
     }
 
@@ -379,7 +385,8 @@ class AdministrationDashboardFlowTest {
         assertThat(json(answer, 200)).isEqualTo(JSON.readTree("""
                 {"jobs": {"waiting": 2, "running": 1, "failed": 1},
                  "disk": {"totalBytes": 1000, "usedBytes": 400, "usedPercent": 42},
-                 "memory": {"totalBytes": 800, "usedBytes": 300}, "costNanos": "2500000000"}"""));
+                 "memory": {"totalBytes": 800, "usedBytes": 300}, "costNanos": "2500000000",
+                 "spendingCeiling": null, "spendingLevel": "none"}"""));
     }
 
     @Test
@@ -388,7 +395,8 @@ class AdministrationDashboardFlowTest {
         doReturn(Optional.empty()).when(server).disk();
         doReturn(Optional.of(new ServerFigures.Memory(800, 300))).when(server).memory();
         JsonNode state = json(call("GET", SERVER, session, null), 200);
-        assertThat(state.propertyNames()).containsExactlyInAnyOrder("jobs", "disk", "memory", "costNanos");
+        assertThat(state.propertyNames()).containsExactlyInAnyOrder("jobs", "disk", "memory", "costNanos",
+                "spendingCeiling", "spendingLevel");
         assertThat(state.path("disk").isNull()).isTrue();
         assertThat(state.path("memory").path("totalBytes").asLong()).isEqualTo(800);
         assertThat(state.path("costNanos").asString()).isEqualTo("0");
@@ -398,6 +406,40 @@ class AdministrationDashboardFlowTest {
         state = json(call("GET", SERVER, session, null), 200);
         assertThat(state.path("disk").path("usedPercent").asInt()).isEqualTo(42);
         assertThat(state.path("memory").isNull()).isTrue();
+    }
+
+    @Test
+    void theServerNamesTheCeilingAndItsLevelAndEveryAccountLearnsOnlyWhetherItIsReached() throws Exception {
+        String administrator = administrator();
+        String ordinary = google("sub-outra", "outra@example.test", "outra");
+        LocalDate month = LocalDate.ofInstant(clock.instant(), ZoneOffset.UTC).withDayOfMonth(1);
+        usage.installationCosts.put(month, 2_500_000_000L);
+        String end = month.plusMonths(1) + "T00:00:00Z";
+        for (Object[] step : new Object[][] {{null, "none", null}, {1000L, "normal", null}, {312L, "warning", null},
+            {250L, "reached", end}, {100L, "reached", end}, {251L, "warning", null}, {null, "none", null}}) {
+            settings.set("spending_ceiling", (Long) step[0]);
+
+            JsonNode state = json(call("GET", SERVER, administrator, null), 200);
+
+            assertThat(state.path("costNanos").asString()).isEqualTo("2500000000");
+            assertThat(state.path("spendingCeiling").isNull()).isEqualTo(step[0] == null);
+            assertThat(state.path("spendingCeiling").asLong(0)).isEqualTo(step[0] == null ? 0L : (Long) step[0]);
+            assertThat(state.path("spendingLevel").asString()).isEqualTo(step[1]);
+            for (String session : new String[] {administrator, ordinary}) {
+                HttpResponse<String> answer = call("GET", SPENDING, session, null);
+                assertThat(answer.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+                assertThat(json(answer, 200)).isEqualTo(JSON.readTree("{\"ceilingReachedUntil\": "
+                        + (step[2] == null ? "null" : "\"" + step[2] + "\"") + "}"));
+            }
+        }
+    }
+
+    @Test
+    void theSpendingNeedsASessionAndAFailedReadIsAnError() throws Exception {
+        assertThat(json(call("GET", SPENDING, null, null), 401).path("code").asString()).isEqualTo("session.required");
+        String session = google("sub-outra", "outra@example.test", "outra");
+        usage.failing = true;
+        assertThat(call("GET", SPENDING, session, null).statusCode()).isEqualTo(500);
     }
 
     @Test

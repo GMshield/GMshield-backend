@@ -2943,6 +2943,35 @@ class IngestionFlowTest {
         assertThat(recordCounts(gm, system)).containsEntry("spell", 1L).containsEntry("rule", 0L);
     }
 
+    @Autowired
+    private io.github.gmshield.limits.data.InMemorySettingStore changedSettings;
+
+    /** Story 9.10. */
+    @Test
+    void aRecordsStepOfAnAllowlistedAccountGetsTheLightweightModelWhileTheCeilingIsReached() throws Exception {
+        Gm gm = allowlist(signUp());
+        Uploaded uploaded = upload(gm, pdf(MIB), "Livro.pdf", null);
+        StepRow passages = passagesStepAfterReading(uploaded, 2);
+        report(passages, claim(passages.jobId()), passagesReport(passage(1, "Um", "A"))
+                .replace("\"next\":[]", "\"next\":[" + recordsStep(1, 1) + "," + recordsStep(2, 2) + "]"));
+        StepRow before = offeredStep(uploaded.versionId());
+        JsonNode full = claimWithModel(before.jobId());
+        assertThat(full.path("model").path("tier").asString()).isEqualTo("full");
+        report(before, full, "{\"pipelineVersion\":\"2\",\"records\":[],\"next\":[]}");
+        java.time.LocalDate month = java.time.LocalDate.now(java.time.ZoneOffset.UTC).withDayOfMonth(1);
+        changedSettings.set("spending_ceiling", 1L);
+        usage.installationCosts.put(month, 10_000_000L);
+        try {
+            StepRow after = offeredStep(uploaded.versionId());
+
+            assertThat(claimWithModel(after.jobId()).path("model").path("tier").asString()).isEqualTo("lightweight");
+            assertThat(jobs.row(after.jobId()).modelTier()).isEqualTo("lightweight");
+        } finally {
+            changedSettings.rows.clear();
+            usage.installationCosts.clear();
+        }
+    }
+
     @Test
     void aRecordsStepClaimedWithoutTheProviderEndsAndOnlyItsPagesAreUnread() throws Exception {
         Gm gm = signUp();

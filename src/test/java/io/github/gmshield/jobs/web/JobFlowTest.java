@@ -183,6 +183,8 @@ class JobFlowTest extends HttpTestSupport {
     @Autowired
     io.github.gmshield.limits.data.InMemoryUsageStore usage;
     @Autowired
+    io.github.gmshield.limits.data.InMemorySettingStore settings;
+    @Autowired
     Accounts accounts;
     @Autowired
     InMemoryAccountStore accountRows;
@@ -228,6 +230,10 @@ class JobFlowTest extends HttpTestSupport {
 
     @AfterEach
     void releaseLog() {
+        settings.rows.clear();
+        settings.failing = false;
+        usage.failing = false;
+        usage.installationCosts.clear();
         root.detachAppender(logged);
         logged.stop();
     }
@@ -583,6 +589,109 @@ class JobFlowTest extends HttpTestSupport {
         assertThat(storage.row(id).state()).isEqualTo("failed");
         assertThat(storage.row(id).outcomeCode()).isEqualTo("job.provider_unavailable");
         assertThat(logText()).contains("\"errorType\":\"price_missing\"");
+    }
+
+    // ---- the spending ceiling (Story 9.10)
+
+    /** The month of {@link #START}, with a ceiling of one cent: 10,000,000 nano-dollars. */
+    private void spent(long nanos) {
+        usage.installationCosts.put(java.time.LocalDate.of(2026, 11, 1), nanos);
+        settings.set("spending_ceiling", 1L);
+    }
+
+    @Test
+    void theReachedCeilingGivesAnAllowlistedAccountsNextClaimTheLightweightModelRetriesIncluded() throws Exception {
+        UUID owner = TestAccounts.ordinary(accounts);
+        TestAccounts.allowlist(accounts, owner);
+        UUID id = createAs(owner, TEST_MODEL);
+        spent(9_999_999);
+        JsonNode first = json(claimStating(id, "{\"providers\":[\"azure-openai\"]}"));
+        assertThat(first.path("model").path("tier").asString()).isEqualTo("full");
+
+        // Crossed while the job runs: it keeps its model.
+        spent(10_000_000);
+        assertThat(List.of(storage.row(id).modelId(), storage.row(id).modelTier()))
+                .containsExactly("gpt-6.1-terra", "full");
+        assertThat(outcome(id, first.path("claimId").asString(), first.path("grant").asString(),
+                "{\"outcome\":\"failed\",\"code\":\"model.unavailable\"}").statusCode()).isEqualTo(204);
+
+        JsonNode second = json(claimStating(id, "{\"providers\":[\"azure-openai\"]}"));
+
+        assertThat(second.path("attempt").asInt()).isEqualTo(2);
+        assertThat(second.path("model").path("tier").asString()).isEqualTo("lightweight");
+        assertThat(second.path("model").path("model").asString()).isEqualTo("gpt-6-luna");
+        assertThat(List.of(storage.row(id).modelId(), storage.row(id).modelTier()))
+                .containsExactly("gpt-6-luna", "lightweight");
+        assertThat(accounts.sealedTier(owner)).contains("allowlisted");
+
+        // Raised: the next claim has the account's own tier.
+        settings.set("spending_ceiling", 2L);
+        UUID next = createAs(owner, TEST_MODEL);
+        assertThat(json(claimStating(next, "{\"providers\":[\"azure-openai\"]}")).path("model").path("tier").asString())
+                .isEqualTo("full");
+    }
+
+    @Test
+    void aJobClaimedBeforeTheCeilingIsReachedEndsOnItsModel() throws Exception {
+        UUID owner = TestAccounts.ordinary(accounts);
+        TestAccounts.allowlist(accounts, owner);
+        UUID id = createAs(owner, TEST_MODEL);
+        JsonNode claim = json(claimStating(id, "{\"providers\":[\"azure-openai\"]}"));
+        spent(10_000_000);
+
+        assertThat(outcome(id, claim.path("claimId").asString(), claim.path("grant").asString(),
+                "{\"outcome\":\"done\"}").statusCode()).isEqualTo(204);
+
+        assertThat(List.of(storage.row(id).state(), storage.row(id).modelId(), storage.row(id).modelTier()))
+                .containsExactly("done", "gpt-6.1-terra", "full");
+    }
+
+    @Test
+    void aCeilingOrCostThatCannotBeReadFailsTheClaimAndTheJobStaysOffered() throws Exception {
+        UUID owner = TestAccounts.ordinary(accounts);
+        TestAccounts.allowlist(accounts, owner);
+        UUID id = createAs(owner, TEST_MODEL);
+        settings.failing = true;
+        assertThat(claimStating(id, "{\"providers\":[\"azure-openai\"]}").statusCode()).isEqualTo(500);
+        settings.failing = false;
+        settings.set("spending_ceiling", 0L);
+        assertThat(claimStating(id, "{\"providers\":[\"azure-openai\"]}").statusCode()).isEqualTo(500);
+        settings.rows.clear();
+        usage.failing = true;
+        assertThat(claimStating(id, "{\"providers\":[\"azure-openai\"]}").statusCode()).isEqualTo(500);
+        usage.failing = false;
+        JobRow row = storage.row(id);
+        assertThat(row.state()).isEqualTo("offered");
+        assertThat(row.attempt()).isZero();
+        assertThat(row.modelTier()).isNull();
+
+        assertThat(json(claimStating(id, "{\"providers\":[\"azure-openai\"]}")).path("model").path("tier").asString())
+                .isEqualTo("full");
+    }
+
+    @Test
+    void withTheCeilingReachedAMissingAccountOrPriceStillGivesNoModelAndTheJobEndsFailed() throws Exception {
+        spent(10_000_000);
+        UUID owner = TestAccounts.ordinary(accounts);
+        TestAccounts.allowlist(accounts, owner);
+        UUID gone = createAs(UUID.randomUUID(), TEST_MODEL);
+        UUID unpriced = createAs(owner, TEST_MODEL);
+        assertProblem(claimStating(gone, "{\"providers\":[\"azure-openai\"]}"), 409, "job.not_offered");
+        List<io.github.gmshield.limits.data.PriceRow> all = List.copyOf(prices.rows);
+        prices.rows.removeIf(row -> row.model().equals("gpt-6-luna"));
+        try {
+            assertProblem(claimStating(unpriced, "{\"providers\":[\"azure-openai\"]}"), 409, "job.not_offered");
+        } finally {
+            prices.rows.clear();
+            prices.rows.addAll(all);
+        }
+
+        for (UUID id : List.of(gone, unpriced)) {
+            assertThat(storage.row(id).state()).isEqualTo("failed");
+            assertThat(storage.row(id).outcomeCode()).isEqualTo("job.provider_unavailable");
+        }
+        assertThat(logText()).contains("\"errorType\":\"account_unreadable\"")
+                .contains("\"errorType\":\"price_missing\"");
     }
 
     @Test

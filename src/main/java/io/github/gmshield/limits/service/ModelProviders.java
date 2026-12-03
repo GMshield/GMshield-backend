@@ -11,10 +11,11 @@ import org.springframework.stereotype.Service;
 
 /**
  * The model of each attempt of a job that calls one (Story 2.10, AD-18): the active provider, with its model for the tier
- * of the job's owner (Story 9.2): {@code full} for an allowlisted account, {@code lightweight} for an ordinary one. Asked
- * again at every claim, so a change of the account's tier, or of the setting (and a restart), applies from the next
- * claim. An owner whose account is missing or unreadable, or a model without a price, gets no model
- * ({@link ModelRefused}); there is no fallback.
+ * of the job's owner (Story 9.2): {@code full} for an allowlisted account, {@code lightweight} for an ordinary one, and
+ * {@code lightweight} for every account while the spending ceiling is reached (Story 9.10). Asked again at every claim, so
+ * a change of the account's tier, of the ceiling, or of the setting (and a restart), applies from the next claim. An owner
+ * whose account is missing or unreadable, or a model without a price, gets no model ({@link ModelRefused}); there is no
+ * fallback. A ceiling or a cost that cannot be read fails the claim, so the full model is never given by mistake.
  */
 @Service
 public class ModelProviders implements ModelChoices {
@@ -25,17 +26,20 @@ public class ModelProviders implements ModelChoices {
     private final ModelSettings settings;
     private final Accounts accounts;
     private final ModelPrices prices;
+    private final SpendingCeiling ceiling;
 
-    ModelProviders(ModelSettings settings, Accounts accounts, ModelPrices prices) {
+    ModelProviders(ModelSettings settings, Accounts accounts, ModelPrices prices, SpendingCeiling ceiling) {
         this.settings = settings;
         this.accounts = accounts;
         this.prices = prices;
+        this.ceiling = ceiling;
     }
 
     @Override
     public ModelChoice resolve(JobRef job) {
-        String tier = accounts.sealedTier(job.ownerId()).flatMap(ModelProviders::modelTier)
+        String own = accounts.sealedTier(job.ownerId()).flatMap(ModelProviders::modelTier)
                 .orElseThrow(() -> new ModelRefused(ACCOUNT_UNREADABLE));
+        String tier = ceiling.now().reached() ? ModelSettings.LIGHTWEIGHT : own;
         ModelChoice choice = new ModelChoice(settings.provider(), settings.model(tier), tier);
         if (prices.inForce(choice.provider(), choice.model()).isEmpty()) {
             throw new ModelRefused(PRICE_MISSING);

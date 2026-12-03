@@ -3078,9 +3078,21 @@ and nothing else).
     nothing.
   - **Refusals:** `request.stale_version` (409, `setting`), judged per setting. `request.invalid` (400, `setting`,
     `reason`): `not_whole`, `too_small`, `too_large`, `over_storage`, `under_file_size`, `never_reached`.
-  - The ceiling is stored only; Story 9.10 enforces it.
   - Rolling back: the frontend first (it requires contract 1.85.0), then the backend, which uses the start-up values
     again. Deploy the backend before the frontend.
+- **The spending ceiling (`limits`, Story 9.10, public contract 1.86.0).** `SpendingCeiling` compares the installation's AI
+  cost of the current UTC month with the `spending_ceiling` setting. Both are read at each check; nothing is kept.
+  - **Levels:** `none` (no ceiling), `normal`, `warning` from 80%, `reached` from 100%, in whole nano-dollars.
+  - **While reached,** every claim of a job that calls a model gets the `lightweight` tier, whatever the account's tier,
+    until the next UTC month or a raised or removed ceiling. A job already claimed keeps its model, and the lightweight
+    model still costs money, so spending can pass the ceiling. The ceiling never refuses use.
+  - **It saves only if the lightweight model is cheaper.** The default is `gpt-6.1-terra` for both tiers. Set
+    `GMSHIELD_MODEL_AZURE_OPENAI_LIGHTWEIGHT=gpt-6-luna` (its Azure deployment must exist) for the ceiling to save.
+  - A ceiling or cost that cannot be read fails the claim (500) and the job stays offered.
+  - `GET /api/v1/spending` (any signed-in account) answers `ceilingReachedUntil`, the end of the month, or null when not
+    reached. `GET /api/v1/administration/server` adds `spendingCeiling` (US dollar cents, or null) and `spendingLevel`.
+  - Rolling back: the frontend first (it requires contract 1.86.0), then the backend, which ignores the ceiling again (no
+    migration). Deploy the backend before the frontend.
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.

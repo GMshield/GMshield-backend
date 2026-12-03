@@ -33,8 +33,6 @@ class UsageFiguresTest {
         limits.questions.put(new AccountDay(owner, DECEMBER), 50);
         usage.accountCosts.put(new AccountMonth(owner, NOVEMBER), 5L);
         usage.accountCosts.put(new AccountMonth(owner, DECEMBER), 7L);
-        usage.installationCosts.put(NOVEMBER, 11L);
-        usage.installationCosts.put(DECEMBER, 13L);
         StoredBytes stored = account -> 0L;
         StaticListableBeanFactory beans = new StaticListableBeanFactory();
         beans.addBean("stored", stored);
@@ -45,6 +43,5 @@ class UsageFiguresTest {
                 beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class));
 
         assertThat(figures.ofAccounts(List.of(owner)).get(owner)).isEqualTo(new UsageFigures.Figures(0, 3, 7));
-        assertThat(figures.installationCostNanos()).isEqualTo(13);
     }
 }
