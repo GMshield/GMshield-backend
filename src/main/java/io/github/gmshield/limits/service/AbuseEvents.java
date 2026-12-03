@@ -12,6 +12,7 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -137,8 +138,9 @@ public class AbuseEvents {
         TransactionTemplate reading = new TransactionTemplate(transactions.getObject());
         reading.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         reading.setReadOnly(true);
-        Optional<Account> account = reading.execute(status -> accounts.sealed(accountId));
-        return account != null && account.filter(AbuseEvents::counts).isPresent();
+        Optional<Account> account = Objects.requireNonNull(reading.execute(status -> accounts.sealed(accountId)),
+                "a read answers");
+        return account.filter(AbuseEvents::counts).isPresent();
     }
 
     private Instant now() {
