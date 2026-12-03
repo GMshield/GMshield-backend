@@ -11,7 +11,9 @@
  * rows and cost totals. From Story 9.3 it counts the use of each account and refuses what passes a limit of an ordinary
  * one ({@link io.github.gmshield.limits.service.UsageLimits}). {@code materials} and {@code conversations} call it, and it
  * never depends on them: how much an owner stores comes through its own
- * {@link io.github.gmshield.limits.service.StoredBytes}, which {@code materials} implements.
+ * {@link io.github.gmshield.limits.service.StoredBytes}, which {@code materials} implements. From Story 9.4 it counts the
+ * requests of each account and each visitor address and refuses those above the rate ({@link
+ * io.github.gmshield.limits.service.RequestRates}, at the request edge {@code limits.web.RequestRateFilter}).
  */
 @org.springframework.modulith.ApplicationModule(displayName = "Limits",
         allowedDependencies = {"shared :: service", "accounts :: service", "jobs :: service", "library :: service"})
