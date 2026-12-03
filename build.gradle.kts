@@ -110,6 +110,9 @@ val integrationTestTask = tasks.register<Test>("integrationTest") {
     testClassesDirs = integrationTest.output.classesDirs
     classpath = integrationTest.runtimeClasspath
     useJUnitPlatform()
+    // Each cached Spring context holds its own pool of 10 database connections, and PostgreSQL allows 100: without this
+    // limit the suite ran out of them (Story 9.1). At most 8 stay open, as in `test`.
+    systemProperty("spring.test.context.cache.maxSize", "8")
     // Every run talks to the services: never up to date, never taken from the build cache.
     outputs.upToDateWhen { false }
     testLogging {

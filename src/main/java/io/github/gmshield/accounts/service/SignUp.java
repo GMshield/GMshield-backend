@@ -7,6 +7,7 @@ import io.github.gmshield.audit.service.AuditLog;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.shared.service.ApiException;
+import io.github.gmshield.shared.service.EmailAddresses;
 import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
 import io.github.gmshield.vault.service.Vault;
@@ -18,7 +19,6 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -65,19 +65,8 @@ public class SignUp {
     static final String TOKEN_PURPOSE = "account-confirmation";
     static final String PENDING_PURPOSE = "sign-up-pending";
     static final String AUDIT_CONFIRMED = "account.confirmed";
-    /**
-     * One plain addr-spec in printable ASCII: a local part of dot-separated runs of RFC 5322 atext (no leading,
-     * trailing or doubled dot), one "@", and a domain of at least two labels of letters, digits and hyphens. No space,
-     * quote, comment, literal, display name or non-ASCII character can reach the mail library (Gmail's SMTP would
-     * refuse one after the account was committed). Possessive quantifiers keep the match linear.
-     */
-    private static final Pattern EMAIL = Pattern.compile(
-            "[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]++(?:\\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]++)*+"
-                    + "@(?:[A-Za-z0-9-]++\\.)++[A-Za-z0-9-]++");
-    private static final int LOCAL_PART_MAX_LENGTH = 64;
     /** At most 4 UTF-16 units per code point of the longest accepted password, with room to spare. */
     static final int CONFIRM_PASSWORD_MAX_CHARS = 4 * PasswordRules.MAX_LENGTH;
-    private static final int EMAIL_MAX_LENGTH = 254;
     private static final Logger log = LoggerFactory.getLogger(SignUp.class);
 
     private final boolean open;
@@ -94,12 +83,13 @@ public class SignUp {
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final Clock clock;
     private final Guard guard;
+    private final FirstAdministrator firstAdministrator;
 
     @SuppressWarnings("java:S107") // the collaborators of one flow, each used by it
     SignUp(@Value("${gmshield.sign-up.password:false}") String open, Accounts accounts, PasswordRules passwords,
            AccountConfirmationStore confirmations, SignUpPendingStore pendings, AccountMails mails, Mailer mailer, Sessions sessions, Library library,
            AuditLog audit, Vault vault, ObjectProvider<PlatformTransactionManager> transactions,
-           ObjectProvider<Clock> clock, Guard guard) {
+           ObjectProvider<Clock> clock, Guard guard, FirstAdministrator firstAdministrator) {
         this.open = switchOn(open);
         this.accounts = accounts;
         this.passwords = passwords;
@@ -114,6 +104,7 @@ public class SignUp {
         this.transactions = transactions;
         this.clock = clock.getIfAvailable(Clock::systemUTC);
         this.guard = guard;
+        this.firstAdministrator = firstAdministrator;
     }
 
     /** Whether password sign-up is open (the switch {@code GMSHIELD_PASSWORD_SIGN_UP}). */
@@ -325,13 +316,14 @@ public class SignUp {
                         status.setRollbackOnly();
                         return refused("account_changed");
                     }
-                    audit.append(AUDIT_CONFIRMED, accountId, Map.of("sealVersion", account.get().sealVersion()));
+                    audit.appendBy(accountId, AUDIT_CONFIRMED, accountId,
+                            Map.of("sealVersion", account.get().sealVersion()));
                     return account;
                 }));
         if (confirmed.isEmpty()) {
             throw new ApiException(AccountProblems.CONFIRMATION_INVALID);
         }
-        return sessions.start(confirmed.get());
+        return sessions.start(firstAdministrator.considered(confirmed.get()));
     }
 
     /**
@@ -388,8 +380,7 @@ public class SignUp {
     }
 
     static boolean validAddress(String address) {
-        return address.length() <= EMAIL_MAX_LENGTH && EMAIL.matcher(address).matches()
-                && address.indexOf('@') <= LOCAL_PART_MAX_LENGTH;
+        return EmailAddresses.valid(address);
     }
 
     private static boolean unconfirmed(Account account) {

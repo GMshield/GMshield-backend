@@ -109,7 +109,8 @@ public class AccountSettings {
                         status.setRollbackOnly();
                         return done;
                     }
-                    audit.append(AUDIT_PASSWORD_CHANGED, accountId, Map.of("sealVersion", done.get().sealVersion()));
+                    audit.appendBy(accountId, AUDIT_PASSWORD_CHANGED, accountId,
+                            Map.of("sealVersion", done.get().sealVersion()));
                     return done;
                 })), "a change decides");
         if (changed.isEmpty()) {

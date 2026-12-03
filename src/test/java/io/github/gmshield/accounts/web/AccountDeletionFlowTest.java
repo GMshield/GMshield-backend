@@ -188,6 +188,7 @@ class AccountDeletionFlowTest {
         assertThat(audit.rows).anySatisfy(row -> {
             assertThat(row.action()).isEqualTo("account.deletion_requested");
             assertThat(row.accountId()).isEqualTo(gm.id());
+            assertThat(row.actorId()).isEqualTo(gm.id());
         });
         // Every job of the account was cancelled in the same transaction.
         assertThat(unended).allSatisfy(id -> assertThat(jobs.row(id).state()).isEqualTo("cancelled"));

@@ -66,11 +66,13 @@ public class PasswordRecovery {
     private final Vault vault;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final Guard guard;
+    private final FirstAdministrator firstAdministrator;
 
     @SuppressWarnings("java:S107") // the collaborators of one flow, each used by it
     PasswordRecovery(SignUp signUp, Accounts accounts, PasswordRules passwords, RecoveryStore links,
                      AccountConfirmationStore confirmations, AccountMails mails, Mailer mailer, Sessions sessions,
-                     AuditLog audit, Vault vault, ObjectProvider<PlatformTransactionManager> transactions, Guard guard) {
+                     AuditLog audit, Vault vault, ObjectProvider<PlatformTransactionManager> transactions, Guard guard,
+                     FirstAdministrator firstAdministrator) {
         this.signUp = signUp;
         this.accounts = accounts;
         this.passwords = passwords;
@@ -83,6 +85,7 @@ public class PasswordRecovery {
         this.vault = vault;
         this.transactions = transactions;
         this.guard = guard;
+        this.firstAdministrator = firstAdministrator;
     }
 
     /** Whether recovery exists: exactly while password sign-up is open. */
@@ -186,9 +189,9 @@ public class PasswordRecovery {
                     Map<String, Object> details = Map.of("sealVersion", account.sealVersion());
                     if (changed.get().wasUnconfirmed()) {
                         confirmations.deleteByAccount(accountId);
-                        audit.append(SignUp.AUDIT_CONFIRMED, accountId, details);
+                        audit.appendBy(accountId, SignUp.AUDIT_CONFIRMED, accountId, details);
                     }
-                    audit.append(AUDIT_PASSWORD_RESET, accountId, details);
+                    audit.appendBy(accountId, AUDIT_PASSWORD_RESET, accountId, details);
                     return Optional.of(account);
                 })), "a reset decides");
         if (reset.isEmpty()) {
@@ -199,7 +202,7 @@ public class PasswordRecovery {
         guard.accountReset(reset.get());
         log.atInfo().addKeyValue("accountId", accountId).addKeyValue("sealVersion", reset.get().sealVersion())
                 .addKeyValue("sessionsEnded", ended).log("password_recovery.reset");
-        return sessions.start(reset.get());
+        return sessions.start(firstAdministrator.considered(reset.get()));
     }
 
     /** The link of a token, when it can still be used: present, and its account recoverable at the same seal version. */

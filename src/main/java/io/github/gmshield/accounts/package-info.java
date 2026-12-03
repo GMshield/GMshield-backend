@@ -5,8 +5,8 @@
  * is written to {@code audit} (Story 1.10). A first sign-in creates the account and its starter library
  * ({@code library}) in one transaction, and the library routes take their owner from the session here
  * (Story 1.11). Password sign-up confirms its address through a one-use link sent by mail, and its passwords
- * are hashed through {@code vault} (Story 8.1). The only module that changes an account's tier, state or
- * credentials (AD-20).
+ * are hashed through {@code vault} (Story 8.1). The configured first administrator joins the allowlist here
+ * (Story 9.1). The only module that changes an account's tier, state or credentials (AD-20).
  */
 @org.springframework.modulith.ApplicationModule(displayName = "Accounts",
         allowedDependencies = {"shared :: service", "vault :: service", "audit :: service", "library :: service"})

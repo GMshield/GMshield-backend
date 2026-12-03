@@ -79,6 +79,13 @@ public record AccountRow(
                 language, theme);
     }
 
+    /** A copy with another tier, seal version and seal (Story 9.1). */
+    public AccountRow withTier(String newTier, int newSealVersion, byte[] newSeal) {
+        return new AccountRow(id, newTier, state, confirmed, googleId, googleIdFingerprint, email, emailFingerprint,
+                username, usernameFingerprint, passwordHash, termsVersion, termsAcceptedAt, newSealVersion, newSeal,
+                language, theme);
+    }
+
     /** A copy with another password hash, state, confirmed flag, seal version and seal (Story 8.3: a recovery). */
     public AccountRow withPassword(String newPasswordHash, String newState, boolean newConfirmed, int newSealVersion,
                                    byte[] newSeal) {

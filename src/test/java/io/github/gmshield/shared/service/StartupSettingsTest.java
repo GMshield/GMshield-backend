@@ -37,6 +37,25 @@ class StartupSettingsTest {
     }
 
     @Test
+    void theFirstAdministratorIsOptionalAndAMalformedAddressIsRefusedInBothModesWithoutBeingPrinted() {
+        for (Map<String, String> mode : java.util.List.of(production(), Map.of("GMSHIELD_MODE", "test"))) {
+            Map<String, String> environment = new HashMap<>(mode);
+            for (String accepted : new String[] {"", "  ", "dona@example.test", " Dona.Mesa+gm@Example.test "}) {
+                environment.put("GMSHIELD_FIRST_ADMINISTRATOR", accepted);
+                assertThat(StartupSettings.check(environment).refused()).as(accepted).isFalse();
+            }
+            for (String malformed : new String[] {"dona", "dona@", "@example.test", "dona@example", "a b@example.test",
+                "Dona <dona@example.test>", "dona@example.test,outra@example.test", "a".repeat(65) + "@example.test"}) {
+                environment.put("GMSHIELD_FIRST_ADMINISTRATOR", malformed);
+                StartupSettings settings = StartupSettings.check(environment);
+                assertThat(settings.refusedSettings()).as(malformed).containsExactly("GMSHIELD_FIRST_ADMINISTRATOR");
+                assertThat(settings.refusalReason()).isEqualTo("setting.invalid");
+                assertThat(settings.refusalLine()).doesNotContain(malformed);
+            }
+        }
+    }
+
+    @Test
     void outsideTestModeAMissingDatabasePasswordIsRefusedAndNamed() {
         Map<String, String> environment = production();
         environment.remove("GMSHIELD_DB_PASSWORD");

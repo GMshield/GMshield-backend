@@ -60,10 +60,12 @@ public class EmailChange {
     private final Vault vault;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final Guard guard;
+    private final FirstAdministrator firstAdministrator;
 
     @SuppressWarnings("java:S107") // the collaborators of one flow, each used by it
     EmailChange(Accounts accounts, EmailChangeStore links, AccountMails mails, Mailer mailer, AuditLog audit, Vault vault,
-                ObjectProvider<PlatformTransactionManager> transactions, Guard guard) {
+                ObjectProvider<PlatformTransactionManager> transactions, Guard guard,
+                FirstAdministrator firstAdministrator) {
         this.accounts = accounts;
         this.links = links;
         this.mails = mails;
@@ -72,6 +74,7 @@ public class EmailChange {
         this.vault = vault;
         this.transactions = transactions;
         this.guard = guard;
+        this.firstAdministrator = firstAdministrator;
     }
 
     /**
@@ -160,7 +163,7 @@ public class EmailChange {
                         status.setRollbackOnly();
                         return refused("account_changed");
                     }
-                    audit.append(AUDIT_EMAIL_CHANGED, accountId,
+                    audit.appendBy(accountId, AUDIT_EMAIL_CHANGED, accountId,
                             Map.of("sealVersion", changed.get().account().sealVersion()));
                     return changed;
                 })), "a confirmation decides");
@@ -170,6 +173,7 @@ public class EmailChange {
         Account after = confirmed.get().account();
         log.atInfo().addKeyValue("accountId", accountId).addKeyValue("sealVersion", after.sealVersion())
                 .log("email_change.confirmed");
+        firstAdministrator.considered(after);
         Language language = after.language() == null ? requestLanguage
                 : Language.fromTag(after.language()).orElse(requestLanguage);
         mailer.send(mails.emailChanged(confirmed.get().previousEmail(), after.username(), language));

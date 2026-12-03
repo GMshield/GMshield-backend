@@ -4,13 +4,17 @@ import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.AccountStore;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.vault.service.Binding;
+import io.github.gmshield.vault.service.IntegrityException;
 import io.github.gmshield.vault.service.Vault;
 import java.nio.ByteBuffer;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.HexFormat;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.UUID;
@@ -166,6 +170,87 @@ public class Accounts {
     /** The account with this id, if one exists; its seal checked. */
     public Optional<Account> byId(UUID id) {
         return store.findById(id).map(this::open);
+    }
+
+    /**
+     * The current usernames of these accounts, for display (Story 9.1: the audit log). An account that is gone or being
+     * deleted (its names are free already) is left out. Nothing is granted from this read, so the seals are not checked:
+     * one row changed by hand must not hide the audit log. A username that cannot be decrypted is left out and logged by
+     * the vault.
+     */
+    public Map<UUID, String> usernames(Collection<UUID> ids) {
+        Map<UUID, String> usernames = new HashMap<>();
+        for (AccountRow row : store.findByIds(ids)) {
+            if (Account.STATE_DELETING.equals(row.state())) {
+                continue;
+            }
+            try {
+                usernames.put(row.id(), vault.decryptText(binding(FIELD_USERNAME, row.id()), row.username()));
+            } catch (IntegrityException unreadable) {
+                log.atWarn().addKeyValue("accountId", row.id()).log("account.username_unreadable");
+            }
+        }
+        return usernames;
+    }
+
+    /** The id of the account with this username, whatever its case (Story 9.1); nothing else is read, so no seal either. */
+    public Optional<UUID> idOfUsername(String username) {
+        if (!Usernames.valid(username)) {
+            return Optional.empty();
+        }
+        return store.findByUsernameFingerprint(usernameFingerprint(username)).map(AccountRow::id);
+    }
+
+    /** Holds back every other change of who is on the allowlist until the transaction ends (Story 9.1). */
+    void lockAllowlist() {
+        store.lockTiers();
+    }
+
+    /**
+     * The accounts on the allowlist, each with its seal checked (Story 9.1). A row whose seal fails (a tier edited by
+     * hand) is logged and never counts, nor does an account being deleted.
+     */
+    List<Account> allowlisted() {
+        List<Account> found = new ArrayList<>();
+        for (AccountRow row : store.findByTier(Account.TIER_ALLOWLISTED)) {
+            try {
+                Account account = open(row);
+                if (!Account.STATE_DELETING.equals(account.state())) {
+                    found.add(account);
+                }
+            } catch (IntegrityException tampered) {
+                log.atWarn().addKeyValue("accountId", row.id()).log("account.allowlisted_not_counted");
+            }
+        }
+        return found;
+    }
+
+    /**
+     * Puts the account {@code id} on the allowlist (Story 9.1) if it is still at {@code expectedSealVersion}, ordinary,
+     * {@code active} and confirmed: it is sealed again at the next seal version, so every session must renew. Empty when
+     * it is not, or another change came first. The caller audits it in the same transaction.
+     */
+    Optional<Account> allowlist(UUID id, int expectedSealVersion) {
+        Optional<AccountRow> found = store.findById(id);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        AccountRow current = found.get();
+        Account checked = open(current);
+        if (checked.sealVersion() != expectedSealVersion || !Account.TIER_ORDINARY.equals(checked.tier())
+                || !checked.active() || !checked.confirmed()) {
+            return Optional.empty();
+        }
+        int sealVersion = checked.sealVersion() + 1;
+        AccountRow changed = current.withTier(Account.TIER_ALLOWLISTED, sealVersion,
+                seal(id, Account.TIER_ALLOWLISTED, current.state(), current.googleIdFingerprint(),
+                        current.usernameFingerprint(), current.emailFingerprint(), current.confirmed(), sealVersion,
+                        current.passwordHash()));
+        if (!store.updateTier(changed, checked.sealVersion())) {
+            return Optional.empty();
+        }
+        log.atInfo().addKeyValue("accountId", id).addKeyValue("sealVersion", sealVersion).log("account.allowlisted");
+        return Optional.of(open(changed));
     }
 
     /** The Google id and the email address encrypted for an account that does not exist yet. */

@@ -522,8 +522,12 @@ class PasswordRecoveryFlowTest {
         return vault.fingerprint("account", "email", email.toLowerCase(Locale.ROOT));
     }
 
+    /** The details of the account's entries of this action, each naming the account as its actor (Story 9.1). */
     private List<String> audited(String action, UUID accountId) {
-        return audit.rows.stream().filter(row -> row.action().equals(action) && accountId.equals(row.accountId()))
+        List<AuditRow> found = audit.rows.stream()
+                .filter(row -> row.action().equals(action) && accountId.equals(row.accountId())).toList();
+        assertThat(found).allSatisfy(row -> assertThat(row.actorId()).as(action).isEqualTo(accountId));
+        return found.stream()
                 .map(row -> row.details().replace(" ", "")).toList();
     }
 
