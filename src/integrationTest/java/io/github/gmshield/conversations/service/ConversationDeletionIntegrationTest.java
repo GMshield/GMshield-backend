@@ -3,6 +3,8 @@ package io.github.gmshield.conversations.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.artifacts.service.Artifacts;
 import io.github.gmshield.jobs.service.JobClaims;
 import io.github.gmshield.library.service.Language;
@@ -53,6 +55,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @ActiveProfiles("test-mode")
 class ConversationDeletionIntegrationTest {
 
+    @Autowired
+    private Accounts accounts;
     @Autowired
     private Library library;
     @Autowired
@@ -174,7 +178,7 @@ class ConversationDeletionIntegrationTest {
         Owner b = owner();
         Conversations.Asked asked = as(b.id(), () -> conversations.ask(b.campaign(), "Quanto dano?", null, Area.RULES));
         UUID job = jdbc.sql("select job_id from turn where id = ?").param(asked.turnId()).query(UUID.class).single();
-        JobClaims.Claim claim = claims.claim(job, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(job);
 
         assertThat(as(b.id(), () -> conversations.delete(asked.conversationId()))).isTrue();
 
@@ -366,5 +370,12 @@ class ConversationDeletionIntegrationTest {
 
     private static <T> T as(UUID owner, Callable<T> work) throws Exception {
         return OwnerContext.callAs(owner, work::call);
+    }
+
+    /** A claim of a job that calls a model: its owner needs an account, whose tier picks the model (Story 9.2). */
+    private JobClaims.Claim modelClaim(UUID jobId) {
+        TestAccounts.ordinary(accounts, jdbc.sql("select owner_id from job where id = ?").param(jobId)
+                .query(UUID.class).single());
+        return claims.claim(jobId, null, List.of("azure-openai"));
     }
 }

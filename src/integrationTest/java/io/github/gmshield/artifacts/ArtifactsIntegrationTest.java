@@ -3,6 +3,8 @@ package io.github.gmshield.artifacts;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.GmshieldApplication;
 import io.github.gmshield.artifacts.data.ArtifactIndexStore;
 import io.github.gmshield.artifacts.data.ArtifactShareStore;
@@ -166,6 +168,8 @@ class ArtifactsIntegrationTest {
 
     private static final String KAEL = "Espada de Kael";
 
+    @Autowired
+    private Accounts accounts;
     @Autowired
     private Library library;
     @Autowired
@@ -592,7 +596,7 @@ class ArtifactsIntegrationTest {
         // An answer of the campaign lists it among the campaign tier's sources and reads it as a campaign record.
         UUID turn = as(a.id(), () -> conversations.ask(a.campaign(), "O que faz a Espada de Kael?")).turnId();
         UUID answerJob = jdbc.sql("select job_id from turn where id = ?").param(turn).query(UUID.class).single();
-        JobClaims.Claim answer = claims.claim(answerJob, null, List.of("azure-openai"));
+        JobClaims.Claim answer = modelClaim(answerJob);
         assertThat(answer.input().path("tiers").get(0).path("sources").toString()).contains(created.toString());
         List<JobRecord> records = recordReads.read(answerJob, answer.claimId(), answer.grant(), List.of(created));
         assertThat(records).singleElement().satisfies(record -> {
@@ -1063,7 +1067,7 @@ class ArtifactsIntegrationTest {
         // An answer of the campaign reads the marks on both sides.
         UUID turn = as(a.id(), () -> conversations.ask(a.campaign(), "Como funciona a Bola de Fogo?")).turnId();
         UUID answerJob = jdbc.sql("select job_id from turn where id = ?").param(turn).query(UUID.class).single();
-        JobClaims.Claim answer = claims.claim(answerJob, null, List.of("azure-openai"));
+        JobClaims.Claim answer = modelClaim(answerJob);
         List<JobRecord> read = recordReads.read(answerJob, answer.claimId(), answer.grant(),
                 List.of(house, fireball.id()));
         assertThat(read).extracting(JobRecord::id, JobRecord::overrides, JobRecord::overriddenBy).containsExactly(
@@ -1634,7 +1638,7 @@ class ArtifactsIntegrationTest {
         UUID job = jdbc.sql("select job_id from rule_check where id = ?").param(check).query(UUID.class).single();
 
         // The worker: the input holds the rule, its grant reads the rule record and never the checked artifact.
-        JobClaims.Claim claim = claims.claim(job, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(job);
         assertThat(claim.input().path("rule").path("name").asString()).isEqualTo("Sem ataques de oportunidade");
         assertThat(claim.input().path("tiers").toString()).doesNotContain(house.toString())
                 .contains(opportunity.versionId().toString());
@@ -1769,7 +1773,7 @@ class ArtifactsIntegrationTest {
         UUID job = jdbc.sql("select job_id from balance_check where id = ?").param(check).query(UUID.class).single();
 
         // The worker: the input holds the content and its type, its grant reads items and never a spell or itself.
-        JobClaims.Claim claim = claims.claim(job, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(job);
         assertThat(claim.input().path("content").path("name").asString()).isEqualTo("Espada +3");
         assertThat(claim.input().path("recordType").asString()).isEqualTo("item");
         assertThat(claim.input().path("tiers").toString()).doesNotContain(sword.toString());
@@ -2108,5 +2112,12 @@ class ArtifactsIntegrationTest {
 
     private static <T> T as(UUID owner, Callable<T> work) throws Exception {
         return OwnerContext.callAs(owner, work::call);
+    }
+
+    /** A claim of a job that calls a model: its owner needs an account, whose tier picks the model (Story 9.2). */
+    private JobClaims.Claim modelClaim(UUID jobId) {
+        TestAccounts.ordinary(accounts, jdbc.sql("select owner_id from job where id = ?").param(jobId)
+                .query(UUID.class).single());
+        return claims.claim(jobId, null, List.of("azure-openai"));
     }
 }

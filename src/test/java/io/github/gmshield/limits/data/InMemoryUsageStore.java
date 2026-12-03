@@ -1,13 +1,25 @@
 package io.github.gmshield.limits.data;
 
 import io.github.gmshield.shared.data.RollbackUndo;
+import java.time.LocalDate;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
-/** {@code model_call_usage} in memory, for tests that run without PostgreSQL: one row per call id, undone on rollback. */
+/**
+ * {@code model_call_usage} and the monthly totals in memory, for tests that run without PostgreSQL: one row per call id,
+ * undone on rollback.
+ */
 public class InMemoryUsageStore implements UsageStore {
 
-    public final Map<java.util.UUID, UsageRow> rows = new ConcurrentHashMap<>();
+    /** An account's month. */
+    public record AccountMonth(UUID ownerId, LocalDate month) {
+    }
+
+    public final Map<UUID, UsageRow> rows = new ConcurrentHashMap<>();
+    public final Map<AccountMonth, Long> accountCosts = new ConcurrentHashMap<>();
+    public final Map<LocalDate, Long> installationCosts = new ConcurrentHashMap<>();
 
     @Override
     public boolean insertOnce(UsageRow row) {
@@ -19,10 +31,30 @@ public class InMemoryUsageStore implements UsageStore {
     }
 
     @Override
-    public int deleteOwner(java.util.UUID ownerId) {
-        java.util.List<UsageRow> gone = rows.values().stream().filter(row -> row.ownerId().equals(ownerId)).toList();
+    public void addCost(UUID ownerId, LocalDate month, long costNanos) {
+        AccountMonth account = new AccountMonth(ownerId, month);
+        accountCosts.merge(account, costNanos, Math::addExact);
+        installationCosts.merge(month, costNanos, Math::addExact);
+        RollbackUndo.onRollback(() -> {
+            accountCosts.computeIfPresent(account, (key, total) -> total - costNanos);
+            installationCosts.computeIfPresent(month, (key, total) -> total - costNanos);
+        });
+    }
+
+    @Override
+    public int deleteOwner(UUID ownerId) {
+        List<UsageRow> gone = rows.values().stream().filter(row -> row.ownerId().equals(ownerId)).toList();
         gone.forEach(row -> rows.remove(row.callId()));
         RollbackUndo.onRollback(() -> gone.forEach(row -> rows.put(row.callId(), row)));
+        return gone.size();
+    }
+
+    @Override
+    public int deleteTotals(UUID ownerId) {
+        Map<AccountMonth, Long> gone = new ConcurrentHashMap<>(accountCosts);
+        gone.keySet().removeIf(key -> !key.ownerId().equals(ownerId));
+        accountCosts.keySet().removeAll(gone.keySet());
+        RollbackUndo.onRollback(() -> accountCosts.putAll(gone));
         return gone.size();
     }
 }

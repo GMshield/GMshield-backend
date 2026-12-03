@@ -3,6 +3,8 @@ package io.github.gmshield.materials.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.conversations.service.Conversations;
 import io.github.gmshield.jobs.service.JobClaims;
 import io.github.gmshield.jobs.service.JobPassage;
@@ -59,6 +61,8 @@ import tools.jackson.databind.JsonNode;
 @ActiveProfiles("test-mode")
 class ScopeSettingsIntegrationTest {
 
+    @Autowired
+    private Accounts accounts;
     @Autowired
     private Library library;
     @Autowired
@@ -155,7 +159,7 @@ class ScopeSettingsIntegrationTest {
         change(a, 0, true, true, true, false, List.of());
 
         UUID firstTurn = as(a.id(), () -> conversations.ask(a.campaign(), "Quanto dano?")).turnId();
-        JobClaims.Claim first = claims.claim(jobOf(firstTurn), null, List.of("azure-openai"));
+        JobClaims.Claim first = modelClaim(jobOf(firstTurn));
         change(a, 1, true, true, false, false, List.of(own.materialId()));
         UUID secondTurn = as(a.id(), () -> conversations.ask(a.campaign(), "E o alcance?")).turnId();
 
@@ -172,7 +176,7 @@ class ScopeSettingsIntegrationTest {
                 List.of(own.passageId(), ofSibling.passageId()));
         assertThat(read).extracting(JobPassage::tier).containsExactly("campaign", "other");
         // The second turn has the new one: the other tier off, its own material off.
-        JobClaims.Claim second = claims.claim(jobOf(secondTurn), null, List.of("azure-openai"));
+        JobClaims.Claim second = modelClaim(jobOf(secondTurn));
         JsonNode tiers = second.input().path("tiers");
         assertThat(tiers.get(0).path("sources").isEmpty()).isTrue();
         assertThat(tiers.get(2).path("tier").asString()).isEqualTo("other");
@@ -271,5 +275,12 @@ class ScopeSettingsIntegrationTest {
 
     private static <T> T as(UUID owner, Callable<T> work) throws Exception {
         return OwnerContext.callAs(owner, work::call);
+    }
+
+    /** A claim of a job that calls a model: its owner needs an account, whose tier picks the model (Story 9.2). */
+    private JobClaims.Claim modelClaim(UUID jobId) {
+        TestAccounts.ordinary(accounts, jdbc.sql("select owner_id from job where id = ?").param(jobId)
+                .query(UUID.class).single());
+        return claims.claim(jobId, null, List.of("azure-openai"));
     }
 }

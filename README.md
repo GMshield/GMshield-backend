@@ -2772,9 +2772,32 @@ below; it may use `shared`, `accounts` and `audit`, and nothing else).
   provider's model id per tier (`GMSHIELD_MODEL_<AZURE_OPENAI|ANTHROPIC|OPENAI>_<FULL|LIGHTWEIGHT>`; Azure's are
   deployment names). An unknown provider, or a missing or invalid id (`[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`) of the
   active one, stops the start with `setting.invalid` naming only the variables; the other providers' ids are not
-  read. `ModelProviders` (`jobs.service.ModelChoices`) resolves `(provider, model, tier)` for an attempt: every job
-  uses the `full` tier until Epic 9. There is no fallback provider, no price and no usage here (Story 9.2). The
-  keys are the worker's: the backend holds none.
+  read. `ModelProviders` (`jobs.service.ModelChoices`) resolves `(provider, model, tier)` for an attempt: the
+  tier follows the owner's account (Story 9.2, below). There is no fallback provider. The keys are the worker's: the
+  backend holds none.
+- **Model tiers and the cost of use (`limits`, Story 9.2, V65).**
+  - **Tier.** At every claim of a job that calls a model, `ModelProviders` reads the tier of the owner's account, its
+    seal checked (`Accounts.sealedTier`): `ordinary` gets the `lightweight` model, `allowlisted` the `full` one. A
+    change of tier applies from the next claim. If the account is missing or unreadable, or the model has no price, no
+    model is given and no attempt is used: the job ends `failed` with `job.provider_unavailable`, and the `job.failed`
+    line's `errorType` says `account_unreadable` or `price_missing`.
+  - **Prices.** `model_price` holds whole nano-dollars per token by provider, model and first UTC day (1 USD per million
+    tokens is 1000), for input, cache read, cache write and output. The latest row that has started is in force. The
+    backend does not start when the active provider has no price for the model of a tier
+    (`setting.invalid: no price for <provider> <model>`). V65 seeds `azure-openai` `gpt-6.1-terra` and `gpt-6-luna`;
+    Anthropic and OpenAI have none, so add a row before selecting one.
+  - **To add a price,** write a new migration that inserts a row with a new `starts_on`. Rows are never changed: V65
+    revokes `update`, `delete` and `truncate` from the application's database account (a superuser, as in test mode,
+    ignores that). A correction is a row with a later day.
+  - **Cost.** Each call is priced when it is recorded (`model_call_usage.cost_nanos`): uncached input (input less cache
+    reads and writes, never below zero), cache reads, cache writes and output, each at its rate. Output includes the
+    reasoning. Estimated usage is priced too. Usage without a price is refused. A call above 272,000 input tokens is
+    logged as `model.long_input`, because Azure may charge it more than the stored rate.
+  - **Totals.** `account_month_cost` and `installation_month_cost` hold the cost per UTC month. They change in the
+    transaction that stores the usage, just before it commits. An account's deletion removes its usage rows and totals;
+    the installation's total stays.
+  - V65 also prices the calls stored before it. A call whose model has no price keeps a null cost and is in no total.
+    Rolling back: see the note in V65.
 - **Ask a question (`conversations`, Story 2.4, public contract 1.11.0, internal contract 1.10.0).** The tenth module;
   it may use `shared`, `jobs`, `scope`, `library` and `vault`. `/api/v1/conversations/**` and `/api/v1/turns/**` join
   the library routes (`LibraryOwnerFilter`): the session's account is the owner.
@@ -2815,7 +2838,7 @@ below; it may use `shared`, `accounts` and `audit`, and nothing else).
     `turn_event_batch`/`payload`) whose events take the turn's next sequences. Its usage goes, in the same
     transaction, to `jobs.service.UsageReports`, which `limits` implements (`ModelUsage`): one `model_call_usage` row
     per call id (`ON CONFLICT DO NOTHING`) with the job, owner, the attempt's provider, model and tier, the response id
-    and the token counts, and whether they are the worker's estimate (`estimated`, Story 2.6); no price (Story 9.2).
+    and the token counts, and whether they are the worker's estimate (`estimated`, Story 2.6), and its cost (Story 9.2).
   - The end: `completed` stores the turn's source references (below), then appends `done`; the job's end in
     `failed` appends `error {code}` and stores no reference (a failed attempt that is retried appends nothing). **No splice:** once a turn has a posted batch holding an event (`JobHandler.delivered`; usage alone shows the GM nothing), a failed outcome
     ends the job as with `retry: false`, and a lapsed claim ends it `failed` with `job.claim_lapsed`: it is never offered
@@ -2980,8 +3003,8 @@ below; it may use `shared`, `accounts` and `audit`, and nothing else).
     every claim, so a retry resolves them again, and kept once the job ends, naming the model that answered) and
     answers them as `model: {provider, model, tier}`. When the worker did not state that provider (no `providers`
     means none), the claim rolls back without using an attempt and the job ends `failed` with
-    `job.provider_unavailable`, as a job whose input failed does; the claim is answered `409 job.not_offered`. A kind
-    that calls no model claims as before, with no `model` in the answer, whatever the providers. `job.claimed` logs
+    `job.provider_unavailable`, as a job whose input failed does; the claim is answered `409 job.not_offered`. From
+    Story 9.2 a claim that gets no model ends the same way. A kind that calls no model claims as before, with no `model` in the answer, whatever the providers. `job.claimed` logs
     `modelProvider` and `modelTier` (`none` for other kinds).
   - Test mode only: the `probe` kind and `POST /internal/v1/test-mode/probe-jobs` (`{lane, workMs, failTimes}`,
     owned by a fixed test-mode owner; `GET …/{id}` shows its state), with the table `job_probe` from the
@@ -3031,7 +3054,7 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_JOB_OUTPUT_MAX_BYTES` | the largest file a worker may send back for a job (default `3GB`, a Spring data size in binary units) |
 | `GMSHIELD_JOB_OUTPUT_CLAIM_MAX_BYTES` | all the files one claim may send back together (default `8GB`; at least the output limit) |
 | `GMSHIELD_INGESTION_STEPS_PER_PAGE` | a version may have at most this many steps per page, plus one (default `4`, 1 to 100) |
-| `GMSHIELD_MODEL_PROVIDER` | the active model provider (Story 2.10): `azure-openai` (default), `anthropic` or `openai`; there is no fallback. Its two model ids below must be set and valid, else `setting.invalid` |
+| `GMSHIELD_MODEL_PROVIDER` | the active model provider (Story 2.10): `azure-openai` (default), `anthropic` or `openai`; there is no fallback. Its two model ids below must be set, valid and priced (Story 9.2), else `setting.invalid` |
 | `GMSHIELD_MODEL_AZURE_OPENAI_FULL`, `GMSHIELD_MODEL_AZURE_OPENAI_LIGHTWEIGHT` | Azure OpenAI's deployment per tier (default `gpt-6.1-terra` for both) |
 | `GMSHIELD_MODEL_ANTHROPIC_FULL`, `GMSHIELD_MODEL_ANTHROPIC_LIGHTWEIGHT` | Anthropic's model per tier (default `claude-sonnet-5-5` and `claude-haiku-5-5`) |
 | `GMSHIELD_MODEL_OPENAI_FULL`, `GMSHIELD_MODEL_OPENAI_LIGHTWEIGHT` | OpenAI's model per tier (no default: OpenAI cannot be selected until both are set) |

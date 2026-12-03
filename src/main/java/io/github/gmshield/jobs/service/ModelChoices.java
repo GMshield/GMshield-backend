@@ -7,6 +7,6 @@ package io.github.gmshield.jobs.service;
  */
 public interface ModelChoices {
 
-    /** The provider, model and tier for this attempt of the job. */
+    /** The provider, model and tier for this attempt of the job; {@link ModelRefused} when it gets no model. */
     ModelChoice resolve(JobRef job);
 }

@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.conversations.data.SearchResultRow;
 import io.github.gmshield.conversations.data.SearchStore;
 import io.github.gmshield.conversations.service.Searches;
@@ -97,6 +99,8 @@ class IngestionIntegrationTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final int MIB = 1024 * 1024;
 
+    @Autowired
+    private Accounts accounts;
     @Autowired
     private Uploads uploads;
     @Autowired
@@ -1736,7 +1740,7 @@ class IngestionIntegrationTest {
     private JobClaims.Claim claimOfferedWithModel(Chain chain) {
         UUID job = jdbc.sql("select s.job_id from ingestion_step s join job j on j.id = s.job_id"
                 + " where s.version_id = ? and j.state = 'offered'").param(chain.versionId()).query(UUID.class).single();
-        return claims.claim(job, null, List.of("azure-openai"));
+        return modelClaim(job);
     }
 
     /** A replacement read to review with a passage on each of its 3 pages and one spell record from page 3. */
@@ -1765,7 +1769,7 @@ class IngestionIntegrationTest {
                         + "\"firstPage\":1,\"lastPage\":3,\"input\":\"passages\"}]")));
         UUID job = jdbc.sql("select s.job_id from ingestion_step s join job j on j.id = s.job_id"
                 + " where s.version_id = ? and j.state = 'offered'").param(chain.versionId()).query(UUID.class).single();
-        JobClaims.Claim records = claims.claim(job, null, List.of("azure-openai"));
+        JobClaims.Claim records = modelClaim(job);
         assertThat(records.model().provider()).isEqualTo("azure-openai");
         assertThat(records.input().path("recordTypes").toString()).isEqualTo("[\"rule\",\"spell\",\"item\"]");
         UUID page3 = jdbc.sql("select id from passage where version_id = ? and page = 3").param(chain.versionId())
@@ -1822,7 +1826,7 @@ class IngestionIntegrationTest {
         UUID page3 = passageOn(chain, 3);
         UUID job = jdbc.sql("select s.job_id from ingestion_step s join job j on j.id = s.job_id"
                 + " where s.version_id = ? and j.state = 'offered'").param(chain.versionId()).query(UUID.class).single();
-        JobClaims.Claim records = claims.claim(job, null, List.of("azure-openai"));
+        JobClaims.Claim records = modelClaim(job);
         claims.report(job, records.claimId(), records.grant(), "done", null, null, JSON.readTree(
                 "{\"pipelineVersion\":\"5\",\"records\":[],\"proposals\":[" + String.join(",",
                         pgProposal("record_type", "Talento", "", page3, "Talentos são"),
@@ -2240,5 +2244,12 @@ class IngestionIntegrationTest {
             content[i] = (byte) (i * 7 + (i >>> 9));
         }
         return content;
+    }
+
+    /** A claim of a job that calls a model: its owner needs an account, whose tier picks the model (Story 9.2). */
+    private JobClaims.Claim modelClaim(UUID jobId) {
+        TestAccounts.ordinary(accounts, jdbc.sql("select owner_id from job where id = ?").param(jobId)
+                .query(UUID.class).single());
+        return claims.claim(jobId, null, List.of("azure-openai"));
     }
 }

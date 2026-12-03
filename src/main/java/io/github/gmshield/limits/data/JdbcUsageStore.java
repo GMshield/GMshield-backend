@@ -1,7 +1,9 @@
 package io.github.gmshield.limits.data;
 
+import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.UUID;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Repository;
@@ -24,9 +26,10 @@ class JdbcUsageStore implements UsageStore {
     public boolean insertOnce(UsageRow row) {
         return jdbc.getObject().sql("""
                         insert into model_call_usage (call_id, owner_id, job_id, provider, model, tier, response_id,
-                            input_tokens, cache_read, cache_write, output_tokens, reasoning, estimated, created_at)
+                            input_tokens, cache_read, cache_write, output_tokens, reasoning, estimated, created_at,
+                            cost_nanos)
                         values (:callId, :ownerId, :jobId, :provider, :model, :tier, :responseId, :input, :cacheRead,
-                            :cacheWrite, :output, :reasoning, :estimated, :createdAt)
+                            :cacheWrite, :output, :reasoning, :estimated, :createdAt, :cost)
                         on conflict (call_id) do nothing""")
                 .param("callId", row.callId())
                 .param("ownerId", row.ownerId())
@@ -42,12 +45,33 @@ class JdbcUsageStore implements UsageStore {
                 .param("reasoning", row.reasoning())
                 .param("estimated", row.estimated())
                 .param("createdAt", OffsetDateTime.ofInstant(row.createdAt(), ZoneOffset.UTC))
+                .param("cost", row.costNanos())
                 .update() == 1;
     }
 
     @Override
-    public int deleteOwner(java.util.UUID ownerId) {
+    public int deleteOwner(UUID ownerId) {
         return jdbc.getObject().sql("delete from model_call_usage where owner_id = :owner").param("owner", ownerId)
+                .update();
+    }
+
+    @Override
+    public void addCost(UUID ownerId, LocalDate month, long costNanos) {
+        // Each upsert adds on the locked row, so concurrent reports all count.
+        jdbc.getObject().sql("""
+                        insert into account_month_cost as total (owner_id, month, cost_nanos)
+                        values (:owner, :month, :cost)
+                        on conflict (owner_id, month) do update set cost_nanos = total.cost_nanos + excluded.cost_nanos""")
+                .param("owner", ownerId).param("month", month).param("cost", costNanos).update();
+        jdbc.getObject().sql("""
+                        insert into installation_month_cost as total (month, cost_nanos) values (:month, :cost)
+                        on conflict (month) do update set cost_nanos = total.cost_nanos + excluded.cost_nanos""")
+                .param("month", month).param("cost", costNanos).update();
+    }
+
+    @Override
+    public int deleteTotals(UUID ownerId) {
+        return jdbc.getObject().sql("delete from account_month_cost where owner_id = :owner").param("owner", ownerId)
                 .update();
     }
 }
