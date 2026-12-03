@@ -147,7 +147,8 @@ gmshield:
   # Models (limits module, Story 2.10, AD-18): the active provider (azure-openai, anthropic or openai) and each
   # provider's model id per tier. Azure OpenAI's ids are deployment names. OpenAI has no ids, so it cannot be selected
   # until both are set. ModelSettings refuses a start with an unknown provider, or a missing or invalid id of the active
-  # one. Every job uses the full tier until Epic 9. The keys are the worker's, never the backend's.
+  # one. An ordinary account's jobs use the lightweight model, an allowlisted one's the full (Story 9.2); a model without
+  # a price (model_price) refuses the start. The keys are the worker's, never the backend's.
   models:
     provider: ${GMSHIELD_MODEL_PROVIDER:azure-openai}
     azure-openai:

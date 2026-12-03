@@ -16,8 +16,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * The limits' part of an account's deletion (Story 8.7, AD-22), as the owner of the work: every usage row of the owner
- * ({@code model_call_usage}) goes, in one transaction, safe to repeat. Every other deletion keeps them (a row names a
- * job, never a turn). It counts and cancels nothing.
+ * ({@code model_call_usage}) and, from Story 9.2, its monthly cost totals go (the installation's totals stay), in one
+ * transaction, safe to repeat. Every other deletion keeps them (a row names a job, never a turn). It counts and cancels
+ * nothing.
  */
 @Service
 @Order(SystemDeletionHandler.ORDER_LIMITS)
@@ -56,8 +57,13 @@ class UsageDeletion implements SystemDeletionHandler {
             return;
         }
         UUID owner = OwnerContext.require();
-        Integer removed = new TransactionTemplate(transactions.getObject()).execute(status -> store.deleteOwner(owner));
-        going.about(log.atInfo().addKeyValue("ownerId", owner)).addKeyValue("rows", removed)
+        int[] removed = new int[2];
+        new TransactionTemplate(transactions.getObject()).executeWithoutResult(status -> {
+            removed[0] = store.deleteOwner(owner);
+            removed[1] = store.deleteTotals(owner);
+        });
+        going.about(log.atInfo().addKeyValue("ownerId", owner)).addKeyValue("rows", removed[0])
+                .addKeyValue("totals", removed[1])
                 .log("usage.deletion_removed");
     }
 }

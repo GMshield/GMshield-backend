@@ -7,6 +7,10 @@ import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import io.github.gmshield.HttpTestSupport;
+import io.github.gmshield.accounts.data.AccountRow;
+import io.github.gmshield.accounts.data.InMemoryAccountStore;
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.jobs.data.InMemoryJobStorage;
 import io.github.gmshield.jobs.data.InMemoryJobStream;
 import io.github.gmshield.jobs.data.InMemoryProbeJobStore;
@@ -54,6 +58,7 @@ import tools.jackson.databind.JsonNode;
  * PostgreSQL and Redis are in the integration tests.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"GMSHIELD_MODE=test",
+    "gmshield.models.azure-openai.lightweight=gpt-6-luna",
     "gmshield.jobs.output-max-bytes=6MB", "gmshield.jobs.output-claim-max-bytes=10MB"})
 @ActiveProfiles(value = {"test-mode", "unit"}, inheritProfiles = false)
 @Import({JobTestStores.class, JobFlowTest.Handlers.class})
@@ -78,6 +83,13 @@ class JobFlowTest extends HttpTestSupport {
         @org.springframework.context.annotation.Primary
         io.github.gmshield.limits.data.InMemoryUsageStore inMemoryUsage() {
             return new io.github.gmshield.limits.data.InMemoryUsageStore();
+        }
+
+        /** The accounts whose tier picks the model (Story 9.2), kept in memory here. */
+        @org.springframework.context.annotation.Bean
+        @org.springframework.context.annotation.Primary
+        InMemoryAccountStore inMemoryAccounts() {
+            return new InMemoryAccountStore();
         }
 
         @org.springframework.context.annotation.Bean
@@ -170,6 +182,12 @@ class JobFlowTest extends HttpTestSupport {
     StatedRecipes recipes;
     @Autowired
     io.github.gmshield.limits.data.InMemoryUsageStore usage;
+    @Autowired
+    Accounts accounts;
+    @Autowired
+    InMemoryAccountStore accountRows;
+    @Autowired
+    io.github.gmshield.limits.data.InMemoryPriceStore prices;
     @Autowired
     InMemoryJobStorage storage;
     @Autowired
@@ -453,18 +471,18 @@ class JobFlowTest extends HttpTestSupport {
 
     @Test
     void aModelKindsClaimAnswersTheResolvedModelRecordsItAndEachRetryResolvesItAgain() throws Exception {
-        UUID id = createAs(UUID.randomUUID(), TEST_MODEL);
+        UUID id = createAs(TestAccounts.ordinary(accounts), TEST_MODEL);
 
         HttpResponse<String> first = claimStating(id, "{\"providers\":[\"anthropic\",\"azure-openai\"]}");
 
         assertThat(first.statusCode()).as(first.body()).isEqualTo(201);
         JsonNode model = json(first).path("model");
         assertThat(model.path("provider").asString()).isEqualTo("azure-openai");
-        assertThat(model.path("model").asString()).isEqualTo("gpt-6.1-terra");
-        assertThat(model.path("tier").asString()).isEqualTo("full");
+        assertThat(model.path("model").asString()).isEqualTo("gpt-6-luna");
+        assertThat(model.path("tier").asString()).isEqualTo("lightweight");
         JobRow row = storage.row(id);
         assertThat(List.of(row.modelProvider(), row.modelId(), row.modelTier()))
-                .containsExactly("azure-openai", "gpt-6.1-terra", "full");
+                .containsExactly("azure-openai", "gpt-6-luna", "lightweight");
         assertThat(row.attempt()).isEqualTo(1);
         assertThat(logText()).contains("\"modelProvider\":\"azure-openai\"");
 
@@ -472,14 +490,14 @@ class JobFlowTest extends HttpTestSupport {
         assertThat(outcome(id, json(first).path("claimId").asString(), json(first).path("grant").asString(),
                 "{\"outcome\":\"failed\",\"code\":\"model.unavailable\"}").statusCode()).isEqualTo(204);
         assertThat(storage.row(id).state()).isEqualTo("offered");
-        storage.rows.put(id, storage.row(id).withModel("anthropic", "claude-sonnet-5-5", "lightweight"));
+        storage.rows.put(id, storage.row(id).withModel("anthropic", "claude-sonnet-5-5", "full"));
         HttpResponse<String> second = claimStating(id, "{\"providers\":[\"azure-openai\"]}");
 
         assertThat(second.statusCode()).as(second.body()).isEqualTo(201);
         assertThat(json(second).path("attempt").asInt()).isEqualTo(2);
         assertThat(json(second).path("model").path("provider").asString()).isEqualTo("azure-openai");
         assertThat(List.of(storage.row(id).modelProvider(), storage.row(id).modelId(), storage.row(id).modelTier()))
-                .containsExactly("azure-openai", "gpt-6.1-terra", "full");
+                .containsExactly("azure-openai", "gpt-6-luna", "lightweight");
 
         // Once the job ends, the row names the model that answered.
         assertThat(outcome(id, json(second).path("claimId").asString(), json(second).path("grant").asString(),
@@ -491,7 +509,7 @@ class JobFlowTest extends HttpTestSupport {
     @Test
     void aWorkerWithoutTheResolvedProvidersKeyIsRefusedAndTheJobEndsFailedWithoutUsingAnAttempt() throws Exception {
         for (String body : new String[] {null, "{}", "{\"providers\":[]}", "{\"providers\":[\"anthropic\"]}"}) {
-            UUID id = createAs(UUID.randomUUID(), TEST_MODEL);
+            UUID id = createAs(TestAccounts.ordinary(accounts), TEST_MODEL);
 
             assertProblem(claimStating(id, body), 409, "job.not_offered");
 
@@ -509,8 +527,67 @@ class JobFlowTest extends HttpTestSupport {
     }
 
     @Test
+    void aTierChangedBetweenClaimsGivesTheNextClaimTheOtherModel() throws Exception {
+        UUID owner = TestAccounts.ordinary(accounts);
+        UUID id = createAs(owner, TEST_MODEL);
+        JsonNode first = json(claimStating(id, "{\"providers\":[\"azure-openai\"]}"));
+        assertThat(first.path("model").path("tier").asString()).isEqualTo("lightweight");
+        assertThat(first.path("model").path("model").asString()).isEqualTo("gpt-6-luna");
+        assertThat(List.of(storage.row(id).modelId(), storage.row(id).modelTier()))
+                .containsExactly("gpt-6-luna", "lightweight");
+        TestAccounts.allowlist(accounts, owner);
+        assertThat(outcome(id, first.path("claimId").asString(), first.path("grant").asString(),
+                "{\"outcome\":\"failed\",\"code\":\"model.unavailable\"}").statusCode()).isEqualTo(204);
+
+        JsonNode second = json(claimStating(id, "{\"providers\":[\"azure-openai\"]}"));
+
+        assertThat(second.path("model").path("tier").asString()).isEqualTo("full");
+        assertThat(second.path("model").path("model").asString()).isEqualTo("gpt-6.1-terra");
+        assertThat(List.of(storage.row(id).modelId(), storage.row(id).modelTier()))
+                .containsExactly("gpt-6.1-terra", "full");
+    }
+
+    @Test
+    void anOwnerWhoseAccountIsGoneOrWhoseSealFailsGetsNoModelAndTheJobEndsFailed() throws Exception {
+        UUID tampered = TestAccounts.ordinary(accounts);
+        AccountRow row = accountRows.rows.get(tampered);
+        // A tier edited by hand keeps its old seal.
+        accountRows.put(row.withTier("allowlisted", row.sealVersion(), row.seal()));
+
+        for (UUID owner : List.of(tampered, UUID.randomUUID())) {
+            UUID id = createAs(owner, TEST_MODEL);
+
+            assertProblem(claimStating(id, "{\"providers\":[\"azure-openai\"]}"), 409, "job.not_offered");
+
+            JobRow ended = storage.row(id);
+            assertThat(ended.state()).isEqualTo("failed");
+            assertThat(ended.outcomeCode()).isEqualTo("job.provider_unavailable");
+            assertThat(ended.attempt()).isZero();
+            assertThat(ended.modelProvider()).isNull();
+        }
+        assertThat(logEvents()).contains("test-model.failed");
+        assertThat(logText()).contains("\"errorType\":\"account_unreadable\"");
+    }
+
+    @Test
+    void aClaimWhoseModelHasNoPriceIsRefusedAndTheJobEndsFailed() throws Exception {
+        UUID id = createAs(TestAccounts.ordinary(accounts), TEST_MODEL);
+        List<io.github.gmshield.limits.data.PriceRow> all = List.copyOf(prices.rows);
+        prices.rows.clear();
+        try {
+            assertProblem(claimStating(id, "{\"providers\":[\"azure-openai\"]}"), 409, "job.not_offered");
+        } finally {
+            prices.rows.addAll(all);
+        }
+
+        assertThat(storage.row(id).state()).isEqualTo("failed");
+        assertThat(storage.row(id).outcomeCode()).isEqualTo("job.provider_unavailable");
+        assertThat(logText()).contains("\"errorType\":\"price_missing\"");
+    }
+
+    @Test
     void providersThatAreNotWordsOrMoreThanEightAreRefusedBeforeTheClaim() throws Exception {
-        UUID id = createAs(UUID.randomUUID(), TEST_MODEL);
+        UUID id = createAs(TestAccounts.ordinary(accounts), TEST_MODEL);
         String nine = "[" + String.join(",", java.util.Collections.nCopies(9, "\"openai\"")) + "]";
 
         for (String providers : List.of("[\"Azure\"]", "[\"\"]", "[\"" + "a".repeat(33) + "\"]", "[null]", nine)) {
@@ -656,7 +733,7 @@ class JobFlowTest extends HttpTestSupport {
 
     @Test
     void aModelJobsOutcomeRecordsItsUsageOnceAndAJobWithoutAModelRecordsNone() throws Exception {
-        UUID model = createAs(UUID.randomUUID(), TEST_MODEL);
+        UUID model = createAs(TestAccounts.ordinary(accounts), TEST_MODEL);
         JsonNode claim = json(claimStating(model, "{\"providers\":[\"azure-openai\"]}"));
         UUID call = UUID.randomUUID();
         assertThat(outcome(model, claim.path("claimId").asString(), claim.path("grant").asString(),

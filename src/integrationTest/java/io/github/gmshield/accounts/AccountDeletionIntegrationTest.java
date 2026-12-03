@@ -160,6 +160,10 @@ class AccountDeletionIntegrationTest {
         jdbc.sql("insert into model_call_usage (call_id, owner_id, job_id, provider, model, tier, input_tokens,"
                 + " cache_read, cache_write, output_tokens, reasoning, created_at) values (?, ?, ?, 'azure-openai',"
                 + " 'm', 'full', 1, 0, 0, 1, 0, now())").params(Ids.newId(), a.id(), material.jobId()).update();
+        jdbc.sql("insert into account_month_cost (owner_id, month, cost_nanos) values (?, date '2001-01-01', 7)")
+                .param(a.id()).update();
+        jdbc.sql("insert into installation_month_cost (month, cost_nanos) values (date '2001-01-01', 7)"
+                + " on conflict (month) do update set cost_nanos = 7").update();
         // An extracted record of the material's version with its passage link, and a proposal from that version.
         extractedRecordAndProposal(a.id(), system, material);
         assertThat(count("record_passage", a.id())).isOne();
@@ -197,6 +201,10 @@ class AccountDeletionIntegrationTest {
         assertThat(count("record", a.id())).isZero();
         assertThat(count("data_export", a.id())).isZero();
         assertThat(count("model_call_usage", a.id())).isZero();
+        assertThat(count("account_month_cost", a.id())).isZero();
+        // The installation's total keeps the money (Story 9.2).
+        assertThat(jdbc.sql("select cost_nanos from installation_month_cost where month = date '2001-01-01'")
+                .query(Long.class).single()).isEqualTo(7);
         assertThat(count("vault_data_key", a.id())).isOne();
         assertThat(count("job", a.id())).isOne();
         // Stopped and run again (a restart): no second job while the first has not ended.

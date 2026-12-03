@@ -3,6 +3,8 @@ package io.github.gmshield.conversations.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.artifacts.service.Artifacts;
 import io.github.gmshield.conversations.data.ConversationConflict;
 import io.github.gmshield.conversations.data.ConversationStore;
@@ -103,6 +105,8 @@ class ConversationIntegrationTest {
     private static final String QUESTION = "Quanto dano causa Fire Bolt?";
 
     @Autowired
+    private Accounts accounts;
+    @Autowired
     private Library library;
     @Autowired
     private MaterialStore materials;
@@ -134,6 +138,30 @@ class ConversationIntegrationTest {
     private SystemDeletion deletion;
 
     @Test
+    void anOrdinaryAndAnAllowlistedAccountsQuestionsNameTheirTierAndModelOnTheJobRow() {
+        for (String tier : List.of("lightweight", "full")) {
+            UUID owner = TestAccounts.ordinary(accounts);
+            if ("full".equals(tier)) {
+                TestAccounts.allowlist(accounts, owner);
+            }
+            UUID campaign = as(owner, () -> {
+                library.createStarter(Language.PT_BR);
+                return library.currentCampaign().orElseThrow().id();
+            });
+            readyVersion(owner, campaign);
+            Conversations.Asked asked = OwnerContext.callAs(owner, () -> conversations.ask(campaign, QUESTION));
+            UUID job = jdbc.sql("select job_id from turn where id = ?").param(asked.turnId()).query(UUID.class).single();
+
+            JobClaims.Claim claim = claims.claim(job, null, List.of("azure-openai"));
+
+            assertThat(claim.model().tier()).isEqualTo(tier);
+            assertThat(jdbc.sql("select model_provider || ' ' || model_id || ' ' || model_tier from job where id = ?")
+                    .param(job).query(String.class).single()).isEqualTo("azure-openai gpt-6.1-terra " + tier);
+            claims.report(job, claim.claimId(), claim.grant(), "done", null, null);
+        }
+    }
+
+    @Test
     void aQuestionItsBatchesItsUsageAndItsEndAreStoredOnPostgres() {
         UUID owner = Ids.newId();
         UUID campaign = as(owner, () -> {
@@ -159,8 +187,10 @@ class ConversationIntegrationTest {
         assertThat(jdbc.sql("select kind from job where id = :id").param("id", jobId).query(String.class).single())
                 .isEqualTo(AnswerJobs.KIND);
 
-        JobClaims.Claim claim = claims.claim(jobId, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(jobId);
         assertThat(claim.input().path("question").asString()).isEqualTo(QUESTION);
+        long installationBefore = jdbc.sql("select coalesce(sum(cost_nanos), 0) from installation_month_cost")
+                .query(Long.class).single();
         UUID call = Ids.newId();
         UUID passage = Ids.newId();
         JobEventBatch first = new JobEventBatch(claim.claimId(), 1, List.of(JobEvent.delta("Fire Bolt causa "),
@@ -193,7 +223,14 @@ class ConversationIntegrationTest {
         assertThat(recorded.get("job_id")).isEqualTo(jobId);
         assertThat(recorded.get("owner_id")).isEqualTo(owner);
         assertThat(recorded.get("provider")).isEqualTo("azure-openai");
-        assertThat(recorded.get("tier")).isEqualTo("full");
+        assertThat(recorded.get("tier")).isEqualTo("lightweight");
+        long cost = 90 * 1000 + 10 * 50 + 7 * 5000;
+        assertThat(jdbc.sql("select cost_nanos from model_call_usage where call_id = ?").param(call).query(Long.class)
+                .single()).isEqualTo(cost);
+        assertThat(jdbc.sql("select cost_nanos from account_month_cost where owner_id = ?").param(owner)
+                .query(Long.class).single()).isEqualTo(cost);
+        assertThat(jdbc.sql("select coalesce(sum(cost_nanos), 0) from installation_month_cost").query(Long.class)
+                .single() - installationBefore).isEqualTo(cost);
         assertThat(recorded.get("response_id")).isEqualTo("chatcmpl-it");
         assertThat(((Number) recorded.get("input_tokens")).longValue()).isEqualTo(100);
         assertThat(((Number) recorded.get("output_tokens")).longValue()).isEqualTo(7);
@@ -213,7 +250,7 @@ class ConversationIntegrationTest {
         // Leave no job behind: the second question's job ends.
         UUID secondJob = jdbc.sql("select job_id from turn where id = :id").param("id", again.turnId())
                 .query(UUID.class).single();
-        JobClaims.Claim other2 = claims.claim(secondJob, null, List.of("azure-openai"));
+        JobClaims.Claim other2 = modelClaim(secondJob);
         claims.report(secondJob, other2.claimId(), other2.grant(), "failed", "model.refused", false, null);
         assertThat(as(owner, () -> conversations.eventsAfter(again.turnId(), 0))).extracting(TurnEvent::type,
                 TurnEvent::code).containsExactly(org.assertj.core.groups.Tuple.tuple("error", "model.refused"));
@@ -241,7 +278,7 @@ class ConversationIntegrationTest {
         Conversations.Asked asked = OwnerContext.callAs(owner, () -> conversations.ask(campaign, QUESTION));
         UUID jobId = jdbc.sql("select job_id from turn where id = :id").param("id", asked.turnId())
                 .query(UUID.class).single();
-        JobClaims.Claim claim = claims.claim(jobId, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(jobId);
         claims.events(jobId, claim.claimId(), claim.grant(), new JobEventBatch(claim.claimId(), 1, List.of(
                 JobEvent.tier("campaign", 0), JobEvent.delta("Fire Bolt causa 1d10."),
                 JobEvent.citation(passages.get(2), 9), JobEvent.tier("system", 20),
@@ -330,7 +367,7 @@ class ConversationIntegrationTest {
         Conversations.Asked asked = OwnerContext.callAs(owner, () -> conversations.ask(campaign, QUESTION));
         UUID jobId = jdbc.sql("select job_id from turn where id = :id").param("id", asked.turnId())
                 .query(UUID.class).single();
-        JobClaims.Claim claim = claims.claim(jobId, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(jobId);
 
         List<JobRecord> read = recordReads.read(jobId, claim.claimId(), claim.grant(), List.of(record));
         assertThat(read).singleElement().satisfies(one -> {
@@ -412,7 +449,7 @@ class ConversationIntegrationTest {
         Conversations.Asked asked = OwnerContext.callAs(owner, () -> conversations.ask(campaign, QUESTION));
         UUID jobId = jdbc.sql("select job_id from turn where id = :id").param("id", asked.turnId())
                 .query(UUID.class).single();
-        JobClaims.Claim claim = claims.claim(jobId, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(jobId);
         assertThat(claims.events(jobId, claim.claimId(), claim.grant(), new JobEventBatch(claim.claimId(), 1,
                 List.of(JobEvent.delta("Fire Bolt causa"), JobEvent.citation(cited, 9))), List.of())).isFalse();
 
@@ -466,7 +503,7 @@ class ConversationIntegrationTest {
         jdbc.sql("update turn set model_knowledge = true where id = :id").param("id", asked.turnId()).update();
         UUID jobId = jdbc.sql("select job_id from turn where id = :id").param("id", asked.turnId())
                 .query(UUID.class).single();
-        JobClaims.Claim claim = claims.claim(jobId, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(jobId);
         claims.events(jobId, claim.claimId(), claim.grant(), new JobEventBatch(claim.claimId(), 1, List.of(
                 JobEvent.tier("model", 0), JobEvent.delta("Em geral, 1d10."), JobEvent.tier("system", 15))), List.of());
         claims.report(jobId, claim.claimId(), claim.grant(), "done", null, null);
@@ -694,14 +731,14 @@ class ConversationIntegrationTest {
         // The history: the done turn's question and answer, through the claim of the next question.
         UUID firstJob = jdbc.sql("select job_id from turn where id = :id").param("id", first.turnId())
                 .query(UUID.class).single();
-        JobClaims.Claim opening = claims.claim(firstJob, null, List.of("azure-openai"));
+        JobClaims.Claim opening = modelClaim(firstJob);
         assertThat(opening.input().path("history")).isEmpty();
         claims.events(firstJob, opening.claimId(), opening.grant(), new JobEventBatch(opening.claimId(), 1,
                 List.of(JobEvent.delta("Duas regras: "), JobEvent.delta("forja e alquimia."))), List.of());
         claims.report(firstJob, opening.claimId(), opening.grant(), "done", null, null);
         UUID secondJob = jdbc.sql("select job_id from turn where id = :id").param("id", again.turnId())
                 .query(UUID.class).single();
-        JobClaims.Claim next = claims.claim(secondJob, null, List.of("azure-openai"));
+        JobClaims.Claim next = modelClaim(secondJob);
         assertThat(next.input().path("history")).hasSize(1);
         assertThat(next.input().path("history").get(0).path("question").asString())
                 .isEqualTo("Que regras já existem sobre fabricar itens?");
@@ -949,7 +986,7 @@ class ConversationIntegrationTest {
             assertThat(vault.decryptText(new Binding("turn", "party_level", asked.turnId(), owner),
                     (byte[]) row.get("party_level"))).isEqualTo("5");
             // Read back through TurnEntity: the claim's input carries the frozen party.
-            JobClaims.Claim claim = claims.claim((UUID) row.get("job_id"), null, List.of("azure-openai"));
+            JobClaims.Claim claim = modelClaim((UUID) row.get("job_id"));
             assertThat(claim.input().path("party").toString()).isEqualTo("{\"size\":4,\"level\":5}");
         }
     }
@@ -967,7 +1004,7 @@ class ConversationIntegrationTest {
         UUID job = jdbc.sql("select job_id from turn where id = :id").param("id", draft.turnId())
                 .query(UUID.class).single();
 
-        JobClaims.Claim claim = claims.claim(job, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(job);
         // Each recordTypes key with its system's type's name.
         assertThat(claim.input().path("recordTypeNames").path("encounter").asString()).isEqualTo("encounter");
         assertThat(claim.input().path("recordTypeNames").propertyNames())
@@ -1098,7 +1135,7 @@ class ConversationIntegrationTest {
                 "Uma ficha para a espada", null, null, TurnKind.DRAFT));
         UUID job = jdbc.sql("select job_id from turn where id = :id").param("id", draft.turnId())
                 .query(UUID.class).single();
-        JobClaims.Claim claim = claims.claim(job, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(job);
         claims.events(job, claim.claimId(), claim.grant(), new JobEventBatch(claim.claimId(), 1,
                 List.of(JobEvent.delta("## Espada\n\nCausa 1d8."), JobEvent.citation(passage, 9),
                         JobEvent.recordCitation(cited, 19))), List.of());
@@ -1228,7 +1265,7 @@ class ConversationIntegrationTest {
     /** As {@link #answer(UUID, String)}, citing {@code passage} at the text's start: an answer with a reference. */
     private void answer(UUID turnId, String text, UUID passage) {
         UUID job = jdbc.sql("select job_id from turn where id = :id").param("id", turnId).query(UUID.class).single();
-        JobClaims.Claim claim = claims.claim(job, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(job);
         claims.events(job, claim.claimId(), claim.grant(), new JobEventBatch(claim.claimId(), 1,
                 List.of(JobEvent.delta(text), JobEvent.citation(passage, 0))), List.of());
         claims.report(job, claim.claimId(), claim.grant(), "done", null, null);
@@ -1237,7 +1274,7 @@ class ConversationIntegrationTest {
     /** Claims the turn's job, posts {@code text} as its answer and reports it done. */
     private void answer(UUID turnId, String text) {
         UUID job = jdbc.sql("select job_id from turn where id = :id").param("id", turnId).query(UUID.class).single();
-        JobClaims.Claim claim = claims.claim(job, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(job);
         claims.events(job, claim.claimId(), claim.grant(), new JobEventBatch(claim.claimId(), 1,
                 List.of(JobEvent.delta(text))), List.of());
         claims.report(job, claim.claimId(), claim.grant(), "done", null, null);
@@ -1247,7 +1284,7 @@ class ConversationIntegrationTest {
     private List<String> historyOf(UUID turnId) {
         UUID job = jdbc.sql("select job_id from turn where id = :id").param("id", turnId).query(UUID.class).single();
         List<String> questions = new java.util.ArrayList<>();
-        claims.claim(job, null, List.of("azure-openai")).input().path("history")
+        modelClaim(job).input().path("history")
                 .forEach(item -> questions.add(item.path("question").asString()));
         return questions;
     }
@@ -1383,5 +1420,12 @@ class ConversationIntegrationTest {
 
     private <T> T as(UUID owner, Supplier<T> work) {
         return OwnerContext.callAs(owner, () -> new TransactionTemplate(transactions).execute(status -> work.get()));
+    }
+
+    /** A claim of a job that calls a model: its owner needs an account, whose tier picks the model (Story 9.2). */
+    private JobClaims.Claim modelClaim(UUID jobId) {
+        TestAccounts.ordinary(accounts, jdbc.sql("select owner_id from job where id = ?").param(jobId)
+                .query(UUID.class).single());
+        return claims.claim(jobId, null, List.of("azure-openai"));
     }
 }

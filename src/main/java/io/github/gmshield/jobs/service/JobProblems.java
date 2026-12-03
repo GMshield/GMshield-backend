@@ -34,7 +34,8 @@ public final class JobProblems {
     public static final String INPUT_FAILED = "job.input_failed";
     /**
      * The code of a job whose kind calls a model through a provider the claiming worker holds no key for (Story 2.10):
-     * no attempt is used, and no other worker would hold another key.
+     * no attempt is used, and no other worker would hold another key. From Story 9.2 also when the attempt gets no model
+     * ({@link ModelRefused}).
      */
     public static final String PROVIDER_UNAVAILABLE = "job.provider_unavailable";
     /** The code of a job whose kind no handler of this backend knows. */

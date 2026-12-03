@@ -2,6 +2,8 @@ package io.github.gmshield.jobs.data;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.jobs.service.JobRef;
 import io.github.gmshield.jobs.service.JobSweep;
 import io.github.gmshield.jobs.service.Jobs;
@@ -143,6 +145,8 @@ class JobIntegrationTest {
     @Value("${local.server.port}")
     private int port;
     @Autowired
+    private Accounts accounts;
+    @Autowired
     private JdbcClient jdbc;
     @Autowired
     private StringRedisTemplate redis;
@@ -246,12 +250,12 @@ class JobIntegrationTest {
         assertProblem(post("/internal/v1/jobs/" + refused + "/claims", "{\"providers\":[]}"), 409, "job.not_offered");
 
         assertThat(claim.path("model").path("provider").asString()).isEqualTo("azure-openai");
-        assertThat(model(answered)).containsExactly("azure-openai", "gpt-6.1-terra", "full");
+        assertThat(model(answered)).containsExactly("azure-openai", "gpt-6.1-terra", "lightweight");
         String outcome = "/internal/v1/jobs/" + answered + "/claims/" + claim.path("claimId").asString() + "/outcome";
         assertThat(post(outcome, "{\"outcome\":\"done\"}", "X-Job-Grant", claim.path("grant").asString()).statusCode())
                 .isEqualTo(204);
         assertThat(state(answered)).isEqualTo("done");
-        assertThat(model(answered)).containsExactly("azure-openai", "gpt-6.1-terra", "full");
+        assertThat(model(answered)).containsExactly("azure-openai", "gpt-6.1-terra", "lightweight");
 
         assertThat(state(refused)).isEqualTo("failed");
         assertThat(jdbc.sql("select outcome_code from job where id = ?").param(refused).query(String.class).single())
@@ -456,7 +460,7 @@ class JobIntegrationTest {
     }
 
     private UUID createModelJob() {
-        return OwnerContext.callAs(UUID.randomUUID(), () -> new TransactionTemplate(transactions).execute(status ->
+        return OwnerContext.callAs(TestAccounts.ordinary(accounts), () -> new TransactionTemplate(transactions).execute(status ->
                 jobs.create(TEST_MODEL, ref -> { }).id()));
     }
 

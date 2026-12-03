@@ -366,12 +366,13 @@ class ConversationFlowTest {
         assertThat(reference.path("page").asInt()).isEqualTo(1);
         assertThat(strings(reference.path("passageIds"))).containsExactly(passages.getFirst().toString());
         assertThat(reference.path("removed").asBoolean()).isFalse();
-        // One usage row for the call, with the attempt's model; no price.
+        // One usage row for the call, with the attempt's model and its cost at the terra price.
         UsageRow recorded = usage.rows.get(call);
         assertThat(recorded.jobId()).isEqualTo(job.id());
         assertThat(recorded.ownerId()).isEqualTo(gm.id());
         assertThat(recorded.provider()).isEqualTo("azure-openai");
-        assertThat(recorded.tier()).isEqualTo("full");
+        assertThat(recorded.tier()).isEqualTo("lightweight");
+        assertThat(recorded.costNanos()).isEqualTo(120 * 1000 + 9 * 5000);
         assertThat(recorded.responseId()).isEqualTo("chatcmpl-1");
         assertThat(recorded.input()).isEqualTo(120);
         assertThat(recorded.output()).isEqualTo(9);

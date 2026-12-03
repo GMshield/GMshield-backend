@@ -173,6 +173,19 @@ public class Accounts {
     }
 
     /**
+     * The tier of the account {@code id} (Story 9.2: it picks the model), its seal checked. Empty when the account is gone
+     * or cannot be read (its seal or a field fails): no tier may be assumed then.
+     */
+    public Optional<String> sealedTier(UUID id) {
+        try {
+            return byId(id).map(Account::tier);
+        } catch (IntegrityException unreadable) {
+            log.atWarn().addKeyValue("accountId", id).log("account.tier_unreadable");
+            return Optional.empty();
+        }
+    }
+
+    /**
      * The current usernames of these accounts, for display (Story 9.1: the audit log). An account that is gone or being
      * deleted (its names are free already) is left out. Nothing is granted from this read, so the seals are not checked:
      * one row changed by hand must not hide the audit log. A username that cannot be decrypted is left out and logged by

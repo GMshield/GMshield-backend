@@ -48,7 +48,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
  *       them on the job row (overwriting the last claim's) and answers them with the claim. When the worker did not
  *       state that provider (no list means none), the claim rolls back without using an attempt and the job ends
  *       {@code failed} with {@code job.provider_unavailable}, as a job whose input failed does; the claim is answered
- *       {@code job.not_offered}. Any other kind's claim ignores the providers.</li>
+ *       {@code job.not_offered}. From Story 9.2 a claim that gets no model ({@link ModelRefused}) ends the same way. Any
+ *       other kind's claim ignores the providers.</li>
  * </ul>
  *
  * Every handler call runs as the job's owner ({@link OwnerWork}). Every line about a job carries the trace id of
@@ -230,6 +231,10 @@ public class JobClaims {
             endUnrunnable(offered[0], handler.get(), JobProblems.PROVIDER_UNAVAILABLE, "provider_not_stated",
                     Map.of("modelProvider", unavailable.provider(), "statedProviders", unavailable.stated()), now);
             throw JobProblems.notOffered();
+        } catch (ModelRefused refused) {
+            // The claim rolled back, attempt unused: no readable account or no price, and never another model instead.
+            endUnrunnable(offered[0], handler.get(), JobProblems.PROVIDER_UNAVAILABLE, refused.getMessage(), Map.of(), now);
+            throw JobProblems.notOffered();
         }
         ModelChoice model = claim.model();
         JobTrace.run(seen.traceId(), () -> log.atInfo().addKeyValue("jobId", jobId).addKeyValue("claimId", claim.claimId())
@@ -243,7 +248,8 @@ public class JobClaims {
     /**
      * The claim inside the owner's transaction, on the locked row: the job runs under a new claim, with the model of
      * this attempt for a kind that calls one, and the handler's input. {@code offered[0]} is the row as it was offered,
-     * for the caller to end the job when the claim fails with {@link InputFailed} or {@link ProviderUnavailable}.
+     * for the caller to end the job when the claim fails with {@link InputFailed}, {@link ProviderUnavailable} or
+     * {@link ModelRefused}.
      */
     private Claim claimLocked(UUID jobId, JobHandler handler, String grant, byte[] grantHash, Set<String> providers,
                               Instant now, JobRow[] offered) {
@@ -560,7 +566,7 @@ public class JobClaims {
     }
 
     /**
-     * Ends an offered job that cannot run (its input failed, or the worker holds no key for its provider) with
+     * Ends an offered job that cannot run (its input failed, or it gets no model) with
      * {@code code}, the handler told as the owner, in one transaction. The attempt is not used. {@code details} are
      * added to the {@code job.failed} line.
      */
