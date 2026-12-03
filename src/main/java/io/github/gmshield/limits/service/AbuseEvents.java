@@ -144,7 +144,8 @@ public class AbuseEvents {
         reading.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         reading.setReadOnly(true);
         return Objects.requireNonNull(reading.execute(status -> accounts.sealed(accountId).filter(AbuseEvents::counts)
-                .map(account -> settings.read().threshold(kind))));
+                .map(account -> settings.read().threshold(kind))),
+                "a read answers");
     }
 
     private Instant now() {
