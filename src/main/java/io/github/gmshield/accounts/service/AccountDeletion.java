@@ -3,7 +3,6 @@ package io.github.gmshield.accounts.service;
 import io.github.gmshield.audit.service.AuditLog;
 import io.github.gmshield.library.service.AccountRemoval;
 import io.github.gmshield.library.service.SystemDeletion;
-import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.OwnerContext;
 import java.time.Clock;
 import java.time.Instant;
@@ -13,6 +12,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.UUID;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -24,13 +24,14 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * Deleting one's own account (Story 8.7 part A; LGPD's right to erasure), owned by {@code accounts}: there is no grace
- * period and no undo.
+ * Deleting one's own account (Story 8.7 part A; LGPD's right to erasure), or another one as an administrator (Story 9.7),
+ * owned by {@code accounts}: there is no grace period and no undo.
  *
  * <ul>
  *   <li>{@link #counts}: what goes, for the confirmation dialog, through {@link SystemDeletion#previewAccount}.</li>
- *   <li>{@link #delete}: the caller has checked a fresh sign-in ({@link Sessions#freshAccount}). In one transaction, as
- *       the account: it becomes {@code deleting} at the next seal version with its username, email and Google-id
+ *   <li>{@link #delete} and {@link #deleteBy}: the caller has checked a fresh sign-in ({@link Sessions#freshAccount},
+ *       {@link Sessions#requireFresh}). In one transaction, as the account and under the lock of tier changes: it becomes
+ *       {@code deleting} at the next seal version with its username, email and Google-id
  *       fingerprints freed ({@link Accounts#markDeleting}), the deletion is recorded and started
  *       ({@link SystemDeletion#deleteAccount}: its jobs cancelled, its export stopped), {@code account.deletion_requested}
  *       ({@code {sealVersion}}) is audited, and last the ledger's pending line is written and forced to disk. After the
@@ -50,6 +51,7 @@ public class AccountDeletion implements AccountRemoval {
     static final String AUDIT_REQUESTED = "account.deletion_requested";
     static final String AUDIT_REPLAYED = "account.deletion_replayed";
     static final String SESSION_END_REASON = "account_deleted";
+    private static final String REFUSED = "account.deletion_refused";
     private static final Logger log = LoggerFactory.getLogger(AccountDeletion.class);
 
     private final Accounts accounts;
@@ -78,35 +80,68 @@ public class AccountDeletion implements AccountRemoval {
     }
 
     /**
-     * Deletes the signed-in account, as the class says. {@code session.renewal_required} (nothing changes) when another
-     * change of the account came first.
+     * Deletes the signed-in account, as the class says. {@code request.last_administrator} (Story 9.7) when it is on the
+     * allowlist and no other active, confirmed administrator would be left; {@code session.renewal_required} when another
+     * change of the account came first. Nothing changes then.
      */
     public void delete(Account account) {
         UUID accountId = account.id();
+        deleteAs(accountId, accountId, () -> {
+            accounts.lockAllowlist();
+            boolean allowlisted = accounts.byId(accountId)
+                    .filter(current -> Account.TIER_ALLOWLISTED.equals(current.tier())).isPresent();
+            if (allowlisted && !AdministratorChecks.anotherAdministrator(accounts, accountId)) {
+                throw AdministratorChecks.refused(REFUSED, "last_administrator", AccountProblems.LAST_ADMINISTRATOR,
+                        accountId, accountId);
+            }
+            return Optional.of(accounts.markDeleting(accountId, OptionalInt.of(account.sealVersion()))
+                    .orElseThrow(() -> AdministratorChecks.refused(REFUSED, "account_changed",
+                            AccountProblems.RENEWAL_REQUIRED, accountId, accountId)));
+        });
+    }
+
+    /**
+     * An administrator deletes another account (Story 9.7), as the class says; the caller has checked the actor's fresh
+     * sign-in. One being deleted stays as it is. {@code request.not_found} when the actor is no longer an administrator or
+     * there is no such account; {@code request.account_allowlisted} for an account on the allowlist;
+     * {@code request.account_not_eligible} when another change of the account came first. Nothing changes then.
+     */
+    public void deleteBy(UUID actorId, UUID accountId) {
+        deleteAs(actorId, accountId, () -> {
+            Account account = AdministratorChecks.underLock(accounts, actorId, accountId, REFUSED);
+            if (Account.STATE_DELETING.equals(account.state())) {
+                return Optional.empty();
+            }
+            AdministratorChecks.requireNotAllowlisted(account, actorId, REFUSED);
+            return Optional.of(accounts.markDeleting(accountId, OptionalInt.of(account.sealVersion()))
+                    .orElseThrow(() -> AdministratorChecks.notEligible(REFUSED, actorId, accountId)));
+        });
+    }
+
+    /** The deletion that {@code mark} starts, as the account; nothing when it answers empty. */
+    private void deleteAs(UUID actorId, UUID accountId, Supplier<Optional<Account>> mark) {
         Instant now = now();
         Optional<Account> marked = Objects.requireNonNull(OwnerContext.callAs(accountId,
                 () -> new TransactionTemplate(transactions.getObject()).execute(status -> {
-                    Optional<Account> done = accounts.markDeleting(accountId, OptionalInt.of(account.sealVersion()));
+                    Optional<Account> done = mark.get();
                     if (done.isEmpty()) {
-                        status.setRollbackOnly();
                         return done;
                     }
                     deletion.deleteAccount();
-                    audit.appendBy(accountId, AUDIT_REQUESTED, accountId,
+                    audit.appendBy(actorId, AUDIT_REQUESTED, accountId,
                             Map.of("sealVersion", done.get().sealVersion()));
                     // Last: a pending line whose transaction then fails is skipped by the replay.
                     ledger.pending(accountId, now);
                     return done;
                 })), "a deletion decides");
         if (marked.isEmpty()) {
-            log.atInfo().addKeyValue("accountId", accountId).addKeyValue("reason", "account_changed")
-                    .log("account.deletion_refused");
-            throw new ApiException(AccountProblems.RENEWAL_REQUIRED);
+            return;
         }
         int ended = endSessions(accountId);
         confirmInLedger(accountId, now);
-        log.atInfo().addKeyValue("accountId", accountId).addKeyValue("sealVersion", marked.get().sealVersion())
-                .addKeyValue("sessionsEnded", ended).log("account.deletion_requested");
+        log.atInfo().addKeyValue("actorId", actorId).addKeyValue("accountId", accountId)
+                .addKeyValue("sealVersion", marked.get().sealVersion()).addKeyValue("sessionsEnded", ended)
+                .log("account.deletion_requested");
     }
 
     /**

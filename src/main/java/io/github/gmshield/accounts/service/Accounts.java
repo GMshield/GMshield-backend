@@ -287,6 +287,41 @@ public class Accounts {
         return Optional.of(open(changed));
     }
 
+    /**
+     * Blocks the account {@code id} (Story 9.7) if it is still at {@code expectedSealVersion} and {@code active}: sealed
+     * again at the next seal version. Empty when it is not, or another change came first. The caller audits it in the same
+     * transaction.
+     */
+    Optional<Account> block(UUID id, int expectedSealVersion) {
+        return changeState(id, expectedSealVersion, Account.STATE_ACTIVE, Account.STATE_BLOCKED, "account.blocked");
+    }
+
+    /** The blocked account {@code id} becomes {@code active} (Story 9.7). Otherwise as {@link #block}. */
+    Optional<Account> unblock(UUID id, int expectedSealVersion) {
+        return changeState(id, expectedSealVersion, Account.STATE_BLOCKED, Account.STATE_ACTIVE, "account.unblocked");
+    }
+
+    private Optional<Account> changeState(UUID id, int expectedSealVersion, String from, String to, String event) {
+        Optional<AccountRow> found = store.findById(id);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        AccountRow current = found.get();
+        Account checked = open(current);
+        if (checked.sealVersion() != expectedSealVersion || !from.equals(checked.state())) {
+            return Optional.empty();
+        }
+        int sealVersion = checked.sealVersion() + 1;
+        AccountRow changed = current.withState(to, current.confirmed(), sealVersion,
+                seal(id, current.tier(), to, current.googleIdFingerprint(), current.usernameFingerprint(),
+                        current.emailFingerprint(), current.confirmed(), sealVersion, current.passwordHash()));
+        if (!store.updateState(changed, checked.sealVersion())) {
+            return Optional.empty();
+        }
+        log.atInfo().addKeyValue("accountId", id).addKeyValue("sealVersion", sealVersion).log(event);
+        return Optional.of(open(changed));
+    }
+
     /** The Google id and the email address encrypted for an account that does not exist yet. */
     byte[] encryptGoogleId(UUID accountId, String googleId) {
         return vault.encryptText(binding(FIELD_GOOGLE_ID, accountId), googleId);

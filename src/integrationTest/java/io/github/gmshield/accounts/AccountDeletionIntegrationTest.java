@@ -2,14 +2,20 @@ package io.github.gmshield.accounts;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.mock;
 
 import io.github.gmshield.accounts.service.Account;
 import io.github.gmshield.accounts.service.AccountDeletion;
+import io.github.gmshield.accounts.service.Accounts;
 import io.github.gmshield.accounts.service.DeletionLedger;
 import io.github.gmshield.accounts.service.MailStandIn;
 import io.github.gmshield.accounts.service.Sessions;
 import io.github.gmshield.accounts.service.SignUp;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.artifacts.service.Artifacts;
+import io.github.gmshield.audit.service.AuditLog;
 import io.github.gmshield.conversations.service.Conversations;
 import io.github.gmshield.exports.service.DataExports;
 import io.github.gmshield.jobs.service.JobClaims;
@@ -39,12 +45,14 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.transaction.PlatformTransactionManager;
 import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
@@ -81,6 +89,12 @@ class AccountDeletionIntegrationTest {
     private Sessions sessions;
     @Autowired
     private AccountDeletion accountDeletion;
+    @Autowired
+    private Accounts accounts;
+    @Autowired
+    private AuditLog audit;
+    @Autowired
+    private ObjectProvider<PlatformTransactionManager> transactions;
     @Autowired
     private DeletionLedger ledger;
     @Autowired
@@ -294,6 +308,54 @@ class AccountDeletionIntegrationTest {
         assertThat(ledger.entries()).contains(new DeletionLedger.Entry(gone, false));
         assertThat(accountDeletion.replay()).isZero();
         assertThat(ledger.entries()).contains(new DeletionLedger.Entry(gone, true));
+    }
+
+    @Test
+    void anAdministratorsDeletionRemovesTheTargetsRowsAndNoOneElses() throws Exception {
+        Signed target = signed("tgt");
+        Signed other = signed("oth");
+        Signed actor = signed("adm");
+        TestAccounts.allowlist(accounts, actor.id());
+        try {
+            completed(target.id(), new Uploads.Details("rulebook", "pt-BR", as(target.id(),
+                    () -> library.currentCampaign().orElseThrow().id()).toString(), (String) null));
+            Map<String, Long> otherBefore = ownedRows(other.id());
+            Map<String, Long> actorBefore = ownedRows(actor.id());
+
+            // The ledger of a failing disk: nothing changes.
+            DeletionLedger failing = mock(DeletionLedger.class);
+            doThrow(new IllegalStateException("no disk")).when(failing).pending(any(), any());
+            Map<String, Long> targetBefore = ownedRows(target.id());
+            AccountDeletion broken = TestAccounts.deletion(accounts, sessions, audit, deletion, failing, transactions);
+            assertThatThrownBy(() -> broken.deleteBy(actor.id(), target.id())).isInstanceOf(IllegalStateException.class);
+            assertThat(ownedRows(target.id())).isEqualTo(targetBefore);
+            assertThat(sessions.account(target.session()).id()).isEqualTo(target.id());
+
+            accountDeletion.deleteBy(actor.id(), target.id());
+
+            assertCode(() -> sessions.account(target.session()), "session.required");
+            assertThat(jdbc.sql("select actor_id from audit_entry where account_id = ? and action = ?")
+                    .params(target.id(), "account.deletion_requested").query(UUID.class).list())
+                    .containsExactly(actor.id());
+            UUID deletionId = deletionOf(target.id());
+            due(deletionId);
+            assertThat(deletion.run(target.id(), deletionId)).isFalse();
+            JobClaims.Claim done = claim(ownerRemovals(target.id()).getFirst());
+            claims.report(done.jobId(), done.claimId(), done.grant(), "done", null,
+                    JsonNodeFactory.instance.objectNode());
+            due(deletionId);
+            assertThat(deletion.run(target.id(), deletionId)).isTrue();
+
+            assertThat(ownedRows(target.id())).allSatisfy((table, rows) -> assertThat(rows).as(table).isZero());
+            assertThat(jdbc.sql("select count(*) from account where id = ?").param(target.id()).query(Long.class)
+                    .single()).isZero();
+            assertThat(ownedRows(other.id())).isEqualTo(otherBefore);
+            assertThat(ownedRows(actor.id())).isEqualTo(actorBefore);
+            assertThat(sessions.account(other.session()).id()).isEqualTo(other.id());
+        } finally {
+            // An administrator left behind would change what the first-administrator tests find.
+            jdbc.sql("delete from account where id = ?").param(actor.id()).update();
+        }
     }
 
     // --- helpers

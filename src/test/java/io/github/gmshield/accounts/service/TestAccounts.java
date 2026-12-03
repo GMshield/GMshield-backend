@@ -1,13 +1,19 @@
 package io.github.gmshield.accounts.service;
 
 import io.github.gmshield.accounts.data.AccountStore;
+import io.github.gmshield.audit.service.AuditLog;
+import io.github.gmshield.library.service.SystemDeletion;
 import io.github.gmshield.shared.service.OwnerContext;
 import io.github.gmshield.vault.service.Vault;
+import java.time.Clock;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.OptionalInt;
 import java.util.UUID;
 import java.util.function.Function;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
+import org.springframework.transaction.PlatformTransactionManager;
 
 /** Sealed accounts for tests whose owner signs in nowhere (Story 9.2: a job's model follows its owner's account). */
 public final class TestAccounts {
@@ -56,6 +62,13 @@ public final class TestAccounts {
     /** The account starts being deleted (Story 8.7); the caller binds the owner. */
     public static void deleting(Accounts accounts, UUID id) {
         accounts.markDeleting(id, OptionalInt.empty()).orElseThrow();
+    }
+
+    /** Account deletions over these collaborators, for a test of another package that breaks one of them. */
+    public static AccountDeletion deletion(Accounts accounts, Sessions sessions, AuditLog audit, SystemDeletion deletion,
+                                           DeletionLedger ledger, ObjectProvider<PlatformTransactionManager> transactions) {
+        return new AccountDeletion(accounts, sessions, audit, deletion, ledger, transactions,
+                new StaticListableBeanFactory().getBeanProvider(Clock.class));
     }
 
     /** Puts an ordinary account on the allowlist. */

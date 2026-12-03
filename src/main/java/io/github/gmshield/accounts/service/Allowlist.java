@@ -1,16 +1,11 @@
 package io.github.gmshield.accounts.service;
 
 import io.github.gmshield.audit.service.AuditLog;
-import io.github.gmshield.shared.service.ApiException;
-import io.github.gmshield.shared.service.ApiProblem;
 import io.github.gmshield.shared.service.OwnerContext;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -24,7 +19,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class Allowlist {
 
     static final String AUDIT_REMOVED = "account.allowlist_removed";
-    private static final Logger log = LoggerFactory.getLogger(Allowlist.class);
+    private static final String REFUSED = "account.allowlist_refused";
 
     private final Accounts accounts;
     private final AuditLog audit;
@@ -43,7 +38,7 @@ public class Allowlist {
      */
     public void add(UUID actorId, UUID accountId) {
         inTransaction(actorId, () -> {
-            Account account = underLock(actorId, accountId);
+            Account account = AdministratorChecks.underLock(accounts, actorId, accountId, REFUSED);
             if (Account.TIER_ALLOWLISTED.equals(account.tier())) {
                 return;
             }
@@ -59,13 +54,13 @@ public class Allowlist {
      */
     public void remove(UUID actorId, UUID accountId) {
         inTransaction(actorId, () -> {
-            Account account = underLock(actorId, accountId);
+            Account account = AdministratorChecks.underLock(accounts, actorId, accountId, REFUSED);
             if (Account.TIER_ORDINARY.equals(account.tier())) {
                 return;
             }
-            if (accounts.allowlisted().stream().noneMatch(other -> !other.id().equals(accountId)
-                    && other.administrator() && other.confirmed())) {
-                throw refused("last_administrator", AccountProblems.LAST_ADMINISTRATOR, actorId, accountId);
+            if (!AdministratorChecks.anotherAdministrator(accounts, accountId)) {
+                throw AdministratorChecks.refused(REFUSED, "last_administrator", AccountProblems.LAST_ADMINISTRATOR, actorId,
+                        accountId);
             }
             Account changed = changed(accounts.removeFromAllowlist(accountId, account.sealVersion()), actorId, accountId);
             audit.appendBy(actorId, AUDIT_REMOVED, accountId, Map.of("sealVersion", changed.sealVersion()));
@@ -77,28 +72,7 @@ public class Allowlist {
                 .executeWithoutResult(status -> change.run()));
     }
 
-    /** The account as it is under the lock, after the actor was found to be an administrator still. */
-    private Account underLock(UUID actorId, UUID accountId) {
-        accounts.lockAllowlist();
-        if (accounts.byId(actorId).filter(Account::administrator).isEmpty()) {
-            throw refused("actor_not_administrator", notFound(), actorId, accountId);
-        }
-        return accounts.byId(accountId)
-                .orElseThrow(() -> refused("no_account", notFound(), actorId, accountId));
-    }
-
     private static Account changed(Optional<Account> change, UUID actorId, UUID accountId) {
-        return change.orElseThrow(
-                () -> refused("not_eligible", AccountProblems.ACCOUNT_NOT_ELIGIBLE, actorId, accountId));
-    }
-
-    private static ApiProblem notFound() {
-        return ApiProblem.forStatus(HttpStatus.NOT_FOUND.value());
-    }
-
-    private static ApiException refused(String reason, ApiProblem problem, UUID actorId, UUID accountId) {
-        log.atInfo().addKeyValue("actorId", actorId).addKeyValue("accountId", accountId).addKeyValue("reason", reason)
-                .log("account.allowlist_refused");
-        return new ApiException(problem);
+        return change.orElseThrow(() -> AdministratorChecks.notEligible(REFUSED, actorId, accountId));
     }
 }

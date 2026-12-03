@@ -1,6 +1,8 @@
 package io.github.gmshield.accounts.web;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.mockito.Mockito.times;
+import static org.mockito.Mockito.verify;
 
 import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
@@ -54,6 +56,9 @@ class AdministrationFlowTest {
     private static final String ADDRESS = "dona.mesa@gmail.com";
     private static final String AUDIT = "/api/v1/administration/audit";
     private static final String ALLOWLIST = "/api/v1/administration/allowlist/";
+    private static final String BLOCKS = "/api/v1/administration/blocks/";
+    private static final String ACCOUNTS = "/api/v1/administration/accounts/";
+    private static final String[][] ACTIONS = {{"PUT", BLOCKS}, {"DELETE", BLOCKS}, {"DELETE", ACCOUNTS}};
 
     @Value("${local.server.port}")
     private int port;
@@ -416,7 +421,196 @@ class AdministrationFlowTest {
         assertThat(accounts.findById(outraId).orElseThrow().tier()).isEqualTo("ordinary");
     }
 
+    @Test
+    void aBlockedAccountIsSignedOutAndRefusedUntilItIsUnblockedAndNoOldSessionComesBack() throws Exception {
+        String dona = google("sub-20", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        String outra = confirmed("outra", "outra@example.test");
+        UUID outraId = other(donaId);
+
+        for (int i = 0; i < 2; i++) {
+            done(call("PUT", BLOCKS + outraId, dona, null));
+        }
+
+        assertThat(accounts.findById(outraId).orElseThrow().state()).isEqualTo("blocked");
+        assertCode(call("GET", SessionController.ME, outra, null), 401, "session.required");
+        assertCode(passwordSignIn("outra"), 403, "request.account_blocked");
+
+        for (int i = 0; i < 2; i++) {
+            done(call("DELETE", BLOCKS + outraId, dona, null));
+        }
+
+        assertCode(call("GET", SessionController.ME, outra, null), 401, "session.required");
+        assertCode(call("POST", SessionController.RENEWAL, outra, null), 401, "session.required");
+        String again = json(passwordSignIn("outra"), 200).path("session").path("sessionToken").asString();
+        assertThat(call("GET", SessionController.ME, again, null).statusCode()).isEqualTo(200);
+        assertThat(audit.rows.stream().filter(row -> outraId.equals(row.accountId()) && donaId.equals(row.actorId()))
+                .map(AuditRow::action)).containsExactly("account.blocked", "account.unblocked");
+    }
+
+    @Test
+    void aBlockedGoogleAccountIsRefusedAtItsSignIn() throws Exception {
+        String dona = google("sub-21", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        google("sub-22", "outra@gmail.com", "outra");
+        done(call("PUT", BLOCKS + other(donaId), dona, null));
+
+        Map<String, String> attempt = start();
+        assertCode(call("POST", SignInController.CALLBACK, null, Map.of("attemptToken", attempt.get("token"), "state",
+                attempt.get("state"), "code", "stand-in.sub-22.outra@gmail.com")), 403, "request.account_blocked");
+    }
+
+    @Test
+    void aDeletedAccountIsDeletingOnceWithTheAdministratorAsTheActor() throws Exception {
+        String dona = google("sub-23", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        String outra = confirmed("outra", "outra@example.test");
+        UUID outraId = other(donaId);
+
+        for (int i = 0; i < 2; i++) {
+            done(call("DELETE", ACCOUNTS + outraId, dona, null));
+        }
+
+        assertThat(accounts.findById(outraId).orElseThrow().state()).isEqualTo("deleting");
+        assertCode(call("GET", SessionController.ME, outra, null), 401, "session.required");
+        assertThat(ledger.entries()).contains(new DeletionLedger.Entry(outraId, true));
+        verify(deletion, times(1)).deleteAccount();
+        JsonNode entry = json(call("GET", AUDIT + "?action=account.deletion_requested", dona, null), 200);
+        assertThat(entry.path("total").asInt()).isEqualTo(1);
+        assertThat(entry.path("items").path(0).path("actorUsername").asString()).isEqualTo("dona");
+        assertThat(entry.path("items").path(0).path("accountId").asString()).isEqualTo(outraId.toString());
+        for (String method : new String[] {"PUT", "DELETE"}) {
+            assertCode(call(method, BLOCKS + outraId, dona, null), 409, "request.account_not_eligible");
+        }
+    }
+
+    @Test
+    void anOldSignInDeletesNothingAlsoAfterARenewalAndAFreshOneDoes() throws Exception {
+        String dona = google("sub-24", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        signUp("outra", "outra@example.test");
+        UUID outraId = other(donaId);
+        Map<UUID, AccountRow> before = Map.copyOf(accounts.rows);
+        clock.advance(Duration.ofMinutes(11));
+
+        assertCode(call("DELETE", ACCOUNTS + outraId, dona, null), 403, "session.reauthentication_required");
+        String renewed = renewed(dona);
+        assertCode(call("DELETE", ACCOUNTS + outraId, renewed, null), 403, "session.reauthentication_required");
+        assertThat(accounts.rows).isEqualTo(before);
+        // A block needs no fresh sign-in, and the session goes on.
+        assertCode(call("PUT", BLOCKS + outraId, renewed, null), 409, "request.account_not_eligible");
+
+        String fresh = callback("sub-24", ADDRESS).path("session").path("sessionToken").asString();
+        done(call("DELETE", ACCOUNTS + outraId, fresh, null));
+        assertThat(accounts.findById(outraId).orElseThrow().state()).isEqualTo("deleting");
+    }
+
+    @Test
+    void anAdministratorIsNeitherBlockedNorDeletedByAnAdministrator() throws Exception {
+        String dona = google("sub-25", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        confirmed("outra", "outra@example.test");
+        UUID outraId = other(donaId);
+        assertThat(call("PUT", ALLOWLIST + outraId, dona, null).statusCode()).isEqualTo(204);
+        Map<UUID, AccountRow> before = Map.copyOf(accounts.rows);
+
+        for (UUID target : List.of(donaId, outraId)) {
+            assertCode(call("PUT", BLOCKS + target, dona, null), 409, "request.account_allowlisted");
+            assertCode(call("DELETE", ACCOUNTS + target, dona, null), 409, "request.account_allowlisted");
+        }
+
+        assertThat(accounts.rows).isEqualTo(before);
+    }
+
+    @Test
+    void theLastAdministratorCannotDeleteTheirOwnAccountAndOneOfTwoCan() throws Exception {
+        String dona = google("sub-26", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        AccountRow before = accounts.findById(donaId).orElseThrow();
+
+        assertCode(call("DELETE", AccountController.ACCOUNT, dona, null), 409, "request.last_administrator");
+
+        assertThat(accounts.findById(donaId)).contains(before);
+        assertThat(call("GET", AUDIT, dona, null).statusCode()).isEqualTo(200);
+        confirmed("outra", "outra@example.test");
+        UUID outraId = other(donaId);
+        assertThat(call("PUT", ALLOWLIST + outraId, dona, null).statusCode()).isEqualTo(204);
+        assertThat(call("DELETE", AccountController.ACCOUNT, dona, null).statusCode()).isEqualTo(204);
+        assertThat(accounts.findById(donaId).orElseThrow().state()).isEqualTo("deleting");
+        assertThat(accounts.findById(outraId).orElseThrow().tier()).isEqualTo("allowlisted");
+    }
+
+    @Test
+    void theRefusalsOfTheActionsHaveTheirProblems() throws Exception {
+        String dona = google("sub-27", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        signUp("outra", "outra@example.test");
+        UUID outraId = other(donaId);
+
+        for (String[] action : ACTIONS) {
+            for (String unknown : new String[] {UUID.randomUUID().toString(), "x", "1-1-1-1-1"}) {
+                assertCode(call(action[0], action[1] + unknown, dona, null), 404, "request.not_found");
+            }
+            assertCode(call(action[0], action[1] + outraId, null, null), 401, "session.required");
+        }
+        for (String method : new String[] {"PUT", "DELETE"}) {
+            assertCode(call(method, BLOCKS + outraId, dona, null), 409, "request.account_not_eligible");
+        }
+        AccountRow row = accounts.findById(outraId).orElseThrow();
+        AccountRow edited = row.withState("active", true, row.sealVersion(), row.seal());
+        accounts.put(edited);
+        for (String[] action : ACTIONS) {
+            assertCode(call(action[0], action[1] + outraId, dona, null), 500, "integrity.failed");
+        }
+        assertThat(accounts.findById(outraId)).contains(edited);
+    }
+
+    @Test
+    void aFailedEntryLeavesTheState() throws Exception {
+        String dona = google("sub-28", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        confirmed("outra", "outra@example.test");
+        UUID outraId = other(donaId);
+        AccountRow before = accounts.findById(outraId).orElseThrow();
+        audit.failing = true;
+
+        assertThat(call("PUT", BLOCKS + outraId, dona, null).statusCode()).isEqualTo(500);
+        assertThat(call("DELETE", ACCOUNTS + outraId, dona, null).statusCode()).isEqualTo(500);
+
+        assertThat(accounts.findById(outraId)).contains(before);
+        assertThat(ledger.entries()).noneMatch(entry -> entry.accountId().equals(outraId));
+    }
+
+    @Test
+    void anOrdinaryUserCannotBlockUnblockOrDelete() throws Exception {
+        google("sub-29", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        String outra = confirmed("outra", "outra@example.test");
+        Map<UUID, AccountRow> before = Map.copyOf(accounts.rows);
+
+        for (String[] action : ACTIONS) {
+            for (String target : new String[] {donaId.toString(), other(donaId).toString(), "x"}) {
+                assertCode(call(action[0], action[1] + target, outra, null), 404, "request.not_found");
+            }
+        }
+        assertThat(accounts.rows).isEqualTo(before);
+    }
+
     // --- helpers
+
+    private static void done(HttpResponse<String> answer) {
+        assertThat(answer.statusCode()).as(answer.body()).isEqualTo(204);
+        assertThat(answer.body()).isEmpty();
+        assertThat(answer.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+    }
+
+    private static void assertCode(HttpResponse<String> answer, int status, String code) {
+        assertThat(json(answer, status).path("code").asString()).isEqualTo(code);
+    }
+
+    private HttpResponse<String> passwordSignIn(String login) throws Exception {
+        return call("POST", "/api/v1/sign-in/password", null, Map.of("login", login, "password", PHRASE));
+    }
 
     private UUID other(UUID known) {
         assertThat(accounts.rows).hasSize(2);
