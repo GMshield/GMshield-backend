@@ -12,6 +12,7 @@ import io.github.gmshield.accounts.service.DeletionLedger;
 import io.github.gmshield.audit.data.AuditRow;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.library.service.SystemDeletion;
+import io.github.gmshield.limits.data.InMemorySettingStore;
 import io.github.gmshield.vault.service.Vault;
 import java.net.URI;
 import java.net.URLDecoder;
@@ -58,6 +59,7 @@ class AdministrationFlowTest {
     private static final String ADDRESS = "dona.mesa@gmail.com";
     private static final String AUDIT = "/api/v1/administration/audit";
     private static final String ALLOWLIST = "/api/v1/administration/allowlist/";
+    private static final String SETTINGS = "/api/v1/administration/settings";
     private static final String BLOCKS = "/api/v1/administration/blocks/";
     private static final String ACCOUNTS = "/api/v1/administration/accounts/";
     private static final String[][] ACTIONS = {{"PUT", BLOCKS}, {"DELETE", BLOCKS}, {"DELETE", ACCOUNTS}};
@@ -68,6 +70,8 @@ class AdministrationFlowTest {
     private InMemoryAccountStore accounts;
     @Autowired
     private InMemoryAuditStore audit;
+    @Autowired
+    private InMemorySettingStore changedSettings;
     @Autowired
     private Vault vault;
     @Autowired
@@ -88,6 +92,7 @@ class AdministrationFlowTest {
     void nobody() {
         accounts.rows.clear();
         audit.rows.clear();
+        changedSettings.rows.clear();
         accounts.failingTiers = false;
         audit.failing = false;
         clock.advance(Duration.ofHours(2));
@@ -713,6 +718,68 @@ class AdministrationFlowTest {
     private UUID other(UUID known) {
         assertThat(accounts.rows).hasSize(2);
         return accounts.rows.keySet().stream().filter(id -> !id.equals(known)).findFirst().orElseThrow();
+    }
+
+    @Test
+    void anAdministratorChangesSettingsFromTheNextRequestOnAndAnotherAccountFindsNothing() throws Exception {
+        String dona = google("sub-settings", ADDRESS, "dona");
+        String outra = confirmed("outra", "outra@example.test");
+        audit.rows.clear();
+
+        JsonNode first = setting(json(call("GET", SETTINGS, dona, null), 200), "questions");
+        assertThat(first.path("version").asInt()).isZero();
+        assertThat(first.path("value")).isEqualTo(first.path("defaultValue"));
+        assertThat(setting(json(call("GET", SETTINGS, dona, null), 200), "spending_ceiling").path("value").isNull()).isTrue();
+        Map<String, Object> body = settings("{\"name\":\"questions\",\"value\":0,\"version\":0}");
+        for (String method : new String[] {"GET", "PUT"}) {
+            assertThat(json(call(method, SETTINGS, outra, method.equals("PUT") ? body : null), 404).path("code").asString())
+                    .isEqualTo("request.not_found");
+            assertThat(call(method, SETTINGS, null, method.equals("PUT") ? body : null).statusCode()).isEqualTo(401);
+        }
+
+        JsonNode after = setting(json(call("PUT", SETTINGS, dona, body), 200), "questions");
+
+        assertThat(after.path("value").asInt()).isZero();
+        assertThat(after.path("version").asInt()).isEqualTo(1);
+        assertThat(audit.rows).singleElement().satisfies(entry ->
+                assertThat(entry.action()).isEqualTo("setting.changed"));
+        JsonNode stale = json(call("PUT", SETTINGS, dona, body), 409);
+        assertThat(stale.path("code").asString()).isEqualTo("request.stale_version");
+        assertThat(stale.path("params").path("setting").asString()).isEqualTo("questions");
+    }
+
+    @Test
+    void aBodyThatIsNoListOfChangesIsInvalidAndAValueIsToldWithItsReason() throws Exception {
+        String dona = google("sub-settings-2", ADDRESS, "dona");
+        for (String value : new String[] {"\"60\"", "60.5", "60.0", "1e2", "true", "{}", "[]", "null"}) {
+            JsonNode refused = json(call("PUT", SETTINGS, dona,
+                    settings("{\"name\":\"pages\",\"value\":" + value + ",\"version\":0}")), 400);
+            assertThat(refused.path("code").asString()).isEqualTo("request.invalid");
+            assertThat(refused.path("params").path("setting").asString()).as(value).isEqualTo("pages");
+            assertThat(refused.path("params").path("reason").asString()).isEqualTo("not_whole");
+        }
+        for (String change : new String[] {"", "1", "null", "{\"name\":\"spending_ceiling\",\"version\":0}",
+            "{\"name\":\"pages\",\"value\":6}", "{\"name\":\"pages\",\"value\":6,\"version\":\"0\"}",
+            "{\"name\":1,\"value\":6,\"version\":0}", "{\"name\":\"other\",\"value\":6,\"version\":0}",
+            "{\"name\":\"other\",\"value\":\"x\",\"version\":0}"}) {
+            assertThat(json(call("PUT", SETTINGS, dona, settings(change)), 400).path("code").asString()).as(change)
+                    .isEqualTo("request.invalid");
+        }
+        assertThat(json(call("PUT", SETTINGS, dona, Map.of()), 400).path("code").asString()).isEqualTo("request.invalid");
+        assertThat(audit.rows).noneMatch(entry -> entry.action().equals("setting.changed"));
+    }
+
+    private static Map<String, Object> settings(String changes) {
+        return Map.of("settings", JSON.readTree("[" + changes + "]"));
+    }
+
+    private static JsonNode setting(JsonNode answer, String name) {
+        for (JsonNode item : answer.path("settings")) {
+            if (item.path("name").asString().equals(name)) {
+                return item;
+            }
+        }
+        throw new AssertionError("no setting " + name);
     }
 
     private String renewed(String session) throws Exception {

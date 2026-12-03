@@ -16,7 +16,9 @@
  * io.github.gmshield.limits.service.RequestRates}, at the request edge {@code limits.web.RequestRateFilter}).
  * From Story 9.8 it counts what an ordinary account does past its limits and asks {@code accounts} to block it
  * ({@link io.github.gmshield.limits.service.AbuseEvents}).
+ * From Story 9.9 an administrator changes the limits, the thresholds and the spending ceiling, audited
+ * ({@link io.github.gmshield.limits.service.Settings}).
  */
 @org.springframework.modulith.ApplicationModule(displayName = "Limits",
-        allowedDependencies = {"shared :: service", "accounts :: service", "jobs :: service", "library :: service"})
+        allowedDependencies = {"shared :: service", "accounts :: service", "audit :: service", "jobs :: service", "library :: service"})
 package io.github.gmshield.limits;

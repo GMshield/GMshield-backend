@@ -21,6 +21,7 @@ import io.github.gmshield.jobs.data.MutableClock;
 import io.github.gmshield.limits.data.AbuseEventStore.Kind;
 import io.github.gmshield.limits.data.InMemoryAbuseEventStore;
 import io.github.gmshield.limits.data.InMemoryLimitStore;
+import io.github.gmshield.limits.data.InMemorySettingStore;
 import io.github.gmshield.shared.data.InMemoryTransactionManager;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.OwnerContext;
@@ -42,6 +43,7 @@ class AbuseEventsTest {
     private static final long MB = 1024L * 1024;
 
     private final InMemoryAbuseEventStore store = new InMemoryAbuseEventStore();
+    private final InMemorySettingStore settings = new InMemorySettingStore();
     private final MutableClock clock = new MutableClock(Instant.parse("2026-12-03T10:00:00Z"));
     private final InMemoryTransactionManager transactions = new InMemoryTransactionManager();
     private final Accounts accounts = TestAccounts.over(new InMemoryAccountStore(), TestVaults.vault());
@@ -53,8 +55,7 @@ class AbuseEventsTest {
         StaticListableBeanFactory beans = new StaticListableBeanFactory();
         beans.addBean("clock", clock);
         beans.addBean("transactions", transactions);
-        return new AbuseEvents(store, new AbuseSettings(20, Duration.ofHours(24), 10, Duration.ofHours(24), 10,
-                Duration.ofHours(1)), accounts, blocks, beans.getBeanProvider(PlatformTransactionManager.class),
+        return new AbuseEvents(store, TestLimits.values(settings), accounts, blocks, beans.getBeanProvider(PlatformTransactionManager.class),
                 beans.getBeanProvider(Clock.class));
     }
 
@@ -134,7 +135,7 @@ class AbuseEventsTest {
         for (UUID account : List.of(owner, unconfirmed, UUID.randomUUID())) {
             events.fileRejected(account, UUID.randomUUID());
             events.rateRefused(account);
-            accounts.byId(account).ifPresent(found -> events.limitRefused(found, "storage", null));
+            accounts.byId(account).ifPresent(found -> events.limitRefused(found, "storage", null, TestLimits.startUpValues().read()));
             for (Kind kind : Kind.values()) {
                 assertThat(store.size(kind, account)).isZero();
             }
@@ -206,12 +207,45 @@ class AbuseEventsTest {
         assertRefused(() -> limits.checkUpload(owner, List.of(1L)), 6);
     }
 
+    @Test
+    void aLowerThresholdActsAtTheNextEventAndAnotherWindowJudgesIt() {
+        for (int event = 0; event < 15; event++) {
+            refuse(null);
+        }
+        settings.set("limit_count", 10L);
+        verify(blocks, never()).blockAutomatically(any(), any());
+        refuse(null);
+        verify(blocks).blockAutomatically(eq(owner), any());
+
+        for (int event = 0; event < 9; event++) {
+            events.fileRejected(owner, UUID.randomUUID());
+        }
+        clock.advance(Duration.ofMinutes(5));
+        settings.set("upload_window", 300L);
+        events.fileRejected(owner, UUID.randomUUID());
+        assertThat(store.size(Kind.UPLOAD, owner)).isEqualTo(1);
+        settings.set("rate_count", 1L);
+        events.rateRefused(owner);
+        verify(blocks, times(2)).blockAutomatically(eq(owner), any());
+    }
+
+    @Test
+    void unreadableSettingsAreLoggedAndTheRequestKeepsItsAnswer() {
+        settings.failing = true;
+
+        assertThatCode(() -> events.fileRejected(owner, UUID.randomUUID())).doesNotThrowAnyException();
+        assertThatCode(() -> events.rateRefused(owner)).doesNotThrowAnyException();
+
+        assertThat(store.size(Kind.UPLOAD, owner)).isZero();
+        assertThat(store.size(Kind.RATE, owner)).isZero();
+    }
+
     private void assertRefused(Runnable action, int counted) {
         assertThatThrownBy(action::run).isInstanceOf(ApiException.class);
         assertThat(store.size(Kind.LIMIT, owner)).isEqualTo(counted);
     }
 
     private void refuse(UUID file) {
-        events.limitRefused(accounts.byId(owner).orElseThrow(), "questions", file);
+        events.limitRefused(accounts.byId(owner).orElseThrow(), "questions", file, TestLimits.values(settings).read());
     }
 }

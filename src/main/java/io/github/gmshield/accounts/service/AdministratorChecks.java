@@ -23,12 +23,17 @@ final class AdministratorChecks {
      * there is no such account, {@code request.not_found}.
      */
     static Account underLock(Accounts accounts, UUID actorId, UUID accountId, String event) {
+        actorUnderLock(accounts, actorId, accountId, event);
+        return accounts.byId(accountId)
+                .orElseThrow(() -> refused(event, "no_account", notFound(), actorId, accountId));
+    }
+
+    /** Takes the lock and refuses an actor who is not an administrator any more. */
+    static void actorUnderLock(Accounts accounts, UUID actorId, UUID accountId, String event) {
         accounts.lockAllowlist();
         if (accounts.byId(actorId).filter(Account::administrator).isEmpty()) {
             throw refused(event, "actor_not_administrator", notFound(), actorId, accountId);
         }
-        return accounts.byId(accountId)
-                .orElseThrow(() -> refused(event, "no_account", notFound(), actorId, accountId));
     }
 
     /** Whether an active, confirmed administrator other than this account exists. The caller holds the lock. */

@@ -70,6 +70,8 @@ class CrossOwnerRouteGuardTest extends HttpTestSupport {
             Map.entry("/api/v1/administration/allowlist/{accountId}",
                     "who is on the allowlist, behind AdministratorFilter (Story 9.6)"),
             Map.entry("/api/v1/administration/server", "the server, in numbers, behind AdministratorFilter (Story 9.5)"),
+            Map.entry("/api/v1/administration/settings",
+                    "the installation's limits and thresholds, behind AdministratorFilter (Story 9.9)"),
             Map.entry("/api/v1/administration/audit", "the installation's audit log, behind AdministratorFilter (Story 9.1)"),
             Map.entry("/api/v1/version", "the build's version, for anyone"));
 
