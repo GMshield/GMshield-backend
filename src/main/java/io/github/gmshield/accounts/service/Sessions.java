@@ -158,14 +158,22 @@ public class Sessions {
      */
     public Account freshAccount(String token, Duration within) {
         Account account = account(token);
+        requireFresh(token, within);
+        return account;
+    }
+
+    /**
+     * The sign-in check of {@link #freshAccount} alone, for a token {@link #account} accepted in this request already
+     * (Story 9.7: the administration routes): it uses the token no second time.
+     */
+    public void requireFresh(String token, Duration within) {
         Instant now = now();
-        Session session = store.findByToken(hash(token))
+        Session session = store.findByToken(wellFormedHash(token))
                 .orElseThrow(() -> new ApiException(AccountProblems.SESSION_REQUIRED));
         if (now.isAfter(session.createdAt().plus(within))) {
             refused(session, "reauthentication");
             throw new ApiException(AccountProblems.REAUTHENTICATION_REQUIRED);
         }
-        return account;
     }
 
     /**

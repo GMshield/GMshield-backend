@@ -2,18 +2,12 @@ package io.github.gmshield.administration.web;
 
 import io.github.gmshield.accounts.service.Account;
 import io.github.gmshield.accounts.service.Allowlist;
-import io.github.gmshield.shared.service.ApiException;
-import io.github.gmshield.shared.service.ApiProblem;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
-import java.util.UUID;
-import java.util.regex.Pattern;
-import org.springframework.http.CacheControl;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.PathVariable;
@@ -31,8 +25,6 @@ class AllowlistController {
             + " request.not_found (404) for an unknown account, and for a caller who is not an administrator, as for an"
             + " unknown address. integrity.failed (500) when the account's seal fails. session.required (401) without a"
             + " session, session.renewal_required (401) when the token must be renewed first";
-    private static final Pattern UUID_TEXT =
-            Pattern.compile("[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}");
 
     private final Allowlist allowlist;
 
@@ -53,8 +45,8 @@ class AllowlistController {
     ResponseEntity<Void> add(
             @Parameter(hidden = true) @RequestAttribute(AdministratorFilter.ACTOR) Account actor,
             @Parameter(hidden = true) @PathVariable("accountId") String accountId) {
-        allowlist.add(actor.id(), id(accountId));
-        return done();
+        allowlist.add(actor.id(), AccountPaths.id(accountId));
+        return AccountPaths.done();
     }
 
     @DeleteMapping(ENTRY)
@@ -72,18 +64,7 @@ class AllowlistController {
     ResponseEntity<Void> remove(
             @Parameter(hidden = true) @RequestAttribute(AdministratorFilter.ACTOR) Account actor,
             @Parameter(hidden = true) @PathVariable("accountId") String accountId) {
-        allowlist.remove(actor.id(), id(accountId));
-        return done();
-    }
-
-    private static UUID id(String text) {
-        if (!UUID_TEXT.matcher(text).matches()) {
-            throw new ApiException(ApiProblem.forStatus(HttpStatus.NOT_FOUND.value()));
-        }
-        return UUID.fromString(text);
-    }
-
-    private static ResponseEntity<Void> done() {
-        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+        allowlist.remove(actor.id(), AccountPaths.id(accountId));
+        return AccountPaths.done();
     }
 }

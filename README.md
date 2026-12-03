@@ -3020,8 +3020,28 @@ and nothing else).
     oneself. Otherwise, or when the account changed meanwhile: `request.account_not_eligible` (409). An account already as
     asked: 204, with nothing written.
   - The last administrator stays: `request.last_administrator` (409). Only active, confirmed allowlisted accounts whose
-    seal holds count. An account deletion does not check this yet (Story 9.7).
+    seal holds count. Deleting one's own account is refused the same way (Story 9.7).
   - Rolling back the backend needs nothing (no migration). Deploy the backend before the frontend.
+- **Blocking, unblocking and deleting an account (`administration` and `accounts`, Story 9.7, public contract 1.83.0).**
+  `PUT` and `DELETE /api/v1/administration/blocks/{accountId}` block and unblock;
+  `DELETE /api/v1/administration/accounts/{accountId}` deletes (204, never cached).
+  - `AccountBlocks` and `AccountDeletion.deleteBy` each work in one transaction under the lock of tier changes: the actor is
+    checked again, the state changes, the account is sealed at its next version, and `account.blocked`, `account.unblocked`
+    or `account.deletion_requested` is appended with the actor and `sealVersion`. Any failure changes nothing.
+  - A block takes an `active` account and has no end date. After the commit its sessions end; if Redis fails then, the state
+    refuses them anyway. An unblock takes a `blocked` account and ends its sessions both before and after the commit: if
+    Redis is out of reach, the account stays blocked, so no session from before comes back. Neither touches the library,
+    the jobs or the models.
+  - A deletion takes an `active`, `unconfirmed` or `blocked` account through the process of Story 8.7. It needs the
+    administrator's own sign-in within `GMSHIELD_REAUTHENTICATION_WITHIN` (`session.reauthentication_required`, 403).
+  - An allowlisted account is neither blocked nor deleted: `request.account_allowlisted` (409); it may be unblocked. Any
+    other state, or an account changed meanwhile: `request.account_not_eligible` (409). Already as asked: 204, nothing
+    written.
+  - `DELETE /api/v1/account` takes the same lock and refuses the last administrator: `request.last_administrator` (409).
+    The ledger's replay is not guarded.
+  - Rolling back: the frontend first (it requires contract 1.83.0), then the backend (no migration). Blocked accounts then
+    stay blocked, with no route to unblock them, until this backend is deployed again. Deploy the backend before the
+    frontend.
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.
@@ -3098,7 +3118,7 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_VAULT_INDEX_KEY` | 32 random bytes in Base64 (required, secret, different from the master key): source of the fingerprint and token-hash subkeys |
 | `GMSHIELD_FILES_DIR` | the encrypted file store (default `/var/lib/gmshield/files`, where the pipeline mounts the volume `gmshield-backend-files`) |
 | `GMSHIELD_LEDGER_DIR` | the list of deleted accounts kept outside the backups (Story 8.7; default `/var/lib/gmshield/ledger`, where the pipeline mounts the volume `gmshield-backend-ledger`); outside test mode the backend refuses to start when it cannot write there |
-| `GMSHIELD_REAUTHENTICATION_WITHIN` | how recently a session must have been signed in to delete its account (Story 8.7; default `10m`, positive) |
+| `GMSHIELD_REAUTHENTICATION_WITHIN` | how recently a session must have been signed in to delete its account (Story 8.7), or another one as an administrator (Story 9.7; default `10m`, positive) |
 | `GMSHIELD_GOOGLE_CLIENT_ID` | the Google OAuth client id (required, secret): entered by hand in `backend.env` |
 | `GMSHIELD_GOOGLE_CLIENT_SECRET` | the Google OAuth client secret (required, secret): entered by hand in `backend.env` |
 | `GMSHIELD_PASSWORD_SIGN_UP` | `true` or `false` (default `false` outside test mode, `true` in test mode; set but empty is off): password sign-up (Story 8.1); outside test mode `true` requires `GMSHIELD_MAIL_APP_PASSWORD`. Keep it off in production until the frontend's `GMSHIELD_CLIENT_ADDRESS_HEADER` is set: Story 8.5's per-address counters need it |

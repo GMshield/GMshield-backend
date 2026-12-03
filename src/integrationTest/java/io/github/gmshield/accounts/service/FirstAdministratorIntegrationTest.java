@@ -48,6 +48,10 @@ class FirstAdministratorIntegrationTest {
     @Autowired
     private Allowlist allowlist;
     @Autowired
+    private AccountBlocks blocks;
+    @Autowired
+    private AccountDeletion accountDeletion;
+    @Autowired
     private AuditLog audit;
     @Autowired
     private AuditReads reads;
@@ -149,6 +153,57 @@ class FirstAdministratorIntegrationTest {
 
         assertThat(accounts.byId(ordinary)).contains(ordinaryBefore);
         assertThat(accounts.byId(allowlisted)).contains(allowlistedBefore);
+    }
+
+    @Test
+    void aBlockOrAnUnblockWhoseEntryFailsIsRolledBackAndOneThatWorksIsStored() {
+        UUID actor = administrator();
+        UUID active = TestAccounts.ordinary(accounts);
+        UUID blocked = TestAccounts.ordinary(accounts);
+        blocks.block(actor, blocked);
+        Account activeBefore = accounts.byId(active).orElseThrow();
+        Account blockedBefore = accounts.byId(blocked).orElseThrow();
+        assertThat(blockedBefore.state()).isEqualTo("blocked");
+        AuditLog failing = mock(AuditLog.class);
+        when(failing.appendBy(any(), any(), any(), any())).thenThrow(new IllegalStateException("no entry"));
+        AccountBlocks broken = new AccountBlocks(accounts, sessions, failing, transactions);
+
+        assertThatThrownBy(() -> broken.block(actor, active)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> broken.unblock(actor, blocked)).isInstanceOf(IllegalStateException.class);
+
+        assertThat(accounts.byId(active)).contains(activeBefore);
+        assertThat(accounts.byId(blocked)).contains(blockedBefore);
+        blocks.unblock(actor, blocked);
+        assertThat(accounts.byId(blocked).orElseThrow().active()).isTrue();
+        assertThat(audit.page("account.unblocked", blocked, 0, 5).entries()).singleElement()
+                .satisfies(entry -> assertThat(entry.actorId()).isEqualTo(actor));
+    }
+
+    @Test
+    void ofTwoAdministratorsWhoDeleteTheirAccountsAtOnceOneRemains() throws Exception {
+        List<String> refusals = new CopyOnWriteArrayList<>();
+        CountDownLatch go = new CountDownLatch(1);
+        List<Thread> deletions = new ArrayList<>();
+        for (UUID id : List.of(administrator(), administrator())) {
+            Account account = accounts.byId(id).orElseThrow();
+            deletions.add(Thread.ofPlatform().start(() -> {
+                try {
+                    go.await();
+                    accountDeletion.delete(account);
+                } catch (InterruptedException stopped) {
+                    Thread.currentThread().interrupt();
+                } catch (ApiException refused) {
+                    refusals.add(refused.problem().code());
+                }
+            }));
+        }
+        go.countDown();
+        for (Thread deletion : deletions) {
+            deletion.join();
+        }
+
+        assertThat(refusals).containsExactly("request.last_administrator");
+        assertThat(accounts.allowlisted()).hasSize(1);
     }
 
     private UUID administrator() {

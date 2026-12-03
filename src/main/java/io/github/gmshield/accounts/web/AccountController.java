@@ -194,7 +194,9 @@ class AccountController {
             + " in at most 10 minutes ago, else session.reauthentication_required (403) and nothing changes. From the"
             + " answer the account is being deleted: every session of it ends (any later call answers session.required),"
             + " its username and address are free for a new sign-up, and everything of it is removed in the background"
-            + " within 24 hours. session.required (401) without a session, session.renewal_required (401) when the"
+            + " within 24 hours. request.last_administrator (409, contract 1.83.0) when the account is on the allowlist and"
+            + " no other active, confirmed administrator would be left; nothing changes. session.required (401) without a"
+            + " session, session.renewal_required (401) when the"
             + " token must be renewed first",
             responses = {@ApiResponse(responseCode = "204", description = "The account is being deleted"),
                 @ApiResponse(responseCode = "403", description = "session.reauthentication_required: sign in again"
