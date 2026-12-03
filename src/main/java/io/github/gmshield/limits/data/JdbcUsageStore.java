@@ -3,6 +3,9 @@ package io.github.gmshield.limits.data;
 import java.time.LocalDate;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -67,6 +70,26 @@ class JdbcUsageStore implements UsageStore {
                         insert into installation_month_cost as total (month, cost_nanos) values (:month, :cost)
                         on conflict (month) do update set cost_nanos = total.cost_nanos + excluded.cost_nanos""")
                 .param("month", month).param("cost", costNanos).update();
+    }
+
+    @Override
+    public Map<UUID, Long> costs(Collection<UUID> ownerIds, LocalDate month) {
+        Map<UUID, Long> costs = new HashMap<>();
+        if (ownerIds.isEmpty()) {
+            return costs;
+        }
+        jdbc.getObject().sql("select owner_id, cost_nanos from account_month_cost"
+                        + " where owner_id in (:owners) and month = :month")
+                .param("owners", ownerIds).param("month", month)
+                .query((rs, n) -> costs.put(rs.getObject("owner_id", UUID.class), rs.getLong("cost_nanos"))).list();
+        return costs;
+    }
+
+    @Override
+    public long installationCost(LocalDate month) {
+        Long cost = jdbc.getObject().sql("select cost_nanos from installation_month_cost where month = :month")
+                .param("month", month).query(Long.class).optional().orElse(null);
+        return cost == null ? 0 : cost;
     }
 
     @Override

@@ -2,6 +2,8 @@ package io.github.gmshield.limits.data;
 
 import io.github.gmshield.shared.data.RollbackUndo;
 import java.time.LocalDate;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -37,6 +39,17 @@ public class InMemoryLimitStore implements LimitStore {
     @Override
     public int questions(UUID ownerId, LocalDate day) {
         return questions.getOrDefault(new AccountDay(ownerId, day), 0);
+    }
+
+    @Override
+    public Map<UUID, Long> questions(Collection<UUID> ownerIds, LocalDate from, LocalDate before) {
+        Map<UUID, Long> sums = new HashMap<>();
+        questions.forEach((key, count) -> {
+            if (ownerIds.contains(key.ownerId()) && !key.day().isBefore(from) && key.day().isBefore(before)) {
+                sums.merge(key.ownerId(), (long) count, Long::sum);
+            }
+        });
+        return sums;
     }
 
     @Override

@@ -253,6 +253,22 @@ class JdbcJobStorage implements JobStorage {
         }
 
         @Override
+        public long count(String lane, Collection<String> states) {
+            Long count = jdbc.get().sql("select count(*) from job where lane = :lane and state in (:states)")
+                    .param("lane", lane).param("states", List.copyOf(states)).query(Long.class).single();
+            return count == null ? 0 : count;
+        }
+
+        @Override
+        public long failedSince(String lane, Instant since) {
+            // A job that ended never changes again, so its last change is when it failed.
+            Long count = jdbc.get().sql("select count(*) from job where lane = :lane and state = 'failed'"
+                            + " and updated_at >= :since")
+                    .param("lane", lane).param("since", time(since)).query(Long.class).single();
+            return count == null ? 0 : count;
+        }
+
+        @Override
         public boolean busy(String lane) {
             // Boolean.TRUE.equals never unboxes: an absent or null answer reads as "not busy" (java:S2259).
             return Boolean.TRUE.equals(jdbc.get()

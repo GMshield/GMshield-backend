@@ -1,6 +1,9 @@
 package io.github.gmshield.limits.data;
 
 import java.time.LocalDate;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -32,6 +35,19 @@ class JdbcLimitStore implements LimitStore {
                 .sql("select questions from account_day_questions where owner_id = :owner and day = :day")
                 .param(OWNER, ownerId).param("day", day).query(Integer.class).optional().orElse(null);
         return questions == null ? 0 : questions;
+    }
+
+    @Override
+    public Map<UUID, Long> questions(Collection<UUID> ownerIds, LocalDate from, LocalDate before) {
+        Map<UUID, Long> questions = new HashMap<>();
+        if (ownerIds.isEmpty()) {
+            return questions;
+        }
+        jdbc.getObject().sql("select owner_id, sum(questions) as questions from account_day_questions"
+                        + " where owner_id in (:owners) and day >= :from and day < :before group by owner_id")
+                .param("owners", ownerIds).param("from", from).param("before", before)
+                .query((rs, n) -> questions.put(rs.getObject("owner_id", UUID.class), rs.getLong("questions"))).list();
+        return questions;
     }
 
     @Override

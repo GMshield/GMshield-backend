@@ -21,10 +21,13 @@ import org.springframework.stereotype.Repository;
 @Repository
 class JdbcAccountStore implements AccountStore {
 
-    private static final String COLUMNS = "select id, tier, state, confirmed, google_id, google_id_fingerprint, email,"
+    private static final String FIELDS = "select id, tier, state, confirmed, google_id, google_id_fingerprint, email,"
             + " email_fingerprint, username, username_fingerprint, password_hash, terms_version, terms_accepted_at, seal_version,"
-            + " seal, language, theme"
-            + " from account ";
+            + " seal, language, theme";
+    private static final String COLUMNS = FIELDS + " from account ";
+    /** The accounts of the list (Story 9.5), each filter off when null. */
+    private static final String MATCHING = " from account where (cast(:id as uuid) is null or id = :id)"
+            + " and (cast(:tier as text) is null or tier = :tier) and (cast(:state as text) is null or state = :state)";
 
     /** The lock of tier changes ({@code pg_advisory_xact_lock(int, int)}): the story's number, and one lock. */
     private static final int TIER_LOCK_SPACE = 9001;
@@ -294,6 +297,30 @@ class JdbcAccountStore implements AccountStore {
                 .param("id", row.id())
                 .param("expected", expectedSealVersion)
                 .update() == 1;
+    }
+
+    @Override
+    public List<ListedAccountRow> page(UUID id, String tier, String state, int offset, int limit) {
+        return matching(FIELDS + ", created_at" + MATCHING
+                        + " order by created_at desc, id desc limit :limit offset :offset", id, tier, state)
+                .param("limit", limit)
+                .param("offset", offset)
+                .query((rs, n) -> new ListedAccountRow(row(rs, n),
+                        rs.getObject("created_at", OffsetDateTime.class).toInstant()))
+                .list();
+    }
+
+    @Override
+    public long count(UUID id, String tier, String state) {
+        Long count = matching("select count(*)" + MATCHING, id, tier, state).query(Long.class).single();
+        return count == null ? 0 : count;
+    }
+
+    private JdbcClient.StatementSpec matching(String sql, UUID id, String tier, String state) {
+        return jdbc.getObject().sql(sql)
+                .param("id", id, java.sql.Types.OTHER)
+                .param("tier", tier, java.sql.Types.VARCHAR)
+                .param("state", state, java.sql.Types.VARCHAR);
     }
 
     @Override

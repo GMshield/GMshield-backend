@@ -621,13 +621,37 @@ public class Accounts {
 
     /** Checks the seal, then decrypts. A row whose sealed fields were changed never reaches a caller. */
     private Account open(AccountRow row) {
-        vault.verifySeal(ENTITY, row.id(), row.seal(), sealed(row.tier(), row.state(), row.googleIdFingerprint(),
-                row.usernameFingerprint(), row.emailFingerprint(), row.confirmed(), row.sealVersion(), row.passwordHash()));
+        verify(row);
         String googleId = row.googleId() == null ? null : vault.decryptText(binding(FIELD_GOOGLE_ID, row.id()), row.googleId());
         String email = vault.decryptText(binding(FIELD_EMAIL, row.id()), row.email());
         String username = vault.decryptText(binding(FIELD_USERNAME, row.id()), row.username());
         return new Account(row.id(), row.tier(), row.state(), row.confirmed(), googleId, email, username, row.sealVersion(),
                 row.passwordHash() != null, row.language(), row.theme());
+    }
+
+    private void verify(AccountRow row) {
+        vault.verifySeal(ENTITY, row.id(), row.seal(), sealed(row.tier(), row.state(), row.googleIdFingerprint(),
+                row.usernameFingerprint(), row.emailFingerprint(), row.confirmed(), row.sealVersion(), row.passwordHash()));
+    }
+
+    /** A row whose seal holds: its username, null while the account is being deleted. */
+    record SealedName(String username) {
+    }
+
+    /**
+     * The row's username once its seal is checked (Story 9.5: the list of accounts); nothing else is decrypted, and
+     * nothing at all of an account being deleted, whose data key may be gone already. Empty, and logged, when the seal
+     * fails or the username cannot be decrypted: the row's tier and state are then not to be trusted either.
+     */
+    Optional<SealedName> usernameOfSealed(AccountRow row) {
+        try {
+            verify(row);
+            return Optional.of(new SealedName(Account.STATE_DELETING.equals(row.state()) ? null
+                    : vault.decryptText(binding(FIELD_USERNAME, row.id()), row.username())));
+        } catch (IntegrityException unreadable) {
+            log.atWarn().addKeyValue("accountId", row.id()).log("account.list_unreadable");
+            return Optional.empty();
+        }
     }
 
     private byte[] seal(UUID id, String tier, String state, byte[] googleIdFingerprint, byte[] usernameFingerprint,

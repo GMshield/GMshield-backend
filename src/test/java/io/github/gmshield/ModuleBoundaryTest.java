@@ -9,6 +9,7 @@ import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyP
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 
+import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
@@ -230,34 +231,41 @@ class ModuleBoundaryTest {
 
     /**
      * AD-30 (Story 9.1): {@code administration} sees no content. Of the application's modules it may depend on
-     * {@code shared}, {@code accounts} and {@code audit} only: never on {@code vault} or a module that holds a library.
+     * {@code shared}, {@code accounts}, {@code audit} and, from Story 9.5, {@code limits} and {@code jobs}' counts only:
+     * never on {@code vault}, a module that holds a library, or another class of {@code jobs}.
      */
     static ArchRule administrationSeesNoContent(String base) {
+        String counts = base + ".jobs.service.JobCounts";
+        DescribedPredicate<JavaClass> allowed = resideInAnyPackage(base + ".administration..", base + ".shared..",
+                base + ".accounts..", base + ".audit..", base + ".limits..")
+                .or(DescribedPredicate.describe("the counts of jobs", used -> used.getName().equals(counts)
+                        || used.getName().startsWith(counts + "$")));
         return noClasses().that().resideInAPackage(base + ".administration..").should()
-                .dependOnClassesThat(resideInAnyPackage(base + "..").and(com.tngtech.archunit.base.DescribedPredicate.not(
-                        resideInAnyPackage(base + ".administration..", base + ".shared..", base + ".accounts..",
-                                base + ".audit.."))))
+                .dependOnClassesThat(resideInAnyPackage(base + "..").and(DescribedPredicate.not(allowed)))
                 .because("no library content may reach an administrator (AD-30)");
     }
 
     @Test
-    void theAdministrationDependsOnSharedAccountsAndAuditOnly() {
+    void theAdministrationDependsOnSharedAccountsAuditLimitsAndTheCountsOfJobsOnly() {
         JavaClasses application = new ClassFileImporter()
                 .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
                 .importPackages(GmshieldApplication.class.getPackageName());
 
         assertThat(application.contain(io.github.gmshield.administration.service.AuditReads.class)).isTrue();
+        assertThat(application.contain(io.github.gmshield.jobs.service.JobCounts.class)).isTrue();
         administrationSeesNoContent(GmshieldApplication.class.getPackageName()).check(application);
     }
 
     @Test
-    void anAdministrationThatUsesTheVaultOrALibraryModuleFails() {
+    void anAdministrationThatUsesTheVaultALibraryModuleOrAnotherClassOfJobsFails() {
         JavaClasses fixtures = new ClassFileImporter().importPackages(FIXTURES + "administrators");
 
         assertThatThrownBy(() -> administrationSeesNoContent(FIXTURES + "administrators").check(fixtures))
                 .isInstanceOf(AssertionError.class)
                 .hasMessageContaining("ReadsVault").hasMessageContaining("ReadsLibrary")
-                .satisfies(e -> assertThat(e.getMessage()).doesNotContain("ReadsAccounts"));
+                .hasMessageContaining("ReadsJobs.")
+                .satisfies(e -> assertThat(e.getMessage()).doesNotContain("ReadsAccounts", "ReadsJobCounts",
+                        "ReadsLimits"));
     }
 
     @Test

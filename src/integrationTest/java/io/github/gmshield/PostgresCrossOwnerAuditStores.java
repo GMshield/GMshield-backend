@@ -1,5 +1,7 @@
 package io.github.gmshield;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.exports.service.DataExports;
 import io.github.gmshield.jobs.data.JobStream;
 import io.github.gmshield.jobs.service.Lane;
@@ -53,12 +55,15 @@ final class PostgresCrossOwnerAuditStores implements CrossOwnerAuditStores {
     private final StringRedisTemplate redis;
     private final Vault vault;
     private final DataExports exports;
+    private final Accounts accounts;
 
-    PostgresCrossOwnerAuditStores(JdbcClient jdbc, StringRedisTemplate redis, Vault vault, DataExports exports) {
+    PostgresCrossOwnerAuditStores(JdbcClient jdbc, StringRedisTemplate redis, Vault vault, DataExports exports,
+                                  Accounts accounts) {
         this.jdbc = jdbc;
         this.redis = redis;
         this.vault = vault;
         this.exports = exports;
+        this.accounts = accounts;
     }
 
     /**
@@ -81,6 +86,11 @@ final class PostgresCrossOwnerAuditStores implements CrossOwnerAuditStores {
     public UUID account(String sub) {
         return jdbc.sql("select id from account where google_id_fingerprint = ?")
                 .param(vault.fingerprint("account", "google_id", sub)).query(UUID.class).single();
+    }
+
+    @Override
+    public void allowlist(UUID account) {
+        TestAccounts.allowlist(accounts, account);
     }
 
     @Override

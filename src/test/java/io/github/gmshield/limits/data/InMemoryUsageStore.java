@@ -2,6 +2,8 @@ package io.github.gmshield.limits.data;
 
 import io.github.gmshield.shared.data.RollbackUndo;
 import java.time.LocalDate;
+import java.util.Collection;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -39,6 +41,22 @@ public class InMemoryUsageStore implements UsageStore {
             accountCosts.computeIfPresent(account, (key, total) -> total - costNanos);
             installationCosts.computeIfPresent(month, (key, total) -> total - costNanos);
         });
+    }
+
+    @Override
+    public Map<UUID, Long> costs(Collection<UUID> ownerIds, LocalDate month) {
+        Map<UUID, Long> costs = new HashMap<>();
+        accountCosts.forEach((key, cost) -> {
+            if (ownerIds.contains(key.ownerId()) && key.month().equals(month)) {
+                costs.put(key.ownerId(), cost);
+            }
+        });
+        return costs;
+    }
+
+    @Override
+    public long installationCost(LocalDate month) {
+        return installationCosts.getOrDefault(month, 0L);
     }
 
     @Override

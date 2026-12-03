@@ -3,8 +3,6 @@ package io.github.gmshield.administration.web;
 import io.github.gmshield.administration.service.AuditReads;
 import io.github.gmshield.audit.service.AuditEntry;
 import io.github.gmshield.audit.service.AuditLog;
-import io.github.gmshield.shared.service.ApiException;
-import io.github.gmshield.shared.service.ApiProblem;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
@@ -14,9 +12,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
-import java.util.regex.Pattern;
 import org.springframework.http.CacheControl;
-import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.GetMapping;
@@ -29,10 +25,6 @@ import org.springframework.web.bind.annotation.RestController;
 class AuditController {
 
     static final String AUDIT = AdministratorFilter.ROUTES + "/audit";
-    private static final int DEFAULT_LIMIT = 20;
-    private static final int MAX_LIMIT = 50;
-    private static final int MAX_OFFSET = 100_000;
-    private static final Pattern NUMBER = Pattern.compile("[0-9]{1,6}");
 
     private final AuditReads audit;
 
@@ -95,30 +87,12 @@ class AuditController {
             @Parameter(hidden = true) @RequestParam(value = "limit", required = false) String limit,
             @Parameter(hidden = true) @RequestParam(value = "offset", required = false) String offset) {
         if (action != null && !AuditLog.validAction(action)) {
-            throw invalid();
+            throw PageNumbers.invalid();
         }
-        int size = number(limit, DEFAULT_LIMIT, 1, MAX_LIMIT);
-        int from = number(offset, 0, 0, MAX_OFFSET);
+        int size = PageNumbers.limit(limit);
+        int from = PageNumbers.offset(offset);
         AuditReads.Page page = audit.page(action, account, from, size);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(new AuditPageView(page.items().stream().map(AuditItem::of).toList(), page.total()));
-    }
-
-    private static int number(String text, int absent, int min, int max) {
-        if (text == null) {
-            return absent;
-        }
-        if (!NUMBER.matcher(text).matches()) {
-            throw invalid();
-        }
-        int value = Integer.parseInt(text);
-        if (value < min || value > max) {
-            throw invalid();
-        }
-        return value;
-    }
-
-    private static ApiException invalid() {
-        return new ApiException(ApiProblem.forStatus(HttpStatus.BAD_REQUEST.value()));
     }
 }

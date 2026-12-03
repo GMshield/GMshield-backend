@@ -56,6 +56,8 @@ class CrossOwnerRouteGuardTest extends HttpTestSupport {
             Map.entry("/api/v1/account/email", "the session's own address, checked by its own controller (Story 8.4)"),
             Map.entry("/api/v1/account/email/check", "an email-change link is checked without a session (Story 8.4)"),
             Map.entry("/api/v1/account/email/confirm", "an email-change link is confirmed without a session (Story 8.4)"),
+            Map.entry("/api/v1/administration/accounts", "every account, in numbers, behind AdministratorFilter (Story 9.5)"),
+            Map.entry("/api/v1/administration/server", "the server, in numbers, behind AdministratorFilter (Story 9.5)"),
             Map.entry("/api/v1/administration/audit", "the installation's audit log, behind AdministratorFilter (Story 9.1)"),
             Map.entry("/api/v1/version", "the build's version, for anyone"));
 

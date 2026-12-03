@@ -593,33 +593,7 @@ class CrossOwnerAuditFlowTest {
         assertHeld(before, a);
 
         SoftAssertions softly = new SoftAssertions();
-        for (Route route : ROUTES) {
-            Answer answer = send(b.gm(), request(route, a.items(), a.items()), route.key());
-            Answer random = send(b.gm(), request(route, randomFor(route, a.items()), a.items()), route.key());
-            softly.assertThat(answer.status()).as("%s: another account's id answered %d %s", route.key(),
-                    answer.status(), answer.body()).isEqualTo(404);
-            if (!route.method().equals("HEAD")) {
-                softly.assertThat(code(answer)).as("%s: another account's id answered %s", route.key(), answer.body())
-                        .isEqualTo("request.not_found");
-            }
-            softly.assertThat(normal(answer, Set.of())).as("%s: another account's id is told apart from a random one",
-                    route.key()).isEqualTo(normal(random, Set.of()));
-            softly.assertThat(leaks(answer, a, Set.of())).as("%s: the answer names A's items", route.key()).isEmpty();
-            if (route.own() != null) {
-                Map<String, String> mixed = new HashMap<>(a.items());
-                String item = route.params().get(route.params().indexOf(route.own()) + 1);
-                mixed.put(item, b.get(item));
-                Answer own = send(b.gm(), request(route, mixed, a.items()), route.key());
-                softly.assertThat(own.status()).as("%s: B's own %s with A's item answered %d %s", route.key(), item,
-                        own.status(), own.body()).isEqualTo(404);
-                softly.assertThat(code(own)).as("%s: B's own %s with A's item answered %s", route.key(), item,
-                        own.body()).isEqualTo("request.not_found");
-                softly.assertThat(leaks(own, a, Set.of())).as("%s: B's own %s with A's item names A's items",
-                        route.key(), item).isEmpty();
-                softly.assertThat(normal(own, Set.of())).as("%s: B's own %s with A's item is told apart", route.key(),
-                        item).isEqualTo(normal(random, Set.of()));
-            }
-        }
+        walk(a, b, softly);
         // Nothing was written: no row, job, version, bookmark, dismissal or last question changed, nothing offered.
         softly.assertThat(differences(before, stores.tables(owners(a, b)))).as("tables changed by B's requests")
                 .isEmpty();
@@ -652,6 +626,63 @@ class CrossOwnerAuditFlowTest {
                 .toList()).as("A's tables after B's deletion").isEmpty();
         assertThat(send(a.gm(), counts).body()).isEqualTo(theirCounts.body());
         assertThat(code(send(b.gm(), counts))).isEqualTo("session.required");
+    }
+
+    /**
+     * Story 9.5: to an administrator another account's items are not found either. B, put on the allowlist, walks the same
+     * routes with A's ids.
+     */
+    @Test
+    void everyRouteThatNamesAnotherAccountsItemAnswersNotFoundToAnAdministrator() throws Exception {
+        World a = theirs();
+        World mine = mine();
+        stores.allowlist(mine.gm().id());
+        JsonNode renewed = json(send(mine.gm(), new Request("POST", "/api/v1/session/renewal", null, List.of())));
+        World b = new World(new Gm(mine.gm().id(), renewed.path("sessionToken").asString(), mine.gm().campaign()),
+                mine.items(), mine.hidden());
+        assertThat(json(send(b.gm(), new Request("GET", "/api/v1/me", null, List.of()))).path("administrator").asBoolean())
+                .isTrue();
+        assertThat(ROUTES.stream().flatMap(route -> route.items().stream())).contains("system", "campaign", "material",
+                "record", "conversation");
+        Map<String, Map<Object, Object>> before = stores.tables(owners(a, b));
+
+        SoftAssertions softly = new SoftAssertions();
+        walk(a, b, softly);
+        softly.assertThat(differences(before, stores.tables(owners(a, b)))).as("tables changed by the administrator")
+                .isEmpty();
+        softly.assertAll();
+        assertNoneOfTheirs(b, a);
+    }
+
+    /** B's requests on every route with A's ids answer as a random id does. */
+    private void walk(World a, World b, SoftAssertions softly) throws Exception {
+        for (Route route : ROUTES) {
+            Answer answer = send(b.gm(), request(route, a.items(), a.items()), route.key());
+            Answer random = send(b.gm(), request(route, randomFor(route, a.items()), a.items()), route.key());
+            softly.assertThat(answer.status()).as("%s: another account's id answered %d %s", route.key(),
+                    answer.status(), answer.body()).isEqualTo(404);
+            if (!route.method().equals("HEAD")) {
+                softly.assertThat(code(answer)).as("%s: another account's id answered %s", route.key(), answer.body())
+                        .isEqualTo("request.not_found");
+            }
+            softly.assertThat(normal(answer, Set.of())).as("%s: another account's id is told apart from a random one",
+                    route.key()).isEqualTo(normal(random, Set.of()));
+            softly.assertThat(leaks(answer, a, Set.of())).as("%s: the answer names A's items", route.key()).isEmpty();
+            if (route.own() != null) {
+                Map<String, String> mixed = new HashMap<>(a.items());
+                String item = route.params().get(route.params().indexOf(route.own()) + 1);
+                mixed.put(item, b.get(item));
+                Answer own = send(b.gm(), request(route, mixed, a.items()), route.key());
+                softly.assertThat(own.status()).as("%s: B's own %s with A's item answered %d %s", route.key(), item,
+                        own.status(), own.body()).isEqualTo(404);
+                softly.assertThat(code(own)).as("%s: B's own %s with A's item answered %s", route.key(), item,
+                        own.body()).isEqualTo("request.not_found");
+                softly.assertThat(leaks(own, a, Set.of())).as("%s: B's own %s with A's item names A's items",
+                        route.key(), item).isEmpty();
+                softly.assertThat(normal(own, Set.of())).as("%s: B's own %s with A's item is told apart", route.key(),
+                        item).isEqualTo(normal(random, Set.of()));
+            }
+        }
     }
 
     // --- body and header ids

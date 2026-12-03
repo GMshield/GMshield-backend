@@ -1,6 +1,7 @@
 package io.github.gmshield;
 
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.artifacts.data.InMemoryArtifactIndexStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactReferenceStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactShareStore;
@@ -87,6 +88,11 @@ final class InMemoryCrossOwnerAuditStores implements CrossOwnerAuditStores {
     public UUID account(String sub) {
         return twins.accounts().findByGoogleIdFingerprint(twins.vault().fingerprint("account", "google_id", sub))
                 .orElseThrow().id();
+    }
+
+    @Override
+    public void allowlist(UUID account) {
+        TestAccounts.allowlist(TestAccounts.over(twins.accounts(), twins.vault()), account);
     }
 
     @Override
