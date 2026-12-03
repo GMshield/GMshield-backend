@@ -946,4 +946,19 @@ public class InMemoryMaterialStore implements MaterialStore {
         }
         return found.size();
     }
+
+    @Override
+    public long storedBytes() {
+        UUID owner = OwnerContext.require();
+        return versions.values().stream().filter(row -> row.ownerId().equals(owner)
+                && !row.state().equals("uploading") && !row.state().equals("discarded") && row.sizeBytes() != null
+                && !"ingestion.password_required".equals(row.failureCode())).mapToLong(VersionRow::sizeBytes).sum();
+    }
+
+    @Override
+    public List<UUID> uploadingVersions() {
+        UUID owner = OwnerContext.require();
+        return versions.values().stream().filter(row -> row.ownerId().equals(owner) && row.state().equals("uploading"))
+                .map(VersionRow::id).toList();
+    }
 }

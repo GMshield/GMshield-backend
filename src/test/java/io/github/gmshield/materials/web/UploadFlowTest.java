@@ -840,6 +840,61 @@ class UploadFlowTest {
         }
     }
 
+    @Autowired
+    private io.github.gmshield.accounts.service.Accounts accountService;
+
+    @Test
+    void anOrdinaryUploadPastALimitIsRefusedAndNothingIsStored() throws Exception {
+        Gm gm = signUp();
+        long limit = 100L * 1024 * 1024;
+        HttpResponse<String> tooLarge = create(gm, limit + 1, "grande.pdf");
+        assertProblem(tooLarge, 413, "limit.file_size");
+        assertThat(json(tooLarge).path("category").asString()).isEqualTo("limit");
+        assertThat(json(tooLarge).path("params").path("value").asLong()).isEqualTo(limit);
+        assertThat(uploads.rows.values()).noneMatch(row -> row.ownerId().equals(gm.id()));
+        assertThat(materials.materials.values()).noneMatch(row -> row.ownerId().equals(gm.id()));
+
+        for (int file = 1; file <= 4; file++) {
+            assertThat(create(gm, limit, "livro" + file + ".pdf").statusCode()).isEqualTo(201);
+        }
+        assertThat(create(gm, limit / 2, "meio.pdf").statusCode()).isEqualTo(201);
+        HttpResponse<String> full = create(gm, 60L * 1024 * 1024, "mais.pdf");
+        assertProblem(full, 403, "limit.storage");
+        assertThat(json(full).path("params").path("used").asLong()).isEqualTo(450L * 1024 * 1024);
+        assertThat(uploads.rows.values().stream().filter(row -> row.ownerId().equals(gm.id()))).hasSize(5);
+
+        HttpResponse<String> usage = get(gm, "/api/v1/account/usage");
+        assertThat(usage.statusCode()).isEqualTo(200);
+        assertThat(usage.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        assertThat(json(usage).path("unlimited").asBoolean()).isFalse();
+        assertThat(json(usage).path("fileBytes").asLong()).isEqualTo(limit);
+        assertThat(json(usage).path("storage").path("used").asLong()).isEqualTo(450L * 1024 * 1024);
+        assertThat(json(usage).path("storage").path("resetsAt").isNull()).isTrue();
+        assertThat(json(usage).path("questions").path("resetsAt").asString()).endsWith("T03:00:00Z");
+
+        // Story 9.3: the tier is read at each check.
+        io.github.gmshield.accounts.service.TestAccounts.allowlist(accountService, gm.id());
+        HttpResponse<String> renewed = send("POST", "/api/v1/session/renewal", null, session(gm));
+        Gm allowlisted = new Gm(gm.id(), json(renewed).path("sessionToken").asString());
+        assertThat(create(allowlisted, 2147483648L, "dois.pdf").statusCode()).isEqualTo(201);
+        assertThat(json(get(allowlisted, "/api/v1/account/usage")).path("unlimited").asBoolean()).isTrue();
+    }
+
+    @Test
+    void deletedMaterialGivesItsStorageBackAndTheUseNeedsASession() throws Exception {
+        Gm gm = signUp();
+        create(gm, 1000, "livro.pdf");
+        assertThat(json(get(gm, "/api/v1/account/usage")).path("storage").path("used").asLong()).isEqualTo(1000);
+        materials.versions.replaceAll((id, version) -> version.ownerId().equals(gm.id())
+                ? new VersionRow(version.id(), version.ownerId(), version.materialId(), "discarded", null, null,
+                        version.createdAt(), version.updatedAt()) : version);
+        assertThat(json(get(gm, "/api/v1/account/usage")).path("storage").path("used").asLong()).isZero();
+
+        HttpResponse<String> refused = send("GET", "/api/v1/account/usage", null);
+        assertThat(refused.statusCode()).isEqualTo(401);
+        assertThat(json(refused).path("code").asString()).isEqualTo("session.required");
+    }
+
     private Gm signUp() throws Exception {
         String sub = "upl-" + UUID.randomUUID();
         String[] attempt = start();

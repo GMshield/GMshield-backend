@@ -8,7 +8,10 @@
  * account, read sealed from {@code accounts} at each claim, and each call is priced in US dollars when it is recorded,
  * with monthly totals per account and for the installation. There is no fallback provider. From Story 8.7 it implements
  * {@link io.github.gmshield.library.service.SystemDeletionHandler}: an account's deletion removes the owner's usage
- * rows and cost totals.
+ * rows and cost totals. From Story 9.3 it counts the use of each account and refuses what passes a limit of an ordinary
+ * one ({@link io.github.gmshield.limits.service.UsageLimits}). {@code materials} and {@code conversations} call it, and it
+ * never depends on them: how much an owner stores comes through its own
+ * {@link io.github.gmshield.limits.service.StoredBytes}, which {@code materials} implements.
  */
 @org.springframework.modulith.ApplicationModule(displayName = "Limits",
         allowedDependencies = {"shared :: service", "accounts :: service", "jobs :: service", "library :: service"})

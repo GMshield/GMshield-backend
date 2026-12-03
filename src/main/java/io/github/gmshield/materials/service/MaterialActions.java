@@ -1,6 +1,7 @@
 package io.github.gmshield.materials.service;
 
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.limits.service.UsageLimits;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.CurrentVersion;
 import io.github.gmshield.materials.data.PageRangeRow;
@@ -63,14 +64,16 @@ public class MaterialActions {
     private final Library library;
     private final ExtractedRecords records;
     private final Vault vault;
+    private final UsageLimits limits;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final ObjectProvider<Clock> clock;
 
     MaterialActions(MaterialStore materials, UploadStorage uploads, IngestionSteps ingestion, VersionRemoval removal,
                     IndexChanges indexChanges, IndexRemovals indexRemovals, Materials reads, IngestionSettings settings,
-                    Library library, ExtractedRecords records, Vault vault,
+                    Library library, ExtractedRecords records, Vault vault, UsageLimits limits,
                     ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock) {
         this.library = library;
+        this.limits = limits;
         this.records = records;
         this.vault = vault;
         this.indexChanges = indexChanges;
@@ -98,9 +101,13 @@ public class MaterialActions {
             }
             VersionRow version = materials.lockVersion(current.get().version().id())
                     .orElseThrow(MaterialProblems::actionUnavailable);
-            IngestionSteps.RetryCheck retry = IngestionSteps.retryCheck(materials, uploads, settings, version);
+            IngestionSteps.RetryCheck retry = IngestionSteps.retryCheck(materials, uploads, settings, limits,
+                    version);
             if (Materials.RETRY.equals(action) && retry == IngestionSteps.RetryCheck.PAST_CAP) {
                 throw MaterialProblems.tooManySteps();
+            }
+            if (Materials.RETRY.equals(action) && retry == IngestionSteps.RetryCheck.PAGE_LIMIT) {
+                limits.checkPages(version.ownerId(), version.id(), version.pageTotal());
             }
             if (!allowed(version, retry).contains(action)) {
                 throw MaterialProblems.actionUnavailable();

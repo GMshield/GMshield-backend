@@ -2,11 +2,12 @@ package io.github.gmshield.conversations.data;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.conversations.service.Area;
 import io.github.gmshield.conversations.service.Conversations;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
-import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
@@ -49,6 +50,8 @@ class ConversationStateIntegrationTest {
     private static final String BOOKMARKED_AT = "select bookmarked_at from turn where id = ?";
 
     @Autowired
+    private Accounts accounts;
+    @Autowired
     private Library library;
     @Autowired
     private Conversations conversations;
@@ -63,7 +66,7 @@ class ConversationStateIntegrationTest {
 
     @Test
     void aRenameLoadedBeforeADeleteCommittedKeepsTheRowDeletingAndItsLastQuestionTime() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = OwnerContext.callAs(owner, () -> new TransactionTemplate(transactions).execute(status -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -100,7 +103,7 @@ class ConversationStateIntegrationTest {
 
     @Test
     void aStopLoadedBeforeADismissalCommittedKeepsTheDismissalAndTheStop() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = OwnerContext.callAs(owner, () -> new TransactionTemplate(transactions).execute(status -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
@@ -137,7 +140,7 @@ class ConversationStateIntegrationTest {
 
     @Test
     void aStopLoadedBeforeABookmarkCommittedKeepsTheBookmarkAndTheStop() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = OwnerContext.callAs(owner, () -> new TransactionTemplate(transactions).execute(status -> {
             library.createStarter(Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();

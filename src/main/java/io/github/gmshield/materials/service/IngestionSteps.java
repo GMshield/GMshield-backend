@@ -8,6 +8,7 @@ import io.github.gmshield.jobs.service.JobResultInvalid;
 import io.github.gmshield.jobs.service.Jobs;
 import io.github.gmshield.jobs.service.Lane;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.limits.service.UsageLimits;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.OutlineRow;
 import io.github.gmshield.materials.data.PageRangeRow;
@@ -120,7 +121,12 @@ import tools.jackson.databind.node.ObjectNode;
  *       Whatever removes the version's records clears its pending proposals as well.</li>
  * </ul>
  *
- * Every step row gets {@code ended_at} when its job is completed, finally fails or is cancelled here. Every call runs
+ * <p>From Story 9.3 the version's pages are counted for its account when a report first gives their total, once per
+ * version ({@link UsageLimits#countPages}); past an ordinary account's limit the version fails with
+ * {@value #PAGE_LIMIT} and nothing of the report is recorded but the total. {@link #retry} and
+ * {@link #reprocessAccepted} are refused with {@code limit.pages} when the known total does not fit.
+ *
+ * <p>Every step row gets {@code ended_at} when its job is completed, finally fails or is cancelled here. Every call runs
  * as the job's owner; nothing here logs a name, content or a file's bytes.
  */
 @Service
@@ -170,6 +176,8 @@ public class IngestionSteps implements JobHandler, IngestionStart {
     static final String PROPOSAL_INVALID = "ingestion.proposal_invalid";
     public static final String PASSWORD_REQUIRED = "ingestion.password_required";
     public static final String TOO_MANY_STEPS = "ingestion.too_many_steps";
+    /** Story 9.3: the version's pages pass the account's limit of the month; nothing was read or counted. */
+    public static final String PAGE_LIMIT = "ingestion.page_limit";
     public static final String STEP_FAILED = "ingestion.step_failed";
     public static final String PIPELINE_CHANGED = "ingestion.pipeline_changed";
     static final String PROCESSING = "processing";
@@ -214,11 +222,13 @@ public class IngestionSteps implements JobHandler, IngestionStart {
     private final OntologyProposals proposals;
     private final RecordTypeKeys recordTypes;
     private final Library library;
+    private final UsageLimits limits;
     private final ObjectProvider<Clock> clock;
 
     IngestionSteps(Jobs jobs, MaterialStore materials, UploadStorage uploads, FileStore files, IngestionSettings settings,
                    Vault vault, ExtractedRecords records, OntologyProposals proposals, RecordTypeKeys recordTypes,
-                   Library library, ObjectProvider<Clock> clock) {
+                   Library library, UsageLimits limits, ObjectProvider<Clock> clock) {
+        this.limits = limits;
         this.jobs = jobs;
         this.records = records;
         this.proposals = proposals;
@@ -517,6 +527,9 @@ public class IngestionSteps implements JobHandler, IngestionStart {
             return;
         }
         report.checkPages(total == null ? 0 : total);
+        if (total != null && pagesRefused(job, version, total, now)) {
+            return;
+        }
         Map<UUID, VersionFileRow> known = new HashMap<>();
         materials.versionFiles(version.id(), STEP_FILES).forEach(file -> known.put(file.fileId(), file));
         if (report.original() != null) {
@@ -629,6 +642,21 @@ public class IngestionSteps implements JobHandler, IngestionStart {
         endChainIfDone(job, version.id(), version.pageTotal(), now);
     }
 
+    /**
+     * Counts the version's pages for its account, once (Story 9.3). Past the account's limit the version fails with
+     * {@value #PAGE_LIMIT}, its total stored so the GM sees it; an unreadable account fails it too. Answers whether it
+     * failed: then nothing of the report is recorded and no step is offered.
+     */
+    private boolean pagesRefused(JobRef job, VersionRow version, int total, Instant now) {
+        UsageLimits.PageCount counted = limits.countPages(job.ownerId(), version.id(), total);
+        if (counted == UsageLimits.PageCount.COUNTED) {
+            return false;
+        }
+        materials.recordIngestion(version.id(), null, total, now);
+        fail(job, version, counted == UsageLimits.PageCount.PAST_LIMIT ? PAGE_LIMIT : STEP_FAILED, now);
+        return true;
+    }
+
     /** The version fails with {@code code}; its other steps that have not ended are cancelled and end. */
     private void fail(JobRef job, VersionRow version, String code, Instant now) {
         materials.failVersion(version.id(), code, now);
@@ -723,6 +751,8 @@ public class IngestionSteps implements JobHandler, IngestionStart {
         NO_INPUT,
         /** An input remains, but one more step would pass the step cap of its known page total. */
         PAST_CAP,
+        /** An input remains, but its known pages, not counted yet, do not fit in the account's month (Story 9.3). */
+        PAGE_LIMIT,
         /** {@link #retry} would accept it. */
         ALLOWED
     }
@@ -733,13 +763,16 @@ public class IngestionSteps implements JobHandler, IngestionStart {
      * each retry is the GM's own) or one more step stays within the step cap. The caller has the owner bound.
      */
     static RetryCheck retryCheck(MaterialStore materials, UploadStorage uploads, IngestionSettings settings,
-                                 VersionRow version) {
+                                 UsageLimits limits, VersionRow version) {
         if (!Materials.FAILED.equals(version.state()) || retryInput(materials, uploads, version).isEmpty()) {
             return RetryCheck.NO_INPUT;
         }
         if (version.pageTotal() != null
                 && materials.countSteps(version.id()) + 1 > settings.stepCap(version.pageTotal())) {
             return RetryCheck.PAST_CAP;
+        }
+        if (version.pageTotal() != null && !limits.pagesFit(version.ownerId(), version.id(), version.pageTotal())) {
+            return RetryCheck.PAGE_LIMIT;
         }
         return RetryCheck.ALLOWED;
     }
@@ -753,12 +786,15 @@ public class IngestionSteps implements JobHandler, IngestionStart {
      * the GM's own.
      */
     public void retry(VersionRow version) {
-        RetryCheck check = retryCheck(materials, uploads, settings, version);
+        RetryCheck check = retryCheck(materials, uploads, settings, limits, version);
         if (check == RetryCheck.NO_INPUT) {
             throw MaterialProblems.actionUnavailable();
         }
         if (check == RetryCheck.PAST_CAP) {
             throw MaterialProblems.tooManySteps();
+        }
+        if (version.pageTotal() != null) {
+            limits.checkPages(version.ownerId(), version.id(), version.pageTotal());
         }
         Optional<UUID> input = retryInput(materials, uploads, version);
         Instant now = now();
@@ -788,6 +824,12 @@ public class IngestionSteps implements JobHandler, IngestionStart {
             throw MaterialProblems.actionUnavailable();
         }
         UUID owner = OwnerContext.require();
+        if (accepted.pageTotal() != null) {
+            // Story 9.3: the new version's pages count again, when its first report gives them.
+            limits.checkPages(owner, null, accepted.pageTotal());
+        }
+        // Story 9.3: the new version keeps a copy of the file, with its size.
+        limits.checkCopy(owner, accepted.sizeBytes());
         Instant now = now();
         UUID versionId = Ids.newId();
         UUID fileId = Ids.newId();

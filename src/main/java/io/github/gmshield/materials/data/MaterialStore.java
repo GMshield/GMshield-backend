@@ -18,6 +18,15 @@ public interface MaterialStore {
     void insertVersion(VersionRow row);
 
     /**
+     * The bytes of the current owner's versions whose file is whole and still stored (Story 9.3): not {@code uploading},
+     * not {@code discarded}, and not failed for a password, whose files were removed.
+     */
+    long storedBytes();
+
+    /** The current owner's versions in {@code uploading} (Story 9.3). */
+    List<UUID> uploadingVersions();
+
+    /**
      * Inserts a version that reprocessing made from the accepted version {@code reprocessedFrom} (Story 4.5: its
      * acceptance carries that version's corrections over). The link is set once, here, and never changed.
      */

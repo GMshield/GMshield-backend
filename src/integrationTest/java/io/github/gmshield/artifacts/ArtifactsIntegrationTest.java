@@ -2102,7 +2102,7 @@ class ArtifactsIntegrationTest {
     }
 
     private Owner owner() throws Exception {
-        UUID id = Ids.newId();
+        UUID id = TestAccounts.ordinary(accounts);
         return as(id, () -> {
             new TransactionTemplate(transactions).executeWithoutResult(status -> library.createStarter(Language.PT_BR));
             Library.Campaign campaign = library.currentCampaign().orElseThrow();

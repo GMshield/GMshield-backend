@@ -149,7 +149,9 @@ class ModelCostTest {
         store.addCost(other.ownerId(), DECEMBER, 5);
         StaticListableBeanFactory beans = new StaticListableBeanFactory();
         beans.addBean("transactions", new InMemoryTransactionManager());
-        UsageDeletion deletion = new UsageDeletion(store, beans.getBeanProvider(PlatformTransactionManager.class));
+        io.github.gmshield.limits.data.InMemoryLimitStore limits =
+                new io.github.gmshield.limits.data.InMemoryLimitStore();
+        UsageDeletion deletion = new UsageDeletion(store, limits, beans.getBeanProvider(PlatformTransactionManager.class));
 
         OwnerContext.runAs(owner, () -> deletion.remove(Going.ofAccount(owner, List.of())));
 

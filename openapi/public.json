@@ -101,6 +101,35 @@
         },
         "type" : "object"
       },
+      "AccountUsage" : {
+        "description" : "The account's use of its limits (contract 1.79.0)",
+        "properties" : {
+          "fileBytes" : {
+            "description" : "The largest file, in bytes",
+            "example" : 104857600,
+            "format" : "int64",
+            "type" : "integer"
+          },
+          "pages" : {
+            "$ref" : "#/components/schemas/LimitUse",
+            "description" : "The pages processed this month, in Brasília time"
+          },
+          "questions" : {
+            "$ref" : "#/components/schemas/LimitUse",
+            "description" : "The questions and drafts asked today, in Brasília time"
+          },
+          "storage" : {
+            "$ref" : "#/components/schemas/LimitUse",
+            "description" : "The bytes of the account's materials"
+          },
+          "unlimited" : {
+            "description" : "True for an allowlisted account: its use is counted and never refused",
+            "type" : "boolean"
+          }
+        },
+        "required" : [ "fileBytes", "pages", "questions", "storage", "unlimited" ],
+        "type" : "object"
+      },
       "Artifact" : {
         "description" : "An artifact with its newest version, or one of its versions when asked by number (contract 1.42.0; currentVersion and versions from 1.44.0; conversationId and references from 1.48.0; overrides from 1.50.0; related from 1.51.0; sharedWith and sharedFrom from 1.52.0; shieldId from 1.57.0; ruleCheck from 1.64.0; balanceCheck from 1.66.0)",
         "properties" : {
@@ -1667,6 +1696,31 @@
           }
         },
         "required" : [ "passages", "retrying" ],
+        "type" : "object"
+      },
+      "LimitUse" : {
+        "description" : "The use of one limit (contract 1.79.0)",
+        "properties" : {
+          "resetsAt" : {
+            "description" : "When the use goes back to 0; null when it never does",
+            "format" : "date-time",
+            "type" : [ "string", "null" ]
+          },
+          "used" : {
+            "description" : "What is used",
+            "example" : 480,
+            "format" : "int64",
+            "minimum" : 0,
+            "type" : "integer"
+          },
+          "value" : {
+            "description" : "The limit's value; nothing past it is accepted from an ordinary account",
+            "example" : 500,
+            "format" : "int64",
+            "type" : "integer"
+          }
+        },
+        "required" : [ "resetsAt", "used", "value" ],
         "type" : "object"
       },
       "Material" : {
@@ -4833,7 +4887,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.78.0"
+    "version" : "1.79.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
@@ -5301,6 +5355,43 @@
           }
         },
         "summary" : "Store the language and/or theme the account chose; every later sign-in hands them to the frontend. request.preference_invalid (400) for a value not offered or a body that names neither; nothing is stored then",
+        "tags" : [ "account" ]
+      }
+    },
+    "/api/v1/account/usage" : {
+      "get" : {
+        "operationId" : "getAccountUsage",
+        "parameters" : [ {
+          "description" : "The session token",
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AccountUsage"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "The account's use of its limits, each with its value and, for pages and questions, when it resets (contract 1.79.0). limit.account_unreadable (403) when the account's tier cannot be read; session.required (401) without a session, session.renewal_required (401) when the token must be renewed first",
         "tags" : [ "account" ]
       }
     },
@@ -7625,7 +7716,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "Ask a question in one of the campaign's conversations: the turn and its answer job are recorded together (201). From contract 1.29.0: with conversationId, in that conversation; with area only, in a new conversation of that area (a conversation is made by its first question); with neither, in the campaign's latest questions conversation. The conversation's newest question becomes this one. request.invalid (400) for a blank question or one past 4,000 code points, an area that is not one, or an area other than the conversation's; request.not_found (404) for a campaign that is not the account's or a conversationId that is not one of its conversations; nothing is recorded then. From contract 1.46.0, kind draft records a draft turn with a content.draft job instead (its events stream as an answer's do); a kind that is not one, or a draft outside the questions area (by area or by the conversation's), is request.invalid (400) with the field kind",
+        "summary" : "Ask a question in one of the campaign's conversations: the turn and its answer job are recorded together (201). From contract 1.29.0: with conversationId, in that conversation; with area only, in a new conversation of that area (a conversation is made by its first question); with neither, in the campaign's latest questions conversation. The conversation's newest question becomes this one. request.invalid (400) for a blank question or one past 4,000 code points, an area that is not one, or an area other than the conversation's; request.not_found (404) for a campaign that is not the account's or a conversationId that is not one of its conversations; nothing is recorded then. From contract 1.46.0, kind draft records a draft turn with a content.draft job instead (its events stream as an answer's do); a kind that is not one, or a draft outside the questions area (by area or by the conversation's), is request.invalid (400) with the field kind. From contract 1.79.0: limit.questions (429, params limit, value, used, resetsAt and retryAfterSeconds) when an ordinary account has asked its questions of the day; nothing is recorded then",
         "tags" : [ "conversations" ]
       }
     },
@@ -9014,7 +9105,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "An ordered set of images that become the pages of one material, its order confirmed: the material, its version in uploading and one tus upload per image, each expiring after 6 hours. The first ingestion step starts by itself once every image is complete. upload.set_too_large (413, params.maxImages and params.maxBytes) past 500 images or 2 GiB in all; upload.metadata_invalid (400) for a name (the set's or an image's) or a kind, language, campaign or system that is not valid, an empty list or more than 100 systems, or a campaign, system and systems given together (it never says which), or a material with a kind, language, campaign, system or systems; request.invalid (400) for a body without images or an image without a size of at least 1 byte; request.unsupported_media_type (415) for a body that is not JSON. With material (contract 1.23.0) the set is a new version of that material, which must be ready: material.version_in_progress (409) while another version of it is uploading, waiting, processing, needs review or failed; material.not_ready (409) when every version of it is discarded; request.not_found (404) for another account's material, an unknown or malformed one, or one whose every place is being deleted; session.required (401) without a session.",
+        "summary" : "An ordered set of images that become the pages of one material, its order confirmed: the material, its version in uploading and one tus upload per image, each expiring after 6 hours. The first ingestion step starts by itself once every image is complete. upload.set_too_large (413, params.maxImages and params.maxBytes) past 500 images or 2 GiB in all; upload.metadata_invalid (400) for a name (the set's or an image's) or a kind, language, campaign or system that is not valid, an empty list or more than 100 systems, or a campaign, system and systems given together (it never says which), or a material with a kind, language, campaign, system or systems; request.invalid (400) for a body without images or an image without a size of at least 1 byte; request.unsupported_media_type (415) for a body that is not JSON. With material (contract 1.23.0) the set is a new version of that material, which must be ready: material.version_in_progress (409) while another version of it is uploading, waiting, processing, needs review or failed; material.not_ready (409) when every version of it is discarded; request.not_found (404) for another account's material, an unknown or malformed one, or one whose every place is being deleted; From contract 1.79.0: limit.file_size (413) and limit.storage (403) when an ordinary account passes a limit, and limit.server_storage (403) for any account while the server's disk is too full (params limit, value and used); session.required (401) without a session.",
         "tags" : [ "image-sets" ]
       }
     },
@@ -9136,7 +9227,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "Replaces the failed image at a place of a set still uploading: a new tus upload at that place, checked again, expiring after 6 hours. upload.image_not_failed (409) when the image there has not failed; upload.set_too_large (413, params.maxImages and params.maxBytes) past 500 images or 2 GiB in all; upload.metadata_invalid (400) for a name that is not valid; request.invalid (400) for a size under 1 byte; request.not_found (404) for another account's set, an unknown one, a set no longer uploading or a place it does not have; session.required (401) without a session.",
+        "summary" : "Replaces the failed image at a place of a set still uploading: a new tus upload at that place, checked again, expiring after 6 hours. upload.image_not_failed (409) when the image there has not failed; upload.set_too_large (413, params.maxImages and params.maxBytes) past 500 images or 2 GiB in all; upload.metadata_invalid (400) for a name that is not valid; request.invalid (400) for a size under 1 byte; request.not_found (404) for another account's set, an unknown one, a set no longer uploading or a place it does not have; From contract 1.79.0: limit.file_size (413) and limit.storage (403) when an ordinary account passes a limit, and limit.server_storage (403) for any account while the server's disk is too full (params limit, value and used); session.required (401) without a session.",
         "tags" : [ "image-sets" ]
       }
     },
@@ -9848,7 +9939,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "Reads again the unreadable pages of the current version of one of the account's materials, which needs review: it becomes processing, and needs review again once they are read. ingestion.too_many_steps (409) when the new steps would pass the version's step cap. From contract 1.23.0, on a ready material: a new version, waiting, read from a copy of the ready version's cleaned original, which keeps serving unchanged until the new one is accepted; material.version_in_progress (409) while another version is on its way; request.not_found (404) also for a material whose every place is being deleted. Takes no body and answers the material. material.action_unavailable (409) when the current version's state does not allow it now (see the material's actions); request.not_found (404) for another owner's material or an unknown or malformed id, and nothing changes; session.required (401) without a session.",
+        "summary" : "Reads again the unreadable pages of the current version of one of the account's materials, which needs review: it becomes processing, and needs review again once they are read. ingestion.too_many_steps (409) when the new steps would pass the version's step cap. From contract 1.23.0, on a ready material: a new version, waiting, read from a copy of the ready version's cleaned original, which keeps serving unchanged until the new one is accepted; material.version_in_progress (409) while another version is on its way; request.not_found (404) also for a material whose every place is being deleted. From contract 1.79.0: limit.pages (403, params limit, value, used and resetsAt) when a ready material's pages do not fit an ordinary account's month; limit.storage (403) when the copy of its file passes an ordinary account's storage, and limit.server_storage (403) for any account while the server's disk is too full (params limit, value and used). Takes no body and answers the material. material.action_unavailable (409) when the current version's state does not allow it now (see the material's actions); request.not_found (404) for another owner's material or an unknown or malformed id, and nothing changes; session.required (401) without a session.",
         "tags" : [ "materials" ]
       }
     },
@@ -9894,7 +9985,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "Starts again the failed current version of one of the account's materials, from its cleaned original or its uploaded file: it becomes processing. ingestion.too_many_steps (409) when a new step would pass the version's step cap. Takes no body and answers the material. material.action_unavailable (409) when the current version's state does not allow it now (see the material's actions); request.not_found (404) for another owner's material or an unknown or malformed id, and nothing changes; session.required (401) without a session.",
+        "summary" : "Starts again the failed current version of one of the account's materials, from its cleaned original or its uploaded file: it becomes processing. ingestion.too_many_steps (409) when a new step would pass the version's step cap. From contract 1.79.0: limit.pages (403, params limit, value, used and resetsAt) when the version's pages do not fit an ordinary account's month. Takes no body and answers the material. material.action_unavailable (409) when the current version's state does not allow it now (see the material's actions); request.not_found (404) for another owner's material or an unknown or malformed id, and nothing changes; session.required (401) without a session.",
         "tags" : [ "materials" ]
       }
     },
@@ -12461,7 +12552,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "tus 1.0.0 creation: a material, its version in uploading and an upload that expires after 6 hours; with material (contract 1.23.0), only a new version in uploading of that material and its upload. upload.too_large (413) outside 1 byte to 2 GiB; upload.metadata_invalid (400) without a valid filename, for a kind, language, campaign or system that is not valid, for a campaign or system that is not the account's, for more than 100 systems, or for a campaign with systems, or system with systems, or a material with any of kind, language, campaign, system or systems (it never says which); request.invalid (400) for a missing or malformed Upload-Length; upload.tus_version (412) without Tus-Resumable: 1.0.0. With material (contract 1.23.0) the upload is a new version of that material, which must be ready: material.version_in_progress (409) while another version of it is uploading, waiting, processing, needs review or failed; material.not_ready (409) when every version of it is discarded; request.not_found (404) for another account's material, an unknown or malformed one, or one whose every place is being deleted; session.required (401) without a session.",
+        "summary" : "tus 1.0.0 creation: a material, its version in uploading and an upload that expires after 6 hours; with material (contract 1.23.0), only a new version in uploading of that material and its upload. upload.too_large (413) outside 1 byte to 2 GiB; upload.metadata_invalid (400) without a valid filename, for a kind, language, campaign or system that is not valid, for a campaign or system that is not the account's, for more than 100 systems, or for a campaign with systems, or system with systems, or a material with any of kind, language, campaign, system or systems (it never says which); request.invalid (400) for a missing or malformed Upload-Length; upload.tus_version (412) without Tus-Resumable: 1.0.0. With material (contract 1.23.0) the upload is a new version of that material, which must be ready: material.version_in_progress (409) while another version of it is uploading, waiting, processing, needs review or failed; material.not_ready (409) when every version of it is discarded; request.not_found (404) for another account's material, an unknown or malformed one, or one whose every place is being deleted; From contract 1.79.0: limit.file_size (413) and limit.storage (403) when an ordinary account passes a limit, and limit.server_storage (403) for any account while the server's disk is too full (params limit, value and used); session.required (401) without a session.",
         "tags" : [ "uploads" ]
       }
     },

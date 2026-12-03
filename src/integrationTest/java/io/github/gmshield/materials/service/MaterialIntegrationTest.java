@@ -3,6 +3,8 @@ package io.github.gmshield.materials.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.materials.data.MaterialStore;
@@ -46,6 +48,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @ActiveProfiles("test-mode")
 class MaterialIntegrationTest {
 
+    @Autowired
+    private Accounts accounts;
     @Autowired
     private Uploads uploads;
     @Autowired
@@ -487,7 +491,7 @@ class MaterialIntegrationTest {
     // --- helpers ---
 
     private Owner owner() throws Exception {
-        UUID id = Ids.newId();
+        UUID id = TestAccounts.ordinary(accounts);
         return as(id, () -> {
             new TransactionTemplate(transactions).executeWithoutResult(status -> library.createStarter(Language.EN));
             Library.Campaign campaign = library.currentCampaign().orElseThrow();

@@ -2,6 +2,8 @@ package io.github.gmshield.materials.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.conversations.service.Conversations;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
@@ -56,6 +58,8 @@ class CampaignDeletionIntegrationTest {
 
     private static final int KIB = 1024;
 
+    @Autowired
+    private Accounts accounts;
     @Autowired
     private Uploads uploads;
     @Autowired
@@ -342,7 +346,7 @@ class CampaignDeletionIntegrationTest {
     // --- helpers
 
     private Owner owner() throws Exception {
-        UUID id = Ids.newId();
+        UUID id = TestAccounts.ordinary(accounts);
         return as(id, () -> {
             new TransactionTemplate(transactions).executeWithoutResult(status -> library.createStarter(Language.PT_BR));
             Library.Campaign campaign = library.currentCampaign().orElseThrow();

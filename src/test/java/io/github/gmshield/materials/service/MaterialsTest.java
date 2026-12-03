@@ -9,6 +9,7 @@ import io.github.gmshield.library.data.InMemoryLibraryStore;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.service.TestLibraries;
+import io.github.gmshield.limits.service.TestLimits;
 import io.github.gmshield.materials.data.InMemoryMaterialStore;
 import io.github.gmshield.materials.data.InMemoryUploadStorage;
 import io.github.gmshield.materials.data.MaterialRow;
@@ -79,10 +80,10 @@ class MaterialsTest {
                 beans.getBeanProvider(Clock.class));
         service = new Uploads(materials, uploads, vault, files, library,
                 beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class),
-                (version, upload) -> started.add(version), TestMaterials.NO_RECORDS, TestMaterials.NO_PROPOSALS);
+                (version, upload) -> started.add(version), TestMaterials.NO_RECORDS, TestMaterials.NO_PROPOSALS, TestLimits.none());
         reads = new Materials(materials, uploads, vault, files, ids -> ids.stream().filter(running::contains)
                 .collect(java.util.stream.Collectors.toSet()), library, new IngestionSettings(4),
-                TestMaterials.NO_RECORDS, beans.getBeanProvider(PlatformTransactionManager.class));
+                TestMaterials.NO_RECORDS, TestLimits.none(), beans.getBeanProvider(PlatformTransactionManager.class));
         for (UUID gm : List.of(owner, other)) {
             as(gm, () -> new TransactionTemplate(transactions).execute(status -> {
                 library.createStarter(Language.EN);
@@ -487,7 +488,7 @@ class MaterialsTest {
         Materials watched = new Materials(materials, uploads, vault, files, ids -> {
             asked.add(List.copyOf(ids));
             return ids.stream().filter(running::contains).collect(java.util.stream.Collectors.toSet());
-        }, library, new IngestionSettings(4), TestMaterials.NO_RECORDS, beansFor(transactions));
+        }, library, new IngestionSettings(4), TestMaterials.NO_RECORDS, TestLimits.none(), beansFor(transactions));
 
         assertThat(as(owner, () -> watched.find(material)).orElseThrow().pages().reading()).isEqualTo("text");
         assertThat(asked).singleElement().satisfies(ids -> assertThat(ids).containsExactly(layout));

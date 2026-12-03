@@ -747,7 +747,9 @@ class ConversationController {
             + " that is not the account's or a conversationId that is not one of its conversations; nothing is"
             + " recorded then. From contract 1.46.0, kind draft records a draft turn with a content.draft job instead"
             + " (its events stream as an answer's do); a kind that is not one, or a draft outside the questions area"
-            + " (by area or by the conversation's), is request.invalid (400) with the field kind",
+            + " (by area or by the conversation's), is request.invalid (400) with the field kind."
+            + " From contract 1.79.0: limit.questions (429, params limit, value, used, resetsAt and retryAfterSeconds)"
+            + " when an ordinary account has asked its questions of the day; nothing is recorded then",
             parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER,
                     description = "The session token", schema = @Schema(type = "string")))
     ResponseEntity<TurnView> ask(

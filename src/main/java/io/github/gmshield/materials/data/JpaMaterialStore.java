@@ -961,6 +961,20 @@ class JpaMaterialStore implements MaterialStore {
                 .setParameter("id", id).getResultList().stream().findFirst();
     }
 
+    @Override
+    public long storedBytes() {
+        return em().createQuery("select coalesce(sum(v.sizeBytes), 0L) from MaterialVersion v"
+                        + " where v.state not in ('uploading', 'discarded')"
+                        + " and (v.failureCode is null or v.failureCode <> 'ingestion.password_required')", Long.class)
+                .getSingleResult();
+    }
+
+    @Override
+    public List<UUID> uploadingVersions() {
+        return em().createQuery("select v.id from MaterialVersion v where v.state = 'uploading'", UUID.class)
+                .getResultList();
+    }
+
     /** The shared, transaction-bound entity manager: each transaction (or each call outside one) has its own session. */
     private EntityManager em() {
         EntityManager current = shared;

@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.github.gmshield.jobs.data.MutableClock;
 import io.github.gmshield.library.data.InMemoryLibraryStore;
 import io.github.gmshield.library.service.TestLibraries;
+import io.github.gmshield.limits.service.TestLimits;
 import io.github.gmshield.materials.data.InMemoryMaterialStore;
 import io.github.gmshield.materials.data.InMemoryUploadStorage;
 import io.github.gmshield.materials.data.MaterialRow;
@@ -76,7 +77,7 @@ class UploadsTest {
                         beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class)),
                 beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class),
                 (version, upload) -> started.add(new UUID[] {version.id(), upload.id()}), TestMaterials.NO_RECORDS,
-                TestMaterials.NO_PROPOSALS);
+                TestMaterials.NO_PROPOSALS, TestLimits.none());
         sweep = new UploadSweep(uploads, materials, service, beans.getBeanProvider(PlatformTransactionManager.class),
                 beans.getBeanProvider(Clock.class));
     }
@@ -337,7 +338,7 @@ class UploadsTest {
                 beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class),
                 (version, upload) -> {
                     throw new IllegalStateException("jobs down");
-                }, TestMaterials.NO_RECORDS, TestMaterials.NO_PROPOSALS);
+                }, TestMaterials.NO_RECORDS, TestMaterials.NO_PROPOSALS, TestLimits.none());
         byte[] content = pdf(MIB);
         UUID id = create(content.length, "book.pdf");
         patch(id, 0, content);
