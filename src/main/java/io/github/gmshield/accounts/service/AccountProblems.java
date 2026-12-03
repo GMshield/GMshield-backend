@@ -120,6 +120,13 @@ public final class AccountProblems {
                 .withParams(Map.<String, Object>of(RETRY_AFTER_SECONDS, retryAfterSeconds));
     }
 
+    /** Nobody else administers (Story 9.6): the account stays on the allowlist. */
+    public static final ApiProblem LAST_ADMINISTRATOR =
+            ApiProblem.of(409, ApiProblem.CATEGORY_REQUEST, "last_administrator", "Last administrator");
+    /** The account's state does not allow the allowlist change (Story 9.6), or the account changed meanwhile. */
+    public static final ApiProblem ACCOUNT_NOT_ELIGIBLE =
+            ApiProblem.of(409, ApiProblem.CATEGORY_REQUEST, "account_not_eligible", "Account not eligible");
+
     /** No session, an unknown, ended, stale or reused one, or an account that is no longer active. */
     public static final ApiProblem SESSION_REQUIRED =
             ApiProblem.of(401, CATEGORY_SESSION, "required", "Session required");
