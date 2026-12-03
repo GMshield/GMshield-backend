@@ -30,10 +30,12 @@ class CrossOwnerRouteGuardTest extends HttpTestSupport {
             "trace");
 
     /**
-     * Operations with a path parameter that the audit does not walk, each with its reason. None today: the uploads are
-     * audited too, through an image of an open set.
+     * Operations with a path parameter that the audit does not walk, each with its reason. The uploads are audited too,
+     * through an image of an open set.
      */
-    static final Map<String, String> EXEMPT = Map.of();
+    static final Map<String, String> EXEMPT = Map.of(
+            "PUT /api/v1/administration/allowlist/{accountId}", "names an account, not an owner's item (Story 9.6)",
+            "DELETE /api/v1/administration/allowlist/{accountId}", "names an account, not an owner's item (Story 9.6)");
 
     /** Public paths that no library owner holds, each with its reason: the session filter does not cover them. */
     static final Map<String, String> NOT_OWNER_SCOPED = Map.ofEntries(
@@ -57,6 +59,8 @@ class CrossOwnerRouteGuardTest extends HttpTestSupport {
             Map.entry("/api/v1/account/email/check", "an email-change link is checked without a session (Story 8.4)"),
             Map.entry("/api/v1/account/email/confirm", "an email-change link is confirmed without a session (Story 8.4)"),
             Map.entry("/api/v1/administration/accounts", "every account, in numbers, behind AdministratorFilter (Story 9.5)"),
+            Map.entry("/api/v1/administration/allowlist/{accountId}",
+                    "who is on the allowlist, behind AdministratorFilter (Story 9.6)"),
             Map.entry("/api/v1/administration/server", "the server, in numbers, behind AdministratorFilter (Story 9.5)"),
             Map.entry("/api/v1/administration/audit", "the installation's audit log, behind AdministratorFilter (Story 9.1)"),
             Map.entry("/api/v1/version", "the build's version, for anyone"));

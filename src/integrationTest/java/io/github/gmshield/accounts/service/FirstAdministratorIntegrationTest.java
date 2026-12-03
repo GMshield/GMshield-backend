@@ -1,13 +1,19 @@
 package io.github.gmshield.accounts.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.when;
 
 import io.github.gmshield.administration.service.AuditReads;
 import io.github.gmshield.audit.service.AuditLog;
 import io.github.gmshield.library.service.Language;
+import io.github.gmshield.shared.service.ApiException;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -22,7 +28,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 
 /**
  * The first administrator on PostgreSQL and Redis (Story 9.1, test mode): the confirmation of its address grants it in
- * one transaction with its entry, and of starts at the same time, for two addresses, one grants once.
+ * one transaction with its entry, and of starts at the same time, for two addresses, one grants once. In the same
+ * context, the allowlist under its lock (Story 9.6): two removals at once, and a change whose entry fails.
  */
 @SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false"})
 @ActiveProfiles("test-mode")
@@ -38,6 +45,8 @@ class FirstAdministratorIntegrationTest {
     private Sessions sessions;
     @Autowired
     private Accounts accounts;
+    @Autowired
+    private Allowlist allowlist;
     @Autowired
     private AuditLog audit;
     @Autowired
@@ -101,6 +110,64 @@ class FirstAdministratorIntegrationTest {
 
         assertThat(accounts.allowlisted()).hasSize(1);
         assertThat(audit.page("account.allowlisted", null, 0, 1).total()).isEqualTo(before + 1);
+    }
+
+    @Test
+    void ofTwoAdministratorsWhoRemoveEachOtherAtOnceOneRemains() throws Exception {
+        UUID one = administrator();
+        UUID other = administrator();
+        List<String> refusals = new CopyOnWriteArrayList<>();
+        CountDownLatch go = new CountDownLatch(1);
+        List<Thread> removals = List.of(removal(one, other, go, refusals), removal(other, one, go, refusals));
+        go.countDown();
+        for (Thread removal : removals) {
+            removal.join();
+        }
+
+        assertThat(refusals).containsExactly("request.not_found");
+        assertThat(accounts.allowlisted()).singleElement().satisfies(left -> {
+            UUID removed = left.id().equals(one) ? other : one;
+            assertThat(accounts.byId(removed).orElseThrow().tier()).isEqualTo("ordinary");
+            assertThat(audit.page("account.allowlist_removed", removed, 0, 5).entries()).singleElement()
+                    .satisfies(entry -> assertThat(entry.actorId()).isEqualTo(left.id()));
+        });
+    }
+
+    @Test
+    void anAllowlistChangeWhoseEntryFailsIsRolledBack() {
+        UUID actor = administrator();
+        UUID allowlisted = administrator();
+        UUID ordinary = TestAccounts.ordinary(accounts);
+        Account allowlistedBefore = accounts.byId(allowlisted).orElseThrow();
+        Account ordinaryBefore = accounts.byId(ordinary).orElseThrow();
+        AuditLog failing = mock(AuditLog.class);
+        when(failing.appendBy(any(), any(), any(), any())).thenThrow(new IllegalStateException("no entry"));
+        Allowlist broken = new Allowlist(accounts, failing, transactions);
+
+        assertThatThrownBy(() -> broken.add(actor, ordinary)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> broken.remove(actor, allowlisted)).isInstanceOf(IllegalStateException.class);
+
+        assertThat(accounts.byId(ordinary)).contains(ordinaryBefore);
+        assertThat(accounts.byId(allowlisted)).contains(allowlistedBefore);
+    }
+
+    private UUID administrator() {
+        UUID id = TestAccounts.ordinary(accounts);
+        TestAccounts.allowlist(accounts, id);
+        return id;
+    }
+
+    private Thread removal(UUID actor, UUID account, CountDownLatch go, List<String> refusals) {
+        return Thread.ofPlatform().start(() -> {
+            try {
+                go.await();
+                allowlist.remove(actor, account);
+            } catch (InterruptedException stopped) {
+                Thread.currentThread().interrupt();
+            } catch (ApiException refused) {
+                refusals.add(refused.problem().code());
+            }
+        });
     }
 
     private FirstAdministrator first(String address) {

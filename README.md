@@ -3010,6 +3010,18 @@ and nothing else).
     whole server (`/proc/meminfo`) and the installation's AI cost this month. A disk or memory that cannot be read is
     null (`server.figure_unreadable`).
   - Rolling back: see V67.
+- **Managing the allowlist (`administration` and `accounts`, Story 9.6, public contract 1.82.0).**
+  `PUT` and `DELETE /api/v1/administration/allowlist/{accountId}` add and remove an account (204, never cached).
+  - `accounts.service.Allowlist` does each in one transaction under the lock of tier changes: the actor is checked again
+    (no longer an administrator: `request.not_found`), the tier changes, the account is sealed again at its next version,
+    and `account.allowlisted` or `account.allowlist_removed` is appended with the actor and `sealVersion`. Any failure
+    changes nothing. The account's sessions are not ended: they renew, then carry on with the new tier.
+  - Added: an active, confirmed account. Removed: any allowlisted account that is not being deleted, blocked included, and
+    oneself. Otherwise, or when the account changed meanwhile: `request.account_not_eligible` (409). An account already as
+    asked: 204, with nothing written.
+  - The last administrator stays: `request.last_administrator` (409). Only active, confirmed allowlisted accounts whose
+    seal holds count. An account deletion does not check this yet (Story 9.7).
+  - Rolling back the backend needs nothing (no migration). Deploy the backend before the frontend.
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.

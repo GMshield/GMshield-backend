@@ -254,15 +254,36 @@ public class Accounts {
                 || !checked.active() || !checked.confirmed()) {
             return Optional.empty();
         }
+        return changeTier(current, checked, Account.TIER_ALLOWLISTED, "account.allowlisted");
+    }
+
+    /**
+     * Takes the account {@code id} off the allowlist (Story 9.6) if it is still at {@code expectedSealVersion},
+     * allowlisted and not being deleted; its state stays. Otherwise as {@link #allowlist}.
+     */
+    Optional<Account> removeFromAllowlist(UUID id, int expectedSealVersion) {
+        Optional<AccountRow> found = store.findById(id);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        AccountRow current = found.get();
+        Account checked = open(current);
+        if (checked.sealVersion() != expectedSealVersion || !Account.TIER_ALLOWLISTED.equals(checked.tier())
+                || Account.STATE_DELETING.equals(checked.state())) {
+            return Optional.empty();
+        }
+        return changeTier(current, checked, Account.TIER_ORDINARY, "account.allowlist_removed");
+    }
+
+    private Optional<Account> changeTier(AccountRow current, Account checked, String tier, String event) {
         int sealVersion = checked.sealVersion() + 1;
-        AccountRow changed = current.withTier(Account.TIER_ALLOWLISTED, sealVersion,
-                seal(id, Account.TIER_ALLOWLISTED, current.state(), current.googleIdFingerprint(),
-                        current.usernameFingerprint(), current.emailFingerprint(), current.confirmed(), sealVersion,
-                        current.passwordHash()));
+        AccountRow changed = current.withTier(tier, sealVersion,
+                seal(current.id(), tier, current.state(), current.googleIdFingerprint(), current.usernameFingerprint(),
+                        current.emailFingerprint(), current.confirmed(), sealVersion, current.passwordHash()));
         if (!store.updateTier(changed, checked.sealVersion())) {
             return Optional.empty();
         }
-        log.atInfo().addKeyValue("accountId", id).addKeyValue("sealVersion", sealVersion).log("account.allowlisted");
+        log.atInfo().addKeyValue("accountId", current.id()).addKeyValue("sealVersion", sealVersion).log(event);
         return Optional.of(open(changed));
     }
 

@@ -53,6 +53,7 @@ class AdministrationFlowTest {
     private static final String PHRASE = "aaaa bbbb cccc";
     private static final String ADDRESS = "dona.mesa@gmail.com";
     private static final String AUDIT = "/api/v1/administration/audit";
+    private static final String ALLOWLIST = "/api/v1/administration/allowlist/";
 
     @Value("${local.server.port}")
     private int port;
@@ -79,6 +80,7 @@ class AdministrationFlowTest {
         accounts.rows.clear();
         audit.rows.clear();
         accounts.failingTiers = false;
+        audit.failing = false;
         clock.advance(Duration.ofHours(2));
     }
 
@@ -302,7 +304,128 @@ class AdministrationFlowTest {
         });
     }
 
+    @Test
+    void anAddedAccountRenewsIntoAnAdministratorAndARemovedOneOutOfIt() throws Exception {
+        String dona = google("sub-9", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        String outra = confirmed("outra", "outra@example.test");
+        UUID outraId = other(donaId);
+
+        HttpResponse<String> added = call("PUT", ALLOWLIST + outraId, dona, null);
+        assertThat(added.statusCode()).as(added.body()).isEqualTo(204);
+        assertThat(added.body()).isEmpty();
+        assertThat(added.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        assertThat(call("PUT", ALLOWLIST + outraId, dona, null).statusCode()).isEqualTo(204);
+
+        assertThat(json(call("GET", AUDIT, outra, null), 401).path("code").asString())
+                .isEqualTo("session.renewal_required");
+        String renewed = renewed(outra);
+        JsonNode entry = json(call("GET", AUDIT + "?account=outra&action=account.allowlisted", renewed, null), 200);
+        assertThat(entry.path("total").asInt()).isEqualTo(1);
+        assertThat(entry.path("items").path(0).path("actorUsername").asString()).isEqualTo("dona");
+
+        HttpResponse<String> removed = call("DELETE", ALLOWLIST + outraId, dona, null);
+        assertThat(removed.statusCode()).as(removed.body()).isEqualTo(204);
+        assertThat(removed.body()).isEmpty();
+        assertThat(removed.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        assertThat(json(call("GET", SessionController.ME, renewed, null), 401).path("code").asString())
+                .isEqualTo("session.renewal_required");
+        String ordinary = renewed(renewed);
+        assertThat(json(call("GET", SessionController.ME, ordinary, null), 200).path("administrator").asBoolean()).isFalse();
+        assertThat(json(call("GET", AUDIT, ordinary, null), 404).path("code").asString()).isEqualTo("request.not_found");
+        assertThat(audit.rows.stream().filter(row -> outraId.equals(row.accountId()) && donaId.equals(row.actorId()))
+                .map(AuditRow::action)).containsExactly("account.allowlisted", "account.allowlist_removed");
+    }
+
+    @Test
+    void anAdministratorTakesThemselvesOffWhileAnotherIsLeftAndTheLastOneCannot() throws Exception {
+        String dona = google("sub-10", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        String outra = confirmed("outra", "outra@example.test");
+        UUID outraId = other(donaId);
+        assertThat(json(call("DELETE", ALLOWLIST + donaId, dona, null), 409).path("code").asString())
+                .isEqualTo("request.last_administrator");
+        assertThat(call("PUT", ALLOWLIST + outraId, dona, null).statusCode()).isEqualTo(204);
+
+        assertThat(call("DELETE", ALLOWLIST + donaId, dona, null).statusCode()).isEqualTo(204);
+
+        assertThat(json(call("GET", AUDIT, dona, null), 401).path("code").asString()).isEqualTo("session.renewal_required");
+        assertThat(json(call("GET", AUDIT, renewed(dona), null), 404).path("code").asString())
+                .isEqualTo("request.not_found");
+        String last = renewed(outra);
+        assertThat(json(call("DELETE", ALLOWLIST + outraId, last, null), 409).path("code").asString())
+                .isEqualTo("request.last_administrator");
+        assertThat(call("GET", AUDIT, last, null).statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void theRefusalsOfTheAllowlistHaveTheirProblems() throws Exception {
+        String dona = google("sub-11", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        signUp("outra", "outra@example.test");
+        UUID outraId = other(donaId);
+
+        for (String method : new String[] {"PUT", "DELETE"}) {
+            for (String unknown : new String[] {UUID.randomUUID().toString(), "x", "1-1-1-1-1"}) {
+                assertThat(json(call(method, ALLOWLIST + unknown, dona, null), 404).path("code").asString())
+                        .as(method + " " + unknown).isEqualTo("request.not_found");
+            }
+            assertThat(json(call(method, ALLOWLIST + outraId, null, null), 401).path("code").asString())
+                    .isEqualTo("session.required");
+        }
+        assertThat(json(call("PUT", ALLOWLIST + outraId, dona, null), 409).path("code").asString())
+                .isEqualTo("request.account_not_eligible");
+        AccountRow row = accounts.findById(outraId).orElseThrow();
+        AccountRow edited = row.withTier("allowlisted", row.sealVersion(), row.seal());
+        accounts.put(edited);
+        for (String method : new String[] {"PUT", "DELETE"}) {
+            assertThat(json(call(method, ALLOWLIST + outraId, dona, null), 500).path("code").asString())
+                    .isEqualTo("integrity.failed");
+        }
+        assertThat(accounts.findById(outraId)).contains(edited);
+        assertGrantedOnce();
+    }
+
+    @Test
+    void aFailedEntryIsAnErrorAndTheTierStays() throws Exception {
+        String dona = google("sub-12", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        confirmed("outra", "outra@example.test");
+        UUID outraId = other(donaId);
+        AccountRow before = accounts.findById(outraId).orElseThrow();
+        audit.failing = true;
+
+        assertThat(call("PUT", ALLOWLIST + outraId, dona, null).statusCode()).isEqualTo(500);
+
+        assertThat(accounts.findById(outraId)).contains(before);
+    }
+
+    @Test
+    void anOrdinaryUserCannotChangeTheAllowlist() throws Exception {
+        google("sub-13", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        String outra = confirmed("outra", "outra@example.test");
+        UUID outraId = other(donaId);
+
+        for (String[] request : new String[][] {{"PUT", outraId.toString()}, {"DELETE", donaId.toString()},
+            {"PUT", "x"}, {"DELETE", "x"}}) {
+            assertThat(json(call(request[0], ALLOWLIST + request[1], outra, null), 404).path("code").asString())
+                    .isEqualTo("request.not_found");
+        }
+        assertThat(accounts.findById(donaId).orElseThrow().tier()).isEqualTo("allowlisted");
+        assertThat(accounts.findById(outraId).orElseThrow().tier()).isEqualTo("ordinary");
+    }
+
     // --- helpers
+
+    private UUID other(UUID known) {
+        assertThat(accounts.rows).hasSize(2);
+        return accounts.rows.keySet().stream().filter(id -> !id.equals(known)).findFirst().orElseThrow();
+    }
+
+    private String renewed(String session) throws Exception {
+        return json(call("POST", SessionController.RENEWAL, session, null), 200).path("sessionToken").asString();
+    }
 
     /** An active account at the address, its grant at sign-in failed; the store works again. */
     private UUID eligibleAccountNotYetGranted() throws Exception {

@@ -26,6 +26,8 @@ class AdministratorFilter extends OncePerRequestFilter {
 
     static final String ROUTES = "/api/v1/administration";
     static final String SESSION = "X-Session-Token";
+    /** The request attribute with the administrator's account (Story 9.6), so no controller uses the token again. */
+    static final String ACTOR = "io.github.gmshield.administration.actor";
 
     private final Sessions sessions;
 
@@ -48,6 +50,7 @@ class AdministratorFilter extends OncePerRequestFilter {
             if (!account.administrator()) {
                 throw new ApiException(ApiProblem.forStatus(HttpStatus.NOT_FOUND.value()));
             }
+            request.setAttribute(ACTOR, account);
         } catch (ApiException refused) {
             request.setAttribute(ApiProblem.REQUEST_ATTRIBUTE, refused.problem());
             response.sendError(refused.problem().status());
