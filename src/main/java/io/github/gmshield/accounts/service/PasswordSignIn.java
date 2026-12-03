@@ -16,7 +16,8 @@ import org.springframework.stereotype.Service;
  * answer, {@code request.credentials_wrong} (400), and one Argon2 verify each (see {@link Accounts#withPassword}); a
  * password longer than any sign-up accepts gets it at once. Only the right password reveals the account's state: an
  * active account gets a session, as Google sign-in does; an unconfirmed one gets a pending token for "Enviar de novo"
- * (Story 8.1 part B); a blocked one is {@code request.account_blocked} (403). Story 8.5's {@link Guard} goes in front
+ * (Story 8.1 part B); a blocked one is {@code request.account_blocked} (403), with {@code params.until} when its block
+ * ends by itself (Story 9.8). Story 8.5's {@link Guard} goes in front
  * of it: repeated failures for one login or from one client address are refused for a while, the wait doubling.
  */
 @Service
@@ -31,8 +32,10 @@ public class PasswordSignIn {
     private final Accounts accounts;
     private final Sessions sessions;
     private final Guard guard;
+    private final AccountBlocks blocks;
 
-    PasswordSignIn(SignUp signUp, Accounts accounts, Sessions sessions, Guard guard) {
+    PasswordSignIn(SignUp signUp, Accounts accounts, Sessions sessions, Guard guard, AccountBlocks blocks) {
+        this.blocks = blocks;
         this.signUp = signUp;
         this.accounts = accounts;
         this.sessions = sessions;
@@ -74,7 +77,8 @@ public class PasswordSignIn {
             guard.signInFailed(attempt);
             throw refused("credentials_wrong", null, AccountProblems.CREDENTIALS_WRONG);
         }
-        Account account = matched.get();
+        // Story 9.8: an automatic block that is due ends here.
+        Account account = blocks.current(matched.get());
         if (!ANSWERED_STATES.contains(account.state())) {
             // A deleting account (or a state this version does not know) is answered as a wrong password: it counts.
             guard.signInFailed(attempt);
@@ -91,7 +95,8 @@ public class PasswordSignIn {
                         .log("sign_in.password");
                 yield new Outcome(Optional.empty(), Optional.of(signUp.pending(account)));
             }
-            default -> throw refused("account_blocked", account, AccountProblems.ACCOUNT_BLOCKED);
+            default -> throw refused("account_blocked", account, blocks.endOf(account)
+                    .map(AccountProblems::accountBlocked).orElse(AccountProblems.ACCOUNT_BLOCKED));
         };
     }
 

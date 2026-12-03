@@ -18,6 +18,9 @@ gmshield:
   # The deletion ledger (Story 8.7): a folder of its own for each Spring context, so no context replays another's lines.
   accounts:
     ledger-dir: ${java.io.tmpdir}/gmshield-unit-ledger/${random.uuid}
+    # The sweep of automatic blocks (Story 9.8) never runs on its own; the tests call it.
+    block-sweep:
+      enabled: false
   # A Google client that exists nowhere: outside test mode the unit tests never reach Google.
   google:
     client-id: unit-client.apps.example

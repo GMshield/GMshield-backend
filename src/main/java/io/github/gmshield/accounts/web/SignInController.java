@@ -163,7 +163,7 @@ class SignInController {
             summary = "Google's redirect, relayed with the attempt token: a session, or the username step next. An unknown"
                     + " Google id whose verified address belongs to a password account reaches that account (linked, with a"
                     + " notice mailed) when Google hosts the address (Gmail or Workspace), else request.address_in_use; a blocked one there is"
-                    + " request.account_blocked")
+                    + " request.account_blocked, with params.until when its block ends by itself (contract 1.84.0)")
     ResponseEntity<SignInOutcome> callback(@RequestBody GoogleCallback request) {
         // An unknown or missing language is never a refusal here: it only chooses the notice's language.
         Language language = Language.fromTag(request.language()).orElse(Language.DEFAULT);
@@ -190,7 +190,8 @@ class SignInController {
     @Operation(operationId = "signInWithPassword", summary = "Sign in with a username or an email address and a"
             + " password: a session, or a pending token when the address is not confirmed yet. One answer"
             + " (request.credentials_wrong) for an unknown login, a wrong password or an account without a password; a"
-            + " blocked account, with the right password, is request.account_blocked",
+            + " blocked account, with the right password, is request.account_blocked, with params.until (an instant) when its"
+            + " block ends by itself (contract 1.84.0)",
             responses = {@ApiResponse(responseCode = "200", description = "Signed in, or the address is not confirmed yet"),
                 @ApiResponse(responseCode = GuardDocs.TOO_MANY, description = GuardDocs.ATTEMPTS,
                     headers = @Header(name = GuardDocs.RETRY_AFTER, description = GuardDocs.RETRY_AFTER_DESCRIPTION,

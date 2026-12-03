@@ -30,6 +30,7 @@ import org.springframework.web.bind.annotation.RestController;
 class AccountActionsController {
 
     static final String BLOCK = AdministratorFilter.ROUTES + "/blocks/{accountId}";
+    static final String PERMANENT = BLOCK + "/permanent";
     static final String ACCOUNT = AdministratorFilter.ROUTES + "/accounts/{accountId}";
     private static final String REFUSALS = " request.not_found (404) for an unknown account, and for a caller who is not an administrator, as for an"
             + " unknown address. integrity.failed (500) when the account's seal fails. session.required (401) without a"
@@ -64,6 +65,24 @@ class AccountActionsController {
             @Parameter(hidden = true) @RequestAttribute(AdministratorFilter.ACTOR) Account actor,
             @Parameter(hidden = true) @PathVariable("accountId") String accountId) {
         blocks.block(actor.id(), AccountPaths.id(accountId));
+        return AccountPaths.done();
+    }
+
+    @PutMapping(PERMANENT)
+    @Operation(operationId = "keepAccountBlocked", summary = "Makes an automatic block permanent (contract 1.84.0), for"
+            + " administrators: it no longer ends by itself. 204 also when the block has no end already."
+            + " request.account_allowlisted (409) for an account on the allowlist, one's own included."
+            + " request.account_not_eligible (409) in any other state, or when the account changed meanwhile." + REFUSALS,
+            parameters = {
+                @Parameter(name = AdministratorFilter.SESSION, in = ParameterIn.HEADER,
+                        description = "The session token", schema = @Schema(type = "string")),
+                @Parameter(name = "accountId", in = ParameterIn.PATH, required = true, description = "The account's id",
+                        schema = @Schema(type = "string", format = "uuid"))},
+            responses = @ApiResponse(responseCode = "204", description = "The account is blocked with no end"))
+    ResponseEntity<Void> keep(
+            @Parameter(hidden = true) @RequestAttribute(AdministratorFilter.ACTOR) Account actor,
+            @Parameter(hidden = true) @PathVariable("accountId") String accountId) {
+        blocks.keep(actor.id(), AccountPaths.id(accountId));
         return AccountPaths.done();
     }
 

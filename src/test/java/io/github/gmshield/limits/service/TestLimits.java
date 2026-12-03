@@ -29,6 +29,38 @@ public final class TestLimits {
     static UsageLimits of(LimitStore store, Function<UUID, Optional<String>> tiers,
                           java.util.function.IntSupplier diskUsed, StoredBytes stored,
                           PlatformTransactionManager transactions, Clock clock) {
+        return of(store, tiers, diskUsed, stored, transactions, clock, noEvents());
+    }
+
+    /** Events that nothing counts (Story 9.8). */
+    public static AbuseEvents noEvents() {
+        return rejectedFiles(version -> { });
+    }
+
+    /** Events that only tell which versions had a rejected file (Story 9.8). */
+    public static AbuseEvents rejectedFiles(java.util.function.Consumer<UUID> rejected) {
+        return new AbuseEvents(null, null, null, null, null,
+                new StaticListableBeanFactory().getBeanProvider(Clock.class)) {
+            @Override
+            void limitRefused(Account account, String limit, UUID file) {
+                // nothing is counted
+            }
+
+            @Override
+            public void fileRejected(UUID accountId, UUID versionId) {
+                rejected.accept(versionId);
+            }
+
+            @Override
+            void rateRefused(UUID accountId) {
+                // nothing is counted
+            }
+        };
+    }
+
+    static UsageLimits of(LimitStore store, Function<UUID, Optional<String>> tiers,
+                          java.util.function.IntSupplier diskUsed, StoredBytes stored,
+                          PlatformTransactionManager transactions, Clock clock, AbuseEvents events) {
         StaticListableBeanFactory beans = new StaticListableBeanFactory();
         beans.addBean("stored", stored);
         beans.addBean("clock", clock);
@@ -40,7 +72,7 @@ public final class TestLimits {
             int usedPercent() {
                 return diskUsed.getAsInt();
             }
-        }, beans.getBeanProvider(StoredBytes.class), beans.getBeanProvider(PlatformTransactionManager.class),
+        }, events, beans.getBeanProvider(StoredBytes.class), beans.getBeanProvider(PlatformTransactionManager.class),
                 beans.getBeanProvider(Clock.class));
     }
 

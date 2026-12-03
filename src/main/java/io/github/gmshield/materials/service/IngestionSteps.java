@@ -8,6 +8,7 @@ import io.github.gmshield.jobs.service.JobResultInvalid;
 import io.github.gmshield.jobs.service.Jobs;
 import io.github.gmshield.jobs.service.Lane;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.limits.service.AbuseEvents;
 import io.github.gmshield.limits.service.UsageLimits;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.OutlineRow;
@@ -176,6 +177,8 @@ public class IngestionSteps implements JobHandler, IngestionStart {
     static final String PROPOSAL_INVALID = "ingestion.proposal_invalid";
     public static final String PASSWORD_REQUIRED = "ingestion.password_required";
     public static final String TOO_MANY_STEPS = "ingestion.too_many_steps";
+    /** The worker could not read the file: counted for its account as a rejected file (Story 9.8). */
+    static final String FILE_UNREADABLE = "ingestion.file_unreadable";
     /** Story 9.3: the version's pages pass the account's limit of the month; nothing was read or counted. */
     public static final String PAGE_LIMIT = "ingestion.page_limit";
     public static final String STEP_FAILED = "ingestion.step_failed";
@@ -223,11 +226,14 @@ public class IngestionSteps implements JobHandler, IngestionStart {
     private final RecordTypeKeys recordTypes;
     private final Library library;
     private final UsageLimits limits;
+    private final AbuseEvents events;
     private final ObjectProvider<Clock> clock;
 
     IngestionSteps(Jobs jobs, MaterialStore materials, UploadStorage uploads, FileStore files, IngestionSettings settings,
                    Vault vault, ExtractedRecords records, OntologyProposals proposals, RecordTypeKeys recordTypes,
-                   Library library, UsageLimits limits, ObjectProvider<Clock> clock) {
+                   Library library, UsageLimits limits, AbuseEvents events,
+                   ObjectProvider<Clock> clock) {
+        this.events = events;
         this.limits = limits;
         this.jobs = jobs;
         this.records = records;
@@ -621,6 +627,9 @@ public class IngestionSteps implements JobHandler, IngestionStart {
         }
         String recorded = code != null && code.startsWith(CATEGORY_PREFIX) ? code : STEP_FAILED;
         fail(job, version.get(), recorded, now);
+        if (FILE_UNREADABLE.equals(recorded)) {
+            events.fileRejected(job.ownerId(), version.get().id());
+        }
         if (PASSWORD_REQUIRED.equals(recorded)) {
             removeRawUpload(job.ownerId(), version.get().id(), now);
             materials.deletePageViews(version.get().id());
@@ -826,10 +835,10 @@ public class IngestionSteps implements JobHandler, IngestionStart {
         UUID owner = OwnerContext.require();
         if (accepted.pageTotal() != null) {
             // Story 9.3: the new version's pages count again, when its first report gives them.
-            limits.checkPages(owner, null, accepted.pageTotal());
+            limits.checkNewPages(owner, accepted.id(), accepted.pageTotal());
         }
         // Story 9.3: the new version keeps a copy of the file, with its size.
-        limits.checkCopy(owner, accepted.sizeBytes());
+        limits.checkCopy(owner, accepted.sizeBytes(), accepted.id());
         Instant now = now();
         UUID versionId = Ids.newId();
         UUID fileId = Ids.newId();

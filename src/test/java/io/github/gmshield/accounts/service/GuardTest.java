@@ -390,7 +390,7 @@ class GuardTest {
         SignUp signUp = mock(SignUp.class);
         when(signUp.open()).thenReturn(true);
         when(signUp.pending(any())).thenReturn("pending");
-        return new PasswordSignIn(signUp, accountService, null, guard);
+        return new PasswordSignIn(signUp, accountService, null, guard, TestAccounts.noAutomaticBlocks());
     }
 
     /** An unconfirmed password account: the right password answers a pending token. */

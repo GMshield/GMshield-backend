@@ -16,6 +16,8 @@ import io.github.gmshield.jobs.service.Lane;
 import io.github.gmshield.jobs.service.ModelChoice;
 import io.github.gmshield.jobs.service.ModelRefused;
 import io.github.gmshield.library.service.SystemDeletionHandler.Going;
+import io.github.gmshield.limits.data.AbuseEventStore.Kind;
+import io.github.gmshield.limits.data.InMemoryAbuseEventStore;
 import io.github.gmshield.limits.data.InMemoryPriceStore;
 import io.github.gmshield.limits.data.InMemoryUsageStore;
 import io.github.gmshield.limits.data.InMemoryUsageStore.AccountMonth;
@@ -23,6 +25,7 @@ import io.github.gmshield.limits.data.PriceRow;
 import io.github.gmshield.shared.data.InMemoryTransactionManager;
 import io.github.gmshield.shared.service.OwnerContext;
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -151,13 +154,20 @@ class ModelCostTest {
         beans.addBean("transactions", new InMemoryTransactionManager());
         io.github.gmshield.limits.data.InMemoryLimitStore limits =
                 new io.github.gmshield.limits.data.InMemoryLimitStore();
-        UsageDeletion deletion = new UsageDeletion(store, limits, beans.getBeanProvider(PlatformTransactionManager.class));
+        InMemoryAbuseEventStore events = new InMemoryAbuseEventStore();
+        for (UUID account : List.of(owner, other.ownerId())) {
+            events.count(Kind.LIMIT, account, "file", "storage", NOW, Duration.ofHours(24), 10);
+        }
+        UsageDeletion deletion = new UsageDeletion(store, limits, events,
+                beans.getBeanProvider(PlatformTransactionManager.class));
 
         OwnerContext.runAs(owner, () -> deletion.remove(Going.ofAccount(owner, List.of())));
 
         assertThat(store.rows).isEmpty();
         assertThat(store.accountCosts).containsOnlyKeys(other);
         assertThat(store.installationCosts.get(DECEMBER)).isEqualTo(3_005);
+        assertThat(events.size(Kind.LIMIT, owner)).isZero();
+        assertThat(events.size(Kind.LIMIT, other.ownerId())).isEqualTo(1);
     }
 
     @Test

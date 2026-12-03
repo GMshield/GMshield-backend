@@ -103,6 +103,8 @@ gmshield:
   accounts:
     reauthentication-within: ${GMSHIELD_REAUTHENTICATION_WITHIN:10m}
     ledger-dir: ${GMSHIELD_LEDGER_DIR:/var/lib/gmshield/ledger}
+    # How often the automatic blocks whose 24 hours are over end (Story 9.8); a sign-in ends its own account's at once.
+    block-sweep-every: ${GMSHIELD_BLOCK_SWEEP_EVERY:1m}
   # The first administrator (accounts.service.FirstAdministrator, Story 9.1): the email address of the account that becomes
   # an administrator while nobody is one; empty means none. Checked by StartupSettings, in both modes; never logged.
   first-administrator: ${GMSHIELD_FIRST_ADMINISTRATOR:}
@@ -170,6 +172,16 @@ gmshield:
     pages-per-month: ${GMSHIELD_LIMIT_PAGES_PER_MONTH:500}
     questions-per-day: ${GMSHIELD_LIMIT_QUESTIONS_PER_DAY:50}
     server-disk-percent: ${GMSHIELD_LIMIT_SERVER_DISK_PERCENT:85}
+  # Automatic blocks (limits module, Story 9.8): how many events of an ordinary account, in which window, block it for 24
+  # hours: actions a limit refused, rejected files, and different minutes with requests over its rate. AbuseSettings
+  # refuses a start with a count under 1 or a window outside 1 minute to 30 days.
+  automatic-blocks:
+    limit-count: ${GMSHIELD_BLOCK_LIMIT_COUNT:20}
+    limit-window: ${GMSHIELD_BLOCK_LIMIT_WINDOW:24h}
+    upload-count: ${GMSHIELD_BLOCK_UPLOAD_COUNT:10}
+    upload-window: ${GMSHIELD_BLOCK_UPLOAD_WINDOW:24h}
+    rate-count: ${GMSHIELD_BLOCK_RATE_COUNT:10}
+    rate-window: ${GMSHIELD_BLOCK_RATE_WINDOW:1h}
   # Request rates (limits module, Story 9.4), for every account and every visitor address: requests to /api/v1 per minute.
   # A sixth of them comes back every 10 seconds. RequestRateSettings refuses a start with a value under 6.
   request-rates:

@@ -156,7 +156,7 @@ public class ImageSets {
                 throw UploadProblems.setTooLarge();
             }
             // Story 9.3: the failed image it replaces holds nothing.
-            limits.checkUpload(owner, List.of(image.length()));
+            limits.checkUpload(owner, List.of(image.length()), setId);
             if (!uploads.joined().removeFailed(at.id(), now)) {
                 throw UploadProblems.notFound();
             }

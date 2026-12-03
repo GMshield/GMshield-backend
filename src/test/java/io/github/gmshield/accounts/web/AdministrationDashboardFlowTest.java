@@ -11,7 +11,9 @@ import ch.qos.logback.core.read.ListAppender;
 import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.InMemoryAccountActivityStore;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
+import io.github.gmshield.accounts.service.AccountBlocks;
 import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.AutomaticBlock;
 import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.jobs.data.InMemoryJobStorage;
 import io.github.gmshield.jobs.data.JobMemoryStores;
@@ -89,6 +91,8 @@ class AdministrationDashboardFlowTest {
     @Autowired
     private Accounts accountService;
     @Autowired
+    private AccountBlocks blocks;
+    @Autowired
     private InMemoryAccountActivityStore activity;
     @Autowired
     private InMemoryLimitStore limits;
@@ -164,7 +168,8 @@ class AdministrationDashboardFlowTest {
         assertThat(asOwner).containsExactlyInAnyOrder(fresh, used, dona);
         for (JsonNode item : page.path("items")) {
             assertThat(item.propertyNames()).containsExactlyInAnyOrder("id", "username", "tier", "state", "createdAt",
-                    "lastActivityAt", "storageBytes", "questions", "costNanos");
+                    "lastActivityAt", "automaticBlock", "storageBytes", "questions", "costNanos");
+            assertThat(item.path("automaticBlock").isNull()).isTrue();
         }
         JsonNode busy = page.path("items").path(1);
         assertThat(busy.path("storageBytes").asLong()).isEqualTo(1234);
@@ -208,6 +213,32 @@ class AdministrationDashboardFlowTest {
             assertThat(page.path("total").asInt()).as(unknown).isZero();
             assertThat(page.path("items").size()).as(unknown).isZero();
         }
+    }
+
+    @Test
+    void anAutomaticBlockIsShownUntilItIsMadePermanent() throws Exception {
+        String session = administrator();
+        UUID dona = onlyAccount();
+        UUID outra = ordinary(2);
+        blocks.blockAutomatically(outra, new AutomaticBlock.Reason("limit", 20,
+                List.of(new AutomaticBlock.Event(Instant.parse("2026-12-03T09:00:00Z"), "storage"))));
+
+        JsonNode item = json(call("GET", ACCOUNTS + "?state=blocked", session, null), 200).path("items").path(0);
+        assertThat(item.path("id").asString()).isEqualTo(outra.toString());
+        JsonNode block = item.path("automaticBlock");
+        assertThat(block.propertyNames()).containsExactlyInAnyOrder("kind", "count", "events", "startedAt", "endsAt");
+        assertThat(block.path("kind").asString()).isEqualTo("limit");
+        assertThat(block.path("count").asInt()).isEqualTo(20);
+        assertThat(Instant.parse(block.path("endsAt").asString()))
+                .isEqualTo(Instant.parse(block.path("startedAt").asString()).plus(Duration.ofHours(24)));
+        assertThat(block.path("events").path(0).path("at").asString()).isEqualTo("2026-12-03T09:00:00Z");
+        assertThat(block.path("events").path(0).path("limit").asString()).isEqualTo("storage");
+
+        blocks.keep(dona, outra);
+
+        JsonNode kept = json(call("GET", ACCOUNTS + "?state=blocked", session, null), 200).path("items").path(0);
+        assertThat(kept.path("state").asString()).isEqualTo("blocked");
+        assertThat(kept.path("automaticBlock").isNull()).isTrue();
     }
 
     @Test

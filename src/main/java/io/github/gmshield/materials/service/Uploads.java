@@ -1,6 +1,7 @@
 package io.github.gmshield.materials.service;
 
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.limits.service.AbuseEvents;
 import io.github.gmshield.limits.service.UsageLimits;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialStore;
@@ -112,10 +113,13 @@ public class Uploads {
     private final ExtractedRecords records;
     private final OntologyProposals proposals;
     private final UsageLimits limits;
+    private final AbuseEvents events;
 
     Uploads(MaterialStore materials, UploadStorage uploads, Vault vault, FileStore files, Library library,
             ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock,
-            IngestionStart ingestion, ExtractedRecords records, OntologyProposals proposals, UsageLimits limits) {
+            IngestionStart ingestion, ExtractedRecords records, OntologyProposals proposals, UsageLimits limits,
+            AbuseEvents events) {
+        this.events = events;
         this.limits = limits;
         this.ingestion = ingestion;
         this.records = records;
@@ -471,6 +475,7 @@ public class Uploads {
             if (row.member() && !Format.image(format)) {
                 // A member of an image set must be an image: it alone fails, and the set waits for the GM.
                 failMember(lease, row, owner, UploadProblems.FORMAT_REFUSED_CODE, now());
+                events.fileRejected(owner, row.versionId());
                 throw UploadProblems.imageFormatRefused();
             }
             if (format == null) {
@@ -546,6 +551,7 @@ public class Uploads {
             }
             return null;
         });
+        events.fileRejected(owner, row.versionId());
         files.deleteFile(owner, row.id());
         log.atInfo().addKeyValue("ownerId", owner).addKeyValue("uploadId", row.id()).log("upload.format_refused");
     }

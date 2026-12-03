@@ -28,6 +28,7 @@ import io.github.gmshield.knowledge.data.ProposalRow;
 import io.github.gmshield.knowledge.data.InMemoryKnowledgeStore;
 import io.github.gmshield.knowledge.data.InMemoryOntologyStore;
 import io.github.gmshield.knowledge.data.RecordRow;
+import io.github.gmshield.limits.data.AbuseEventStore;
 import io.github.gmshield.limits.data.InMemoryUsageStore;
 import io.github.gmshield.materials.service.ExtractedRecords;
 import io.github.gmshield.library.data.LibraryTestStores;
@@ -445,6 +446,8 @@ class IngestionFlowTest {
         VersionRow version = materials.versions.get(uploaded.versionId());
         assertThat(version.state()).isEqualTo("failed");
         assertThat(version.failureCode()).isEqualTo("ingestion.password_required");
+        // Story 9.8: not a rejected file.
+        assertThat(rejected(gm)).isZero();
         assertThat(uploads.rows).doesNotContainKey(uploaded.uploadId());
         assertThat(files.fileExists(gm.id(), uploaded.uploadId())).isFalse();
         sweep.sweep();
@@ -471,6 +474,8 @@ class IngestionFlowTest {
 
         assertThat(jobs.row(uploaded.jobId()).state()).isEqualTo("failed");
         assertThat(materials.versions.get(uploaded.versionId()).failureCode()).isEqualTo("ingestion.file_unreadable");
+        // Story 9.8: counted as a rejected file.
+        assertThat(rejected(gm)).isEqualTo(1);
         assertThat(json(get(gm, "/api/v1/materials/" + uploaded.materialId())).path("failure").asString())
                 .isEqualTo("ingestion.file_unreadable");
     }
@@ -5110,7 +5115,8 @@ class IngestionFlowTest {
     @Test
     void anImageWhoseFirstBytesAreNotAnImageFailsAloneWithItsReasonAndLeavesNoPiece() throws Exception {
         Gm gm = signUp();
-        SetMade set = createSet(gm, "Ficha", List.of(jpeg(9000), pdf(9000)), List.of("a.jpg", "b.jpg"));
+        SetMade set = createSet(gm, "Ficha", List.of(jpeg(9000), pdf(9000), pdf(9000)),
+                List.of("a.jpg", "b.jpg", "c.jpg"));
         UUID refused = set.uploadIds().get(1);
         HttpResponse<String> part = patch(gm, refused, 0, pdf(9000));
         assertThat(part.statusCode()).isEqualTo(415);
@@ -5119,6 +5125,9 @@ class IngestionFlowTest {
                 .containsExactly("jpeg", "png", "webp", "tiff", "bmp", "heic");
         assertThat(uploads.row(refused).state()).isEqualTo("failed");
         assertThat(uploads.row(refused).failureCode()).isEqualTo("upload.format_refused");
+        // Story 9.8: two photos of the set rejected are one event.
+        assertThat(patch(gm, set.uploadIds().get(2), 0, pdf(9000)).statusCode()).isEqualTo(415);
+        assertThat(rejected(gm)).isEqualTo(1);
         assertThat(uploads.row(refused).offset()).isZero();
         assertThat(files.fileExists(gm.id(), refused)).isFalse();
         assertThat(materials.versions.get(set.versionId()).state()).isEqualTo("uploading");
@@ -5559,6 +5568,13 @@ class IngestionFlowTest {
     private io.github.gmshield.accounts.service.Accounts accountService;
     @Autowired
     private io.github.gmshield.limits.data.InMemoryLimitStore limitStore;
+    @Autowired
+    private io.github.gmshield.limits.data.InMemoryAbuseEventStore events;
+
+    /** How many rejected files the account has (Story 9.8). */
+    private int rejected(Gm gm) {
+        return events.size(AbuseEventStore.Kind.UPLOAD, gm.id());
+    }
 
     /** The account allowlisted (the limits apply to ordinary accounts only), with the session that this renews. */
     private Gm allowlist(Gm gm) throws Exception {
@@ -5624,6 +5640,8 @@ class IngestionFlowTest {
         assertThat(params.path("used").asInt()).isEqualTo(480);
         assertThat(params.path("resetsAt").asString()).endsWith("T03:00:00Z");
         assertThat(steps(uploaded.versionId())).hasSize(1);
+        // Story 9.8: refused in processing, then at the retry: the same file, one event.
+        assertThat(events.size(AbuseEventStore.Kind.LIMIT, gm.id())).isEqualTo(1);
 
         // Once its pages fit (a new month, or a change of tier), a retry reads the raw file again and counts them.
         usedPages(gm, 470);
@@ -5666,7 +5684,10 @@ class IngestionFlowTest {
         int versions = materials.versions.size();
 
         refusedForPages(act(gm, uploaded, "reprocess"));
+        refusedForPages(act(gm, uploaded, "reprocess"));
 
+        // Story 9.8: the same version, one event.
+        assertThat(events.size(AbuseEventStore.Kind.LIMIT, gm.id())).isEqualTo(1);
         assertThat(materials.versions).hasSize(versions);
         usedPages(gm, 490);
         assertThat(act(gm, uploaded, "reprocess").statusCode()).isEqualTo(200);
@@ -5771,8 +5792,13 @@ class IngestionFlowTest {
                 pdf(9000)).statusCode()).isEqualTo(415);
         assertThat(json(get(gm, "/api/v1/account/usage")).path("storage").path("used").asLong()).isEqualTo(419430400);
         String path = "/api/v1/image-sets/" + setId + "/images/5";
-        HttpResponse<String> tooLarge = setRequest(gm, "POST", path, "{\"name\":\"5.jpg\",\"length\":104857601}");
-        assertThat(json(tooLarge).path("code").asString()).isEqualTo("limit.file_size");
+        int limits = events.size(AbuseEventStore.Kind.LIMIT, gm.id());
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpResponse<String> tooLarge = setRequest(gm, "POST", path, "{\"name\":\"5.jpg\",\"length\":104857601}");
+            assertThat(json(tooLarge).path("code").asString()).isEqualTo("limit.file_size");
+        }
+        // Story 9.8: the same set, one event.
+        assertThat(events.size(AbuseEventStore.Kind.LIMIT, gm.id())).isEqualTo(limits + 1);
         HttpResponse<String> replaced = setRequest(gm, "POST", path, "{\"name\":\"5.jpg\",\"length\":104857600}");
         assertThat(replaced.statusCode()).as(replaced.body()).isEqualTo(201);
         HttpResponse<String> full = setRequest(gm, "POST", "/api/v1/image-sets",

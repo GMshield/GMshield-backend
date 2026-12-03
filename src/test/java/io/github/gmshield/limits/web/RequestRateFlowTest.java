@@ -7,6 +7,8 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
 import io.github.gmshield.jobs.data.MutableClock;
+import io.github.gmshield.limits.data.AbuseEventStore;
+import io.github.gmshield.limits.data.InMemoryAbuseEventStore;
 import io.github.gmshield.limits.data.InMemoryRateStore;
 import io.github.gmshield.materials.web.MaterialFlowStores;
 import io.github.gmshield.shared.service.JsonLineLogFormatter;
@@ -74,6 +76,8 @@ class RequestRateFlowTest {
     @Autowired
     private InMemoryAccountStore accounts;
     @Autowired
+    private InMemoryAbuseEventStore events;
+    @Autowired
     private MutableClock clock;
     @Autowired
     private Vault vault;
@@ -130,6 +134,9 @@ class RequestRateFlowTest {
         assertRefused(get(ME, second, null));
         assertThat(get(ME, other.session(), null).statusCode()).isEqualTo(200);
         assertThat(lines()).contains("limit.refused", "\"count\":\"account\"", gm.id().toString());
+        // Story 9.8: two refusals, one minute.
+        assertThat(events.size(AbuseEventStore.Kind.RATE, gm.id())).isEqualTo(1);
+        assertThat(events.size(AbuseEventStore.Kind.RATE, other.id())).isZero();
 
         clock.advance(Duration.ofSeconds(wait));
         assertThat(get(ME, gm.session(), null).statusCode()).as("after the stated wait").isEqualTo(200);
@@ -148,6 +155,8 @@ class RequestRateFlowTest {
 
         assertRefused(get(ME, gm.session(), HERE));
         assertRefused(get(ME, other.session(), HERE));
+        // Story 9.8: the address's refusals are no account's events.
+        assertThat(events.size(AbuseEventStore.Kind.RATE, gm.id())).isZero();
         assertThat(lines()).contains("\"count\":\"address\"", gm.id().toString());
         // Refused for the address, so not counted for the account: it still has 3 of its 12.
         for (int i = 0; i < ACCOUNT - ADDRESS / 2; i++) {
