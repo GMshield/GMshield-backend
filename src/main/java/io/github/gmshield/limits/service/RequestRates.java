@@ -29,8 +29,11 @@ public class RequestRates {
     private final RequestRateSettings settings;
     private final ClientAddressHashes hashes;
     private final Sessions sessions;
+    private final AbuseEvents events;
 
-    RequestRates(RateStore store, RequestRateSettings settings, ClientAddressHashes hashes, Sessions sessions) {
+    RequestRates(RateStore store, RequestRateSettings settings, ClientAddressHashes hashes, Sessions sessions,
+                 AbuseEvents events) {
+        this.events = events;
         this.store = store;
         this.settings = settings;
         this.hashes = hashes;
@@ -63,6 +66,7 @@ public class RequestRates {
             return;
         }
         if (wait.isPresent()) {
+            account.ifPresent(events::rateRefused);
             throw refused(Kind.ACCOUNT, account, wait.get());
         }
     }

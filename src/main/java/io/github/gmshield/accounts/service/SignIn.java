@@ -7,6 +7,7 @@ import io.github.gmshield.audit.service.AuditLog;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.shared.service.ApiException;
+import io.github.gmshield.shared.service.ApiProblem;
 import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
 import io.github.gmshield.vault.service.Vault;
@@ -72,12 +73,14 @@ public class SignIn {
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final Clock clock;
     private final FirstAdministrator firstAdministrator;
+    private final AccountBlocks blocks;
 
     @SuppressWarnings("java:S107") // the collaborators of one flow, each used by it
     SignIn(SignInAttemptStore attempts, Accounts accounts, Sessions sessions, GoogleSignIn google, Vault vault,
            Library library, AccountConfirmationStore confirmations, AuditLog audit, AccountMails mails, Mailer mailer,
            ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock,
-           FirstAdministrator firstAdministrator) {
+           FirstAdministrator firstAdministrator, AccountBlocks blocks) {
+        this.blocks = blocks;
         this.attempts = attempts;
         this.accounts = accounts;
         this.sessions = sessions;
@@ -140,7 +143,8 @@ public class SignIn {
             throw new ApiException(AccountProblems.SIGN_IN_REFUSED);
         }
         GoogleIdentity identity = google.exchange(code, verifier(attemptToken), nonce(attemptToken));
-        Optional<Account> known = accounts.byGoogleId(identity.subject());
+        // Story 9.8: an automatic block that is due ends here, as it does for the account at the address below.
+        Optional<Account> known = accounts.byGoogleId(identity.subject()).map(blocks::current);
         if (known.isPresent()) {
             if (!known.get().active()) {
                 // Refused before any change: a blocked or deleting account is left exactly as it is.
@@ -149,7 +153,7 @@ public class SignIn {
                 // An unconfirmed (Story 8.1) or blocked (Story 8.2) account is told so; a deleting one is only refused.
                 throw new ApiException(switch (known.get().state()) {
                     case Account.STATE_UNCONFIRMED -> AccountProblems.ACCOUNT_UNCONFIRMED;
-                    case Account.STATE_BLOCKED -> AccountProblems.ACCOUNT_BLOCKED;
+                    case Account.STATE_BLOCKED -> blocked(known.get());
                     default -> AccountProblems.SIGN_IN_REFUSED;
                 });
             }
@@ -160,7 +164,7 @@ public class SignIn {
             log.atInfo().addKeyValue("accountId", account.id()).log("sign_in.returning");
             return new Outcome(Optional.of(sessions.start(account)));
         }
-        Optional<Account> atAddress = accounts.passwordAccountAt(identity.email());
+        Optional<Account> atAddress = accounts.passwordAccountAt(identity.email()).map(blocks::current);
         if (atAddress.isPresent()) {
             return new Outcome(Optional.of(linked(atAddress.get(), identity, language)));
         }
@@ -224,8 +228,11 @@ public class SignIn {
             // Refused before any change: a new Google account must not get around a block either.
             log.atInfo().addKeyValue("reason", "account_" + found.state()).addKeyValue("accountId", found.id())
                     .log("sign_in.refused");
-            throw new ApiException(Account.STATE_BLOCKED.equals(found.state())
-                    ? AccountProblems.ACCOUNT_BLOCKED : AccountProblems.SIGN_IN_REFUSED);
+            if (!Account.STATE_BLOCKED.equals(found.state())) {
+                throw new ApiException(AccountProblems.SIGN_IN_REFUSED);
+            }
+            // An address Google does not host proves nothing about the account, so it is not told when the block ends.
+            throw new ApiException(identity.googleHosted() ? blocked(found) : AccountProblems.ACCOUNT_BLOCKED);
         }
         if (!identity.googleHosted()) {
             // Google verified the address but does not host it, so it does not prove who owns it now: no link, no new
@@ -262,6 +269,10 @@ public class SignIn {
         // As for a returning Google account: Google's spelling of the address, then the session at the final seal version.
         Account account = firstAdministrator.considered(accounts.withEmail(linked.get(), identity.email()));
         return sessions.start(account);
+    }
+
+    private ApiProblem blocked(Account account) {
+        return blocks.endOf(account).map(AccountProblems::accountBlocked).orElse(AccountProblems.ACCOUNT_BLOCKED);
     }
 
     private byte[] attemptKey(String token) {

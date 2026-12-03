@@ -76,7 +76,8 @@ class PasswordCheckTest {
     void aPasswordLongerThanAnySignUpAcceptsSkipsArgon2AndOneOfExactlyTheLimitCostsOneVerify() {
         SignUp signUp = mock(SignUp.class);
         when(signUp.open()).thenReturn(true);
-        PasswordSignIn signIn = new PasswordSignIn(signUp, accounts, null, mock(Guard.class));
+        PasswordSignIn signIn = new PasswordSignIn(signUp, accounts, null, mock(Guard.class),
+                TestAccounts.noAutomaticBlocks());
 
         verifies.set(0);
         assertThatThrownBy(() -> signIn.signIn("ninguem", "a".repeat(513), null)).isInstanceOfSatisfying(ApiException.class,

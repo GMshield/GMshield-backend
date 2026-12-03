@@ -1,10 +1,12 @@
 package io.github.gmshield.accounts.service;
 
 import io.github.gmshield.accounts.data.AccountActivityStore;
+import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.AccountStore;
 import io.github.gmshield.accounts.data.ListedAccountRow;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -23,8 +25,10 @@ public class AccountList {
     private final AccountStore store;
     private final AccountActivityStore activity;
     private final Accounts accounts;
+    private final AutomaticBlocks blocks;
 
-    AccountList(AccountStore store, AccountActivityStore activity, Accounts accounts) {
+    AccountList(AccountStore store, AccountActivityStore activity, Accounts accounts, AutomaticBlocks blocks) {
+        this.blocks = blocks;
         this.store = store;
         this.activity = activity;
         this.accounts = accounts;
@@ -32,9 +36,11 @@ public class AccountList {
 
     /**
      * One account. The username, tier and state are null when its seal fails; the username also while it is being
-     * deleted. {@code lastActivityAt} is null until its first signed-in request since Story 9.5.
+     * deleted. {@code lastActivityAt} is null until its first signed-in request since Story 9.5;
+     * {@code automaticBlock} unless it is blocked automatically (Story 9.8).
      */
-    public record Item(UUID id, String username, String tier, String state, Instant createdAt, Instant lastActivityAt) {
+    public record Item(UUID id, String username, String tier, String state, Instant createdAt, Instant lastActivityAt,
+                       AutomaticBlock automaticBlock) {
     }
 
     /** One page, newest first, and how many accounts match in all. */
@@ -68,13 +74,25 @@ public class AccountList {
         }
         List<ListedAccountRow> rows = store.page(id, tier, state, offset, limit);
         Map<UUID, Instant> times = activity.of(rows.stream().map(listed -> listed.row().id()).toList());
+        Map<UUID, Accounts.SealedName> names = new HashMap<>();
+        Map<UUID, Integer> blocked = new HashMap<>();
+        for (ListedAccountRow listed : rows) {
+            AccountRow row = listed.row();
+            Optional<Accounts.SealedName> checked = accounts.usernameOfSealed(row);
+            checked.ifPresent(name -> names.put(row.id(), name));
+            if (checked.isPresent() && Account.STATE_BLOCKED.equals(row.state())) {
+                blocked.put(row.id(), row.sealVersion());
+            }
+        }
+        Map<UUID, AutomaticBlock> automatic = blocks.of(blocked);
         List<Item> items = new ArrayList<>();
         for (ListedAccountRow listed : rows) {
             UUID account = listed.row().id();
-            Optional<Accounts.SealedName> checked = accounts.usernameOfSealed(listed.row());
-            boolean shown = checked.isPresent();
-            items.add(new Item(account, shown ? checked.get().username() : null, shown ? listed.row().tier() : null,
-                    shown ? listed.row().state() : null, listed.createdAt(), times.get(account)));
+            Accounts.SealedName name = names.get(account);
+            boolean shown = name != null;
+            items.add(new Item(account, shown ? name.username() : null, shown ? listed.row().tier() : null,
+                    shown ? listed.row().state() : null, listed.createdAt(), times.get(account),
+                    automatic.get(account)));
         }
         return new Page(items, store.count(id, tier, state));
     }

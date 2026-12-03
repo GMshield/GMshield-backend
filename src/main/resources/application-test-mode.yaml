@@ -44,6 +44,12 @@ gmshield:
   limits:
     questions-per-day: ${GMSHIELD_LIMIT_QUESTIONS_PER_DAY:1000}
     server-disk-percent: ${GMSHIELD_LIMIT_SERVER_DISK_PERCENT:100}
+  # Automatic blocks (Story 9.8): out of reach, so a test that is refused often is not blocked. A test of a block sets its
+  # own values.
+  automatic-blocks:
+    limit-count: ${GMSHIELD_BLOCK_LIMIT_COUNT:1000000}
+    upload-count: ${GMSHIELD_BLOCK_UPLOAD_COUNT:1000000}
+    rate-count: ${GMSHIELD_BLOCK_RATE_COUNT:1000000}
   # Request rates (Story 9.4): very high, so the pipeline's scans and leak gates are never refused. A test of a rate sets
   # its own value.
   request-rates:

@@ -14,6 +14,8 @@
  * {@link io.github.gmshield.limits.service.StoredBytes}, which {@code materials} implements. From Story 9.4 it counts the
  * requests of each account and each visitor address and refuses those above the rate ({@link
  * io.github.gmshield.limits.service.RequestRates}, at the request edge {@code limits.web.RequestRateFilter}).
+ * From Story 9.8 it counts what an ordinary account does past its limits and asks {@code accounts} to block it
+ * ({@link io.github.gmshield.limits.service.AbuseEvents}).
  */
 @org.springframework.modulith.ApplicationModule(displayName = "Limits",
         allowedDependencies = {"shared :: service", "accounts :: service", "jobs :: service", "library :: service"})

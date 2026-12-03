@@ -6,6 +6,8 @@ import static org.mockito.Mockito.verify;
 
 import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
+import io.github.gmshield.accounts.service.AccountBlocks;
+import io.github.gmshield.accounts.service.AutomaticBlock;
 import io.github.gmshield.accounts.service.DeletionLedger;
 import io.github.gmshield.audit.data.AuditRow;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
@@ -70,6 +72,8 @@ class AdministrationFlowTest {
     private Vault vault;
     @Autowired
     private SignInFlowTest.MovableClock clock;
+    @Autowired
+    private AccountBlocks blocks;
     @Autowired
     private DeletionLedger ledger;
     @Autowired
@@ -446,6 +450,100 @@ class AdministrationFlowTest {
         assertThat(call("GET", SessionController.ME, again, null).statusCode()).isEqualTo(200);
         assertThat(audit.rows.stream().filter(row -> outraId.equals(row.accountId()) && donaId.equals(row.actorId()))
                 .map(AuditRow::action)).containsExactly("account.blocked", "account.unblocked");
+    }
+
+    private static final AutomaticBlock.Reason REASON = new AutomaticBlock.Reason("limit", 20,
+            List.of(new AutomaticBlock.Event(Instant.parse("2026-12-03T09:00:00Z"), "storage")));
+
+    @Test
+    void anAutomaticBlockSaysUntilWhenAndEndsAtASignIn() throws Exception {
+        google("sub-31", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        String outra = confirmed("outra", "outra@example.test");
+        UUID outraId = other(donaId);
+        blocks.blockAutomatically(outraId, REASON);
+
+        assertCode(call("GET", SessionController.ME, outra, null), 401, "session.required");
+        JsonNode refused = json(passwordSignIn("outra"), 403);
+        assertThat(refused.path("code").asString()).isEqualTo("request.account_blocked");
+        String until = refused.path("params").path("until").asString();
+        assertThat(Instant.parse(until)).isEqualTo(clock.instant().truncatedTo(java.time.temporal.ChronoUnit.MICROS)
+                .plus(Duration.ofHours(24)));
+
+        clock.advance(Duration.ofHours(24));
+        String again = json(passwordSignIn("outra"), 200).path("session").path("sessionToken").asString();
+
+        assertThat(call("GET", SessionController.ME, again, null).statusCode()).isEqualTo(200);
+        assertCode(call("GET", SessionController.ME, outra, null), 401, "session.required");
+    }
+
+    @Test
+    void aKeptBlockHasNoUntilAndOnlyAnAdministratorKeepsOne() throws Exception {
+        String dona = google("sub-32", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        String outra = confirmed("outra", "outra@example.test");
+        UUID outraId = other(donaId);
+        assertCode(call("PUT", BLOCKS + donaId + "/permanent", outra, null), 404, "request.not_found");
+        assertCode(call("PUT", BLOCKS + outraId + "/permanent", dona, null), 409, "request.account_not_eligible");
+        assertCode(call("PUT", BLOCKS + "x/permanent", dona, null), 404, "request.not_found");
+        blocks.blockAutomatically(outraId, REASON);
+
+        for (int i = 0; i < 2; i++) {
+            done(call("PUT", BLOCKS + outraId + "/permanent", dona, null));
+        }
+
+        JsonNode refused = json(passwordSignIn("outra"), 403);
+        assertThat(refused.path("code").asString()).isEqualTo("request.account_blocked");
+        assertThat(refused.path("params").isEmpty()).isTrue();
+        assertThat(audit.rows.stream().filter(row -> outraId.equals(row.accountId())).map(AuditRow::action))
+                .containsSubsequence("account.blocked_automatically", "account.block_kept");
+        done(call("DELETE", BLOCKS + outraId, dona, null));
+        assertThat(passwordSignIn("outra").statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void googleSaysUntilWhenAndEndsADueBlock() throws Exception {
+        google("sub-33", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        google("sub-34", "outra@gmail.com", "outra");
+        blocks.blockAutomatically(other(donaId), REASON);
+        JsonNode refused = json(googleSignIn("sub-34", "outra@gmail.com"), 403);
+        assertThat(refused.path("params").path("until").asString()).isNotBlank();
+
+        clock.advance(Duration.ofHours(24));
+
+        assertThat(json(googleSignIn("sub-34", "outra@gmail.com"), 200).path("outcome").asString()).isEqualTo("signed_in");
+    }
+
+    @Test
+    void googleAtThePasswordAccountsAddressSaysUntilWhenOnlyIfItHostsIt() throws Exception {
+        google("sub-35", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        confirmed("outra", "outra@gmail.com");
+        UUID hosted = other(donaId);
+        blocks.blockAutomatically(hosted, REASON);
+        assertThat(json(googleSignIn("sub-36", "outra@gmail.com"), 403).path("params").has("until")).isTrue();
+
+        clock.advance(Duration.ofHours(24));
+        JsonNode linked = json(googleSignIn("sub-36", "outra@gmail.com"), 200);
+        assertThat(linked.path("outcome").asString()).isEqualTo("signed_in");
+        JsonNode me = json(call("GET", SessionController.ME, linked.path("session").path("sessionToken").asString(),
+                null), 200);
+        assertThat(me.path("id").asString()).isEqualTo(hosted.toString());
+        assertThat(accounts.rows.get(hosted).googleIdFingerprint()).isNotNull();
+        accounts.rows.remove(hosted);
+
+        confirmed("fora", "fora@example.test");
+        blocks.blockAutomatically(other(donaId), REASON);
+        JsonNode refused = json(googleSignIn("sub-37", "fora@example.test"), 403);
+        assertThat(refused.path("code").asString()).isEqualTo("request.account_blocked");
+        assertThat(refused.path("params").isEmpty()).isTrue();
+    }
+
+    private HttpResponse<String> googleSignIn(String sub, String email) throws Exception {
+        Map<String, String> attempt = start();
+        return call("POST", SignInController.CALLBACK, null, Map.of("attemptToken", attempt.get("token"), "state",
+                attempt.get("state"), "code", "stand-in." + sub + "." + email));
     }
 
     @Test

@@ -1,6 +1,7 @@
 package io.github.gmshield.accounts.service;
 
 import io.github.gmshield.shared.service.ApiProblem;
+import java.time.Instant;
 import java.util.Map;
 
 /**
@@ -66,6 +67,12 @@ public final class AccountProblems {
     /** The account is blocked: a password sign-in with the right password, or a Google sign-in, is refused. */
     public static final ApiProblem ACCOUNT_BLOCKED =
             ApiProblem.of(403, ApiProblem.CATEGORY_REQUEST, "account_blocked", "Account blocked");
+
+    /** {@link #ACCOUNT_BLOCKED} with {@code params.until} (Story 9.8), for who proved that the account is theirs. */
+    static ApiProblem accountBlocked(Instant until) {
+        return ACCOUNT_BLOCKED.withParams(Map.<String, Object>of("until", until.toString()));
+    }
+
     /**
      * A Google sign-in (Story 8.2 part B) at an address Google does not host (neither Gmail nor Workspace), where an
      * active or unconfirmed password account is: nothing is linked or created, and the attempt is over.

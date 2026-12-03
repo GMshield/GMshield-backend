@@ -3042,6 +3042,26 @@ and nothing else).
   - Rolling back: the frontend first (it requires contract 1.83.0), then the backend (no migration). Blocked accounts then
     stay blocked, with no route to unblock them, until this backend is deployed again. Deploy the backend before the
     frontend.
+- **Automatic blocks (`accounts` and `limits`, Story 9.8, public contract 1.84.0).** An ordinary, active account that keeps
+  pushing past the limits is blocked for 24 hours, without an administrator.
+  - Counted per account in Redis (`gmshield:limit:events:<kind>:<account>`): `limit` (refused for file size, storage, pages
+    or questions), `upload` (`upload.format_refused` or `ingestion.file_unreadable`) and `rate` (minutes refused by the
+    account's own rate). A stored file or photo set counts once per kind, and a minute once. A new file refused before its
+    upload exists has no id, so each such attempt counts. A full disk, an unreadable account and the address rate do not
+    count. The thresholds and windows are the `GMSHIELD_BLOCK_*` settings.
+  - `AbuseEvents` counts after the caller's transaction, whether it commits or rolls back. A failure of Redis or of the
+    block is logged (`limit.event_failed`), and the request keeps its answer.
+  - `AccountBlocks.blockAutomatically` changes the state, the row in `account_block` (V68) and the audit entry
+    (`account.blocked_automatically`, no actor) in one transaction; the sessions end after it. The row has its own seal,
+    which includes the account's seal version: an edited, deleted or older row never ends a block.
+  - The end is audited as `account.block_ended` with no actor. A sign-in does it on the spot, and a sweep does it every
+    minute (`GMSHIELD_BLOCK_SWEEP_EVERY`). The counters then start again, as after an unblock.
+  - `PUT /api/v1/administration/blocks/{accountId}/permanent` removes the end (`account.block_kept`, 204) with the guards of
+    Story 9.7. Already permanent: 204, nothing written. Any other state: `request.account_not_eligible` (409).
+  - A refused sign-in's `request.account_blocked` has `params.until` while the block has an end, only for who proved the
+    account is theirs. An item of the accounts list has `automaticBlock`, or null.
+  - Rolling back: the frontend first (it requires contract 1.84.0), then the backend. An earlier backend sees a plain
+    blocked account, with no end, that an administrator can unblock. Deploy the backend before the frontend.
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.
@@ -3152,6 +3172,10 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_LIMIT_SERVER_DISK_PERCENT` | new uploads are refused, for every account, from this share of the file store's disk used (default `85`, 1 to 100) |
 | `GMSHIELD_RATE_ACCOUNT_PER_MINUTE` | requests to `/api/v1` per minute of one account (Story 9.4; default `600`, at least 6; test mode 1000000) |
 | `GMSHIELD_RATE_ADDRESS_PER_MINUTE` | requests to `/api/v1` per minute from one visitor address (default `1200`, at least 6; test mode 1000000) |
+| `GMSHIELD_BLOCK_LIMIT_COUNT`, `GMSHIELD_BLOCK_LIMIT_WINDOW` | actions refused by a limit that block an ordinary account for 24 hours, and within how long (Story 9.8; default `20` in `24h`; test mode 1000000) |
+| `GMSHIELD_BLOCK_UPLOAD_COUNT`, `GMSHIELD_BLOCK_UPLOAD_WINDOW` | the same for rejected files (default `10` in `24h`; test mode 1000000) |
+| `GMSHIELD_BLOCK_RATE_COUNT`, `GMSHIELD_BLOCK_RATE_WINDOW` | the same for minutes with a request refused by the account's rate (default `10` in `1h`; test mode 1000000) |
+| `GMSHIELD_BLOCK_SWEEP_EVERY` | how often the automatic blocks that are due are ended (default `1m`) |
 | `GMSHIELD_SESSION_RENEW_AFTER` | when the frontend renews a token (default `15m`; Spring durations such as `20s`, `15m`, `PT15M`) |
 | `GMSHIELD_SESSION_OVERLAP` | how long the previous token still serves after a renewal (default `60s`) |
 | `GMSHIELD_SESSION_IDLE_TIMEOUT` | a session ends after this long without a call (default `24h`) |

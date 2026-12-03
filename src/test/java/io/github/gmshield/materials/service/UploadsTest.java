@@ -65,6 +65,7 @@ class UploadsTest {
     private UploadSweep sweep;
     /** The ingestion starts the completions asked for: the version's id and the upload's. */
     private final List<UUID[]> started = new java.util.ArrayList<>();
+    private final List<UUID> rejected = new java.util.ArrayList<>();
 
     @BeforeEach
     void wire() {
@@ -77,7 +78,8 @@ class UploadsTest {
                         beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class)),
                 beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class),
                 (version, upload) -> started.add(new UUID[] {version.id(), upload.id()}), TestMaterials.NO_RECORDS,
-                TestMaterials.NO_PROPOSALS, TestLimits.none());
+                TestMaterials.NO_PROPOSALS, TestLimits.none(),
+                TestLimits.rejectedFiles(rejected::add));
         sweep = new UploadSweep(uploads, materials, service, beans.getBeanProvider(PlatformTransactionManager.class),
                 beans.getBeanProvider(Clock.class));
     }
@@ -143,6 +145,8 @@ class UploadsTest {
         assertThat(materials.materials).isEmpty();
         assertThat(files.fileExists(owner, id)).isFalse();
         assertThat(storedFiles()).isEmpty();
+        // Story 9.8: counted as a rejected file.
+        assertThat(rejected).containsExactly(row.versionId());
     }
 
     @Test
@@ -338,7 +342,8 @@ class UploadsTest {
                 beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class),
                 (version, upload) -> {
                     throw new IllegalStateException("jobs down");
-                }, TestMaterials.NO_RECORDS, TestMaterials.NO_PROPOSALS, TestLimits.none());
+                }, TestMaterials.NO_RECORDS, TestMaterials.NO_PROPOSALS, TestLimits.none(),
+                TestLimits.noEvents());
         byte[] content = pdf(MIB);
         UUID id = create(content.length, "book.pdf");
         patch(id, 0, content);
@@ -367,6 +372,8 @@ class UploadsTest {
         assertThat(files.fileExists(owner, id)).isFalse();
         assertThatThrownBy(() -> as(owner, () -> service.head(id))).satisfies(problem("request.not_found", 404));
         assertThat(started).isEmpty();
+        // Story 9.8: not a rejected file.
+        assertThat(rejected).isEmpty();
     }
 
     // --- expiry and removal ---

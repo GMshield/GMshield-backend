@@ -1,6 +1,7 @@
 package io.github.gmshield.administration.web;
 
 import io.github.gmshield.accounts.service.AccountList;
+import io.github.gmshield.accounts.service.AutomaticBlock;
 import io.github.gmshield.administration.service.AccountReads;
 import io.github.gmshield.administration.service.ServerReads;
 import io.swagger.v3.oas.annotations.Operation;
@@ -37,8 +38,30 @@ class DashboardController {
         this.server = server;
     }
 
+    @Schema(name = "AutomaticBlockEvent", requiredProperties = {"at", "limit"})
+    record BlockEvent(
+            @Schema(description = "When it happened") Instant at,
+            @Schema(description = "The limit that refused it: file_size, storage, pages or questions; null when the"
+                    + " block's kind is not limit", nullable = true, example = "storage") String limit) {
+    }
+
+    @Schema(name = "AutomaticBlock", requiredProperties = {"kind", "count", "events", "startedAt", "endsAt"})
+    record Block(
+            @Schema(description = "limit (refused by a limit), upload (rejected files) or rate (requests over the"
+                    + " account's rate)", example = "limit") String kind,
+            @Schema(description = "How many events were counted", example = "20") long count,
+            @Schema(description = "The last 10 events, oldest first") List<BlockEvent> events,
+            @Schema(description = "When the account was blocked") Instant startedAt,
+            @Schema(description = "When the block ends by itself") Instant endsAt) {
+
+        static Block of(AutomaticBlock block) {
+            return block == null ? null : new Block(block.kind(), block.count(), block.events().stream()
+                    .map(event -> new BlockEvent(event.at(), event.limit())).toList(), block.startedAt(), block.endsAt());
+        }
+    }
+
     @Schema(name = "AdministrationAccount", requiredProperties = {"id", "username", "tier", "state", "createdAt",
-        "lastActivityAt", "storageBytes", "questions", "costNanos"})
+        "lastActivityAt", "automaticBlock", "storageBytes", "questions", "costNanos"})
     record AccountItem(
             @Schema(description = "The account's id") UUID id,
             @Schema(description = "Its username; null while it is being deleted, and when the account cannot be read",
@@ -50,6 +73,8 @@ class DashboardController {
             @Schema(description = "When it was created") Instant createdAt,
             @Schema(description = "When it last made a signed-in request, stored at most once a minute; null when it made"
                     + " none since contract 1.81.0", nullable = true) Instant lastActivityAt,
+            @Schema(description = "Why and until when it is blocked automatically (contract 1.84.0); null when it is not",
+                    nullable = true) Block automaticBlock,
             @Schema(description = "The bytes it stores, as its storage limit counts them", example = "1048576")
             long storageBytes,
             @Schema(description = "Its questions this month (America/Sao_Paulo)", example = "12") long questions,
@@ -59,8 +84,8 @@ class DashboardController {
         static AccountItem of(AccountReads.Item item) {
             AccountList.Item account = item.account();
             return new AccountItem(account.id(), account.username(), account.tier(), account.state(),
-                    account.createdAt(), account.lastActivityAt(), item.use().storageBytes(), item.use().questions(),
-                    Long.toString(item.use().costNanos()));
+                    account.createdAt(), account.lastActivityAt(), Block.of(account.automaticBlock()),
+                    item.use().storageBytes(), item.use().questions(), Long.toString(item.use().costNanos()));
         }
     }
 

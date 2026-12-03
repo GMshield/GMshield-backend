@@ -26,14 +26,24 @@ public final class TestAccounts {
         return new Accounts(store, vault);
     }
 
-    /** Accounts of which only the sealed tier is read, as {@code tiers} answers it (Story 9.3). */
+    /** Accounts of which only the sealed tier is read, as {@code tiers} answers it (Story 9.3); every one is active. */
     public static Accounts ofTier(Function<UUID, Optional<String>> tiers) {
         return new Accounts(null, io.github.gmshield.vault.service.TestVaults.vault()) {
             @Override
-            public Optional<String> sealedTier(UUID id) {
-                return tiers.apply(id);
+            public Optional<Account> sealed(UUID id) {
+                return tiers.apply(id).map(tier -> new Account(id, tier, Account.STATE_ACTIVE, true, null,
+                        "t@example.test", "t", 1));
             }
         };
+    }
+
+    /** Blocks of which none was made automatically (Story 9.8). */
+    static AccountBlocks noAutomaticBlocks() {
+        AccountBlocks blocks = org.mockito.Mockito.mock(AccountBlocks.class);
+        org.mockito.Mockito.when(blocks.current(org.mockito.ArgumentMatchers.any()))
+                .thenAnswer(call -> call.getArgument(0));
+        org.mockito.Mockito.when(blocks.endOf(org.mockito.ArgumentMatchers.any())).thenReturn(Optional.empty());
+        return blocks;
     }
 
     /** A new ordinary, active account; answers its id. */

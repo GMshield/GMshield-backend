@@ -10,6 +10,8 @@ import io.github.gmshield.administration.service.AuditReads;
 import io.github.gmshield.audit.service.AuditLog;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
+import java.time.Clock;
+import java.time.Duration;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
@@ -21,6 +23,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.support.StaticListableBeanFactory;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
@@ -57,6 +60,12 @@ class FirstAdministratorIntegrationTest {
     private AuditReads reads;
     @Autowired
     private MailStandIn outbox;
+    @Autowired
+    private AutomaticBlocks automatic;
+    @Autowired
+    private ObjectProvider<AccountCounters> counters;
+    @Autowired
+    private ObjectProvider<Clock> clock;
     @Autowired
     private ObjectProvider<PlatformTransactionManager> transactions;
     @Autowired
@@ -166,7 +175,7 @@ class FirstAdministratorIntegrationTest {
         assertThat(blockedBefore.state()).isEqualTo("blocked");
         AuditLog failing = mock(AuditLog.class);
         when(failing.appendBy(any(), any(), any(), any())).thenThrow(new IllegalStateException("no entry"));
-        AccountBlocks broken = new AccountBlocks(accounts, sessions, failing, transactions);
+        AccountBlocks broken = new AccountBlocks(accounts, sessions, failing, automatic, counters, transactions, clock);
 
         assertThatThrownBy(() -> broken.block(actor, active)).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> broken.unblock(actor, blocked)).isInstanceOf(IllegalStateException.class);
@@ -177,6 +186,75 @@ class FirstAdministratorIntegrationTest {
         assertThat(accounts.byId(blocked).orElseThrow().active()).isTrue();
         assertThat(audit.page("account.unblocked", blocked, 0, 5).entries()).singleElement()
                 .satisfies(entry -> assertThat(entry.actorId()).isEqualTo(actor));
+    }
+
+    @Test
+    void aDueBlockEndsOnceByTheSweepAndKeepingItAtTheSameTimeLeavesOneState() throws Exception {
+        UUID actor = administrator();
+        AccountBlocks yesterday = new AccountBlocks(accounts, sessions, audit, automatic, counters, transactions,
+                new StaticListableBeanFactory(java.util.Map.of("clock",
+                        Clock.offset(Clock.systemUTC(), Duration.ofHours(-25)))).getBeanProvider(Clock.class));
+        AutomaticBlock.Reason reason = new AutomaticBlock.Reason("rate", 10, List.of());
+        UUID due = TestAccounts.ordinary(accounts);
+        yesterday.blockAutomatically(due, reason);
+        UUID running = TestAccounts.ordinary(accounts);
+        blocks.blockAutomatically(running, reason);
+        together(6, blocks::endDue);
+        assertThat(accounts.byId(due).orElseThrow().active()).isTrue();
+        assertThat(audit.page("account.block_ended", due, 0, 5).entries()).hasSize(1);
+        assertThat(accounts.byId(running).orElseThrow().state()).isEqualTo("blocked");
+
+        for (int round = 0; round < 10; round++) {
+            UUID both = TestAccounts.ordinary(accounts);
+            yesterday.blockAutomatically(both, reason);
+            List<String> refusals = new CopyOnWriteArrayList<>();
+            CountDownLatch go = new CountDownLatch(1);
+            Thread keep = Thread.ofVirtual().start(() -> {
+                await(go);
+                try {
+                    blocks.keep(actor, both);
+                } catch (ApiException refused) {
+                    refusals.add(refused.problem().code());
+                }
+            });
+            Thread end = Thread.ofVirtual().start(() -> {
+                await(go);
+                blocks.endDue();
+            });
+            go.countDown();
+            keep.join();
+            end.join();
+
+            boolean active = accounts.byId(both).orElseThrow().active();
+            assertThat(refusals).isEqualTo(active ? List.of("request.account_not_eligible") : List.of());
+            assertThat(audit.page("account.block_ended", both, 0, 5).entries()).hasSize(active ? 1 : 0);
+            assertThat(audit.page("account.block_kept", both, 0, 5).entries()).hasSize(active ? 0 : 1);
+            assertThat(jdbc.sql("select count(*) from account_block where account_id = ?").param(both).query(Long.class)
+                    .single()).isZero();
+        }
+    }
+
+    private static void together(int threads, Runnable work) throws InterruptedException {
+        CountDownLatch go = new CountDownLatch(1);
+        List<Thread> started = new ArrayList<>();
+        for (int i = 0; i < threads; i++) {
+            started.add(Thread.ofVirtual().start(() -> {
+                await(go);
+                work.run();
+            }));
+        }
+        go.countDown();
+        for (Thread thread : started) {
+            thread.join();
+        }
+    }
+
+    private static void await(CountDownLatch latch) {
+        try {
+            latch.await();
+        } catch (InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+        }
     }
 
     @Test

@@ -37,6 +37,7 @@ class CrossOwnerRouteGuardTest extends HttpTestSupport {
             "PUT /api/v1/administration/allowlist/{accountId}", "names an account, not an owner's item (Story 9.6)",
             "DELETE /api/v1/administration/allowlist/{accountId}", "names an account, not an owner's item (Story 9.6)",
             "PUT /api/v1/administration/blocks/{accountId}", "names an account, not an owner's item (Story 9.7)",
+            "PUT /api/v1/administration/blocks/{accountId}/permanent", "names an account, not an owner's item (Story 9.8)",
             "DELETE /api/v1/administration/blocks/{accountId}", "names an account, not an owner's item (Story 9.7)",
             "DELETE /api/v1/administration/accounts/{accountId}", "names an account, not an owner's item (Story 9.7)");
 
@@ -64,6 +65,8 @@ class CrossOwnerRouteGuardTest extends HttpTestSupport {
             Map.entry("/api/v1/administration/accounts", "every account, in numbers, behind AdministratorFilter (Story 9.5)"),
             Map.entry("/api/v1/administration/accounts/{accountId}", "deletes an account, behind AdministratorFilter (Story 9.7)"),
             Map.entry("/api/v1/administration/blocks/{accountId}", "who is blocked, behind AdministratorFilter (Story 9.7)"),
+            Map.entry("/api/v1/administration/blocks/{accountId}/permanent",
+                    "makes a block permanent, behind AdministratorFilter (Story 9.8)"),
             Map.entry("/api/v1/administration/allowlist/{accountId}",
                     "who is on the allowlist, behind AdministratorFilter (Story 9.6)"),
             Map.entry("/api/v1/administration/server", "the server, in numbers, behind AdministratorFilter (Story 9.5)"),

@@ -177,8 +177,13 @@ public class Accounts {
      * or cannot be read (its seal or a field fails): no tier may be assumed then.
      */
     public Optional<String> sealedTier(UUID id) {
+        return sealed(id).map(Account::tier);
+    }
+
+    /** The account {@code id}, its seal checked; empty when it is gone or cannot be read, as in {@link #sealedTier}. */
+    public Optional<Account> sealed(UUID id) {
         try {
-            return byId(id).map(Account::tier);
+            return byId(id);
         } catch (IntegrityException unreadable) {
             log.atWarn().addKeyValue("accountId", id).log("account.tier_unreadable");
             return Optional.empty();
@@ -299,6 +304,11 @@ public class Accounts {
     /** The blocked account {@code id} becomes {@code active} (Story 9.7). Otherwise as {@link #block}. */
     Optional<Account> unblock(UUID id, int expectedSealVersion) {
         return changeState(id, expectedSealVersion, Account.STATE_BLOCKED, Account.STATE_ACTIVE, "account.unblocked");
+    }
+
+    /** The blocked account {@code id} stays blocked, at the next seal version (Story 9.8). Otherwise as {@link #block}. */
+    Optional<Account> keepBlocked(UUID id, int expectedSealVersion) {
+        return changeState(id, expectedSealVersion, Account.STATE_BLOCKED, Account.STATE_BLOCKED, "account.block_kept");
     }
 
     private Optional<Account> changeState(UUID id, int expectedSealVersion, String from, String to, String event) {

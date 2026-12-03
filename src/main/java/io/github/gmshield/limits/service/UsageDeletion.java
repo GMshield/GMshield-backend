@@ -1,6 +1,7 @@
 package io.github.gmshield.limits.service;
 
 import io.github.gmshield.library.service.SystemDeletionHandler;
+import io.github.gmshield.limits.data.AbuseEventStore;
 import io.github.gmshield.limits.data.LimitStore;
 import io.github.gmshield.limits.data.UsageStore;
 import io.github.gmshield.shared.service.OwnerContext;
@@ -31,9 +32,12 @@ class UsageDeletion implements SystemDeletionHandler {
 
     private final UsageStore store;
     private final LimitStore limits;
+    private final AbuseEventStore events;
     private final ObjectProvider<PlatformTransactionManager> transactions;
 
-    UsageDeletion(UsageStore store, LimitStore limits, ObjectProvider<PlatformTransactionManager> transactions) {
+    UsageDeletion(UsageStore store, LimitStore limits, AbuseEventStore events,
+                  ObjectProvider<PlatformTransactionManager> transactions) {
+        this.events = events;
         this.store = store;
         this.limits = limits;
         this.transactions = transactions;
@@ -60,6 +64,8 @@ class UsageDeletion implements SystemDeletionHandler {
             return;
         }
         UUID owner = OwnerContext.require();
+        // Story 9.8: its counted events, in Redis. A failure leaves the deletion to its next pass.
+        events.clear(owner);
         int[] removed = new int[3];
         new TransactionTemplate(transactions.getObject()).executeWithoutResult(status -> {
             removed[0] = store.deleteOwner(owner);

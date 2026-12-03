@@ -64,12 +64,12 @@ class UsageLimitsTest {
     @Test
     void aCopyOfASetOfPhotosOverTheSizeOfAFileNeedsOnlyStorageAndDisk() {
         stored = 150 * MB;
-        limits.checkCopy(owner, 150 * MB);
+        limits.checkCopy(owner, 150 * MB, owner);
         stored = 351 * MB;
-        assertProblem(refusal(() -> limits.checkCopy(owner, 150 * MB)), 403, "limit.storage",
+        assertProblem(refusal(() -> limits.checkCopy(owner, 150 * MB, owner)), 403, "limit.storage",
                 Map.of("limit", "storage", "value", 500 * MB, "used", 351 * MB));
         disk = 85;
-        assertProblem(refusal(() -> limits.checkCopy(owner, 1)), 403, "limit.server_storage",
+        assertProblem(refusal(() -> limits.checkCopy(owner, 1, owner)), 403, "limit.server_storage",
                 Map.of("limit", "server_storage", "value", 85L, "used", 85L));
     }
 
