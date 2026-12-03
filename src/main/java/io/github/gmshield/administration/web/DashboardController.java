@@ -115,13 +115,19 @@ class DashboardController {
             @Schema(description = "What is not available of it") long usedBytes) {
     }
 
-    @Schema(name = "AdministrationServer", requiredProperties = {"jobs", "disk", "memory", "costNanos"})
+    @Schema(name = "AdministrationServer", requiredProperties = {"jobs", "disk", "memory", "costNanos", "spendingCeiling",
+        "spendingLevel"})
     record ServerView(
             Jobs jobs,
             @Schema(description = "Null when it cannot be read", nullable = true) Disk disk,
             @Schema(description = "Null when it cannot be read", nullable = true) Memory memory,
             @Schema(description = "The installation's AI cost this month (UTC), in whole nano-dollars",
-                    example = "1234567890") String costNanos) {
+                    example = "1234567890") String costNanos,
+            @Schema(description = "The monthly spending ceiling in US dollar cents (contract 1.86.0); null for none",
+                    nullable = true, example = "5000") Long spendingCeiling,
+            @Schema(description = "How much of the ceiling that cost is (contract 1.86.0): none (no ceiling), normal,"
+                    + " warning (from 80%) or reached (from 100%: every account gets the lightweight model)",
+                    example = "normal") String spendingLevel) {
 
         static ServerView of(ServerReads.State state) {
             return new ServerView(
@@ -129,7 +135,8 @@ class DashboardController {
                     state.disk() == null ? null : new Disk(state.disk().totalBytes(), state.disk().usedBytes(),
                             state.disk().usedPercent()),
                     state.memory() == null ? null : new Memory(state.memory().totalBytes(), state.memory().usedBytes()),
-                    Long.toString(state.costNanos()));
+                    Long.toString(state.spending().costNanos()), state.spending().ceilingCents(),
+                    state.spending().level().code());
         }
     }
 
@@ -168,7 +175,7 @@ class DashboardController {
 
     @GetMapping(path = SERVER, produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "readAdministrationServer", summary = "The installation's jobs, disk, memory and AI cost"
-            + " (contract 1.81.0), for administrators. " + REFUSALS,
+            + " (contract 1.81.0), and the spending ceiling with its level (contract 1.86.0), for administrators. " + REFUSALS,
             parameters = @Parameter(name = AdministratorFilter.SESSION, in = ParameterIn.HEADER,
                     description = "The session token", schema = @Schema(type = "string")))
     ResponseEntity<ServerView> server() {

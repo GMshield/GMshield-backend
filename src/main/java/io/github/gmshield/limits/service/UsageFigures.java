@@ -17,7 +17,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * What accounts and the installation use, in numbers, for administrators (Story 9.5). This month is the one each number
+ * What accounts use, in numbers, for administrators (Story 9.5). This month is the one each number
  * is stored by: Brasília's for questions ({@link UsageLimits#ZONE}), UTC's for money ({@link ModelUsage}).
  */
 @Service
@@ -59,11 +59,6 @@ public class UsageFigures {
         return figures;
     }
 
-    /** The installation's AI cost of this month, in whole nano-dollars. */
-    public long installationCostNanos() {
-        return usage.installationCost(costMonth(now()));
-    }
-
     private long storedBy(UUID account) {
         TransactionTemplate reading = new TransactionTemplate(transactions.getObject());
         reading.setReadOnly(true);
@@ -72,7 +67,8 @@ public class UsageFigures {
         return bytes == null ? 0 : bytes;
     }
 
-    private static LocalDate costMonth(Instant now) {
+    /** The first day of the month that money is stored by. */
+    static LocalDate costMonth(Instant now) {
         return LocalDate.ofInstant(now, ZoneOffset.UTC).withDayOfMonth(1);
     }
 

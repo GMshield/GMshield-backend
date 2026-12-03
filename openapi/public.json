@@ -235,9 +235,20 @@
               "type" : "null"
             } ],
             "description" : "Null when it cannot be read"
+          },
+          "spendingCeiling" : {
+            "description" : "The monthly spending ceiling in US dollar cents (contract 1.86.0); null for none",
+            "example" : 5000,
+            "format" : "int64",
+            "type" : [ "integer", "null" ]
+          },
+          "spendingLevel" : {
+            "description" : "How much of the ceiling that cost is (contract 1.86.0): none (no ceiling), normal, warning (from 80%) or reached (from 100%: every account gets the lightweight model)",
+            "example" : "normal",
+            "type" : "string"
           }
         },
-        "required" : [ "costNanos", "disk", "jobs", "memory" ],
+        "required" : [ "costNanos", "disk", "jobs", "memory", "spendingCeiling", "spendingLevel" ],
         "type" : "object"
       },
       "AdministrationSetting" : {
@@ -4603,6 +4614,17 @@
         "required" : [ "email", "password", "termsAccepted", "username" ],
         "type" : "object"
       },
+      "Spending" : {
+        "properties" : {
+          "ceilingReachedUntil" : {
+            "description" : "While the ceiling is reached, the end of the month (UTC), when it ends by itself; null when it is not reached",
+            "format" : "date-time",
+            "type" : [ "string", "null" ]
+          }
+        },
+        "required" : [ "ceilingReachedUntil" ],
+        "type" : "object"
+      },
       "StoredTurn" : {
         "description" : "A turn of a conversation with its stored events (contract 1.29.0). A turn whose answer is still being written has no done or error event yet: its stream continues after the last sequence",
         "properties" : {
@@ -5181,7 +5203,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.85.0"
+    "version" : "1.86.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
@@ -6468,7 +6490,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "The installation's jobs, disk, memory and AI cost (contract 1.81.0), for administrators. request.not_found (404) for any other account, as for an unknown address. session.required (401) without a session, session.renewal_required (401) when the token must be renewed first",
+        "summary" : "The installation's jobs, disk, memory and AI cost (contract 1.81.0), and the spending ceiling with its level (contract 1.86.0), for administrators. request.not_found (404) for any other account, as for an unknown address. session.required (401) without a session, session.renewal_required (401) when the token must be renewed first",
         "tags" : [ "administration" ]
       }
     },
@@ -14157,6 +14179,62 @@
         },
         "summary" : "Send a pending sign-up's mail again: a fresh link that replaces the old one, or the notice that the address has an account; the answer is the same whatever the account",
         "tags" : [ "sign-up" ]
+      }
+    },
+    "/api/v1/spending" : {
+      "get" : {
+        "operationId" : "getSpending",
+        "parameters" : [ {
+          "description" : "The session token",
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Spending"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "429" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "limit.request_rate: too many requests from this account or this visitor's address (contract 1.80.0). params.limit is request_rate, params.retryAfterSeconds and Retry-After say when to try again; the answer does not say which of the two counts was passed",
+            "headers" : {
+              "Retry-After" : {
+                "description" : "Whole seconds to wait before trying again; the same as params.retryAfterSeconds",
+                "schema" : {
+                  "format" : "int32",
+                  "type" : "integer"
+                }
+              }
+            }
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Whether the installation's monthly spending ceiling is reached, so that every account uses the lightweight model (contract 1.86.0). It names no amount. session.required (401) without a session, session.renewal_required (401) when the token must be renewed first",
+        "tags" : [ "account" ]
       }
     },
     "/api/v1/systems" : {

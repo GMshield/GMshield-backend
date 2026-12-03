@@ -19,6 +19,7 @@ import io.github.gmshield.library.service.SystemDeletionHandler.Going;
 import io.github.gmshield.limits.data.AbuseEventStore.Kind;
 import io.github.gmshield.limits.data.InMemoryAbuseEventStore;
 import io.github.gmshield.limits.data.InMemoryPriceStore;
+import io.github.gmshield.limits.data.InMemorySettingStore;
 import io.github.gmshield.limits.data.InMemoryUsageStore;
 import io.github.gmshield.limits.data.InMemoryUsageStore.AccountMonth;
 import io.github.gmshield.limits.data.PriceRow;
@@ -176,7 +177,8 @@ class ModelCostTest {
                 io.github.gmshield.vault.service.TestVaults.countingPasswordVerifies(
                         new java.util.concurrent.atomic.AtomicInteger()));
         ModelSettings settings = settings("gpt-6.1-terra", "gpt-6-luna");
-        ModelProviders providers = new ModelProviders(settings, accounts, prices(settings, NOW));
+        ModelProviders providers = new ModelProviders(settings, accounts, prices(settings, NOW),
+                SpendingCeilingTest.ceiling(new InMemorySettingStore(), store, NOW));
         assertThatThrownBy(() -> providers.resolve(job())).isInstanceOf(ModelRefused.class)
                 .hasMessage("account_unreadable");
         TestAccounts.ordinary(accounts, owner);
@@ -187,6 +189,51 @@ class ModelCostTest {
 
         prices.rows.remove(InMemoryPriceStore.TERRA);
         assertThatThrownBy(() -> providers.resolve(job())).isInstanceOf(ModelRefused.class).hasMessage("price_missing");
+    }
+
+    /** Story 9.10. */
+    @Test
+    void theReachedCeilingGivesTheLightweightModelToEveryTierUntilTheMonthEndsOrItIsRaised() {
+        Accounts accounts = TestAccounts.over(new InMemoryAccountStore(),
+                io.github.gmshield.vault.service.TestVaults.countingPasswordVerifies(
+                        new java.util.concurrent.atomic.AtomicInteger()));
+        ModelSettings settings = settings("gpt-6.1-terra", "gpt-6-luna");
+        ModelChoice luna = new ModelChoice("azure-openai", "gpt-6-luna", "lightweight");
+        InMemorySettingStore stored = new InMemorySettingStore();
+        Instant end = Instant.parse("2027-01-01T00:00:00Z");
+        ModelProviders providers = providersAt(settings, accounts, stored, NOW);
+        ModelProviders lastInstant = providersAt(settings, accounts, stored, end.minusNanos(1));
+        ModelProviders nextMonth = providersAt(settings, accounts, stored, end);
+        stored.set("spending_ceiling", 1L);
+        store.installationCosts.put(DECEMBER, 10_000_000L);
+
+        assertThatThrownBy(() -> providers.resolve(job())).isInstanceOf(ModelRefused.class)
+                .hasMessage("account_unreadable");
+        TestAccounts.ordinary(accounts, owner);
+        assertThat(providers.resolve(job())).isEqualTo(luna);
+        TestAccounts.allowlist(accounts, owner);
+        assertThat(providers.resolve(job())).isEqualTo(luna);
+        assertThat(lastInstant.resolve(job())).isEqualTo(luna);
+        assertThat(nextMonth.resolve(job())).isEqualTo(TERRA);
+
+        store.installationCosts.put(DECEMBER, 9_999_999L);
+        assertThat(providers.resolve(job())).isEqualTo(TERRA);
+        store.installationCosts.put(DECEMBER, 10_000_000L);
+        stored.set("spending_ceiling", 2L);
+        assertThat(providers.resolve(job())).isEqualTo(TERRA);
+        stored.set("spending_ceiling", 1L);
+        assertThat(providers.resolve(job())).isEqualTo(luna);
+        stored.set("spending_ceiling", null);
+        assertThat(providers.resolve(job())).isEqualTo(TERRA);
+
+        stored.set("spending_ceiling", 1L);
+        prices.rows.removeIf(row -> row.model().equals("gpt-6-luna"));
+        assertThatThrownBy(() -> providers.resolve(job())).isInstanceOf(ModelRefused.class).hasMessage("price_missing");
+    }
+
+    private ModelProviders providersAt(ModelSettings settings, Accounts accounts, InMemorySettingStore stored,
+                                       Instant at) {
+        return new ModelProviders(settings, accounts, prices(settings, at), SpendingCeilingTest.ceiling(stored, store, at));
     }
 
     @Test

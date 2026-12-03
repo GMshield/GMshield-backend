@@ -32,12 +32,15 @@ import io.github.gmshield.vault.service.Binding;
 import io.github.gmshield.vault.service.Vault;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
 import org.assertj.core.groups.Tuple;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -159,6 +162,77 @@ class ConversationIntegrationTest {
                     .param(job).query(String.class).single()).isEqualTo("azure-openai gpt-6.1-terra " + tier);
             claims.report(job, claim.claimId(), claim.grant(), "done", null, null);
         }
+    }
+
+    /** Story 9.10. */
+    @Test
+    void theReachedCeilingGivesAnAllowlistedAccountsNextClaimTheLightweightModelUntilItIsRaised() {
+        UUID owner = TestAccounts.ordinary(accounts);
+        TestAccounts.allowlist(accounts, owner);
+        UUID campaign = as(owner, () -> {
+            library.createStarter(Language.PT_BR);
+            return library.currentCampaign().orElseThrow().id();
+        });
+        readyVersion(owner, campaign);
+
+        spent(9_999_999, 1);
+        assertThat(claimedTier(owner, campaign)).isEqualTo("full");
+        spent(10_000_000, 1);
+        assertThat(claimedTier(owner, campaign)).isEqualTo("lightweight");
+        spent(10_000_000, 2);
+        assertThat(claimedTier(owner, campaign)).isEqualTo("full");
+        assertThat(accounts.sealedTier(owner)).contains("allowlisted");
+    }
+
+    @Test
+    void aClaimWhoseCeilingCannotBeReadFailsAndTheJobStaysOffered() {
+        UUID owner = TestAccounts.ordinary(accounts);
+        TestAccounts.allowlist(accounts, owner);
+        UUID campaign = as(owner, () -> {
+            library.createStarter(Language.PT_BR);
+            return library.currentCampaign().orElseThrow().id();
+        });
+        readyVersion(owner, campaign);
+        UUID job = asked(owner, campaign);
+        spent(10_000_000, 0);
+
+        assertThatThrownBy(() -> claims.claim(job, null, List.of("azure-openai")))
+                .isInstanceOf(IllegalStateException.class).isNotInstanceOf(ApiException.class);
+
+        assertThat(jdbc.sql("select state || ' ' || attempt from job where id = ?").param(job).query(String.class).single())
+                .isEqualTo("offered 0");
+        spent(10_000_000, 1);
+        assertThat(claims.claim(job, null, List.of("azure-openai")).model().tier()).isEqualTo("lightweight");
+    }
+
+    /** Asks a question, claims its job and ends it: the tier of the claim, which the job row names too. */
+    private String claimedTier(UUID owner, UUID campaign) {
+        UUID job = asked(owner, campaign);
+        JobClaims.Claim claim = claims.claim(job, null, List.of("azure-openai"));
+        assertThat(jdbc.sql("select model_id || ' ' || model_tier from job where id = ?").param(job).query(String.class)
+                .single()).isEqualTo(claim.model().model() + " " + claim.model().tier());
+        claims.report(job, claim.claimId(), claim.grant(), "done", null, null);
+        return claim.model().tier();
+    }
+
+    private UUID asked(UUID owner, UUID campaign) {
+        Conversations.Asked asked = OwnerContext.callAs(owner, () -> conversations.ask(campaign, QUESTION));
+        return jdbc.sql("select job_id from turn where id = ?").param(asked.turnId()).query(UUID.class).single();
+    }
+
+    /** This month's cost and the ceiling; a cent is 10,000,000 nano-dollars (Story 9.10). */
+    private void spent(long nanos, long ceilingCents) {
+        jdbc.sql("insert into installation_month_cost (month, cost_nanos) values (?, ?)"
+                + " on conflict (month) do update set cost_nanos = excluded.cost_nanos")
+                .params(LocalDate.now(ZoneOffset.UTC).withDayOfMonth(1), nanos).update();
+        jdbc.sql("insert into setting (name, value, version) values ('spending_ceiling', ?, 1)"
+                + " on conflict (name) do update set value = excluded.value").param(ceilingCents).update();
+    }
+
+    /** The database is shared by every test: no ceiling may stay. */
+    @AfterEach
+    void removeTheCeiling() {
+        jdbc.sql("delete from setting").update();
     }
 
     @Test

@@ -11,7 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * {@code model_call_usage} and the monthly totals in memory, for tests that run without PostgreSQL: one row per call id,
- * undone on rollback.
+ * undone on rollback. The installation's cost can be told to fail.
  */
 public class InMemoryUsageStore implements UsageStore {
 
@@ -22,6 +22,9 @@ public class InMemoryUsageStore implements UsageStore {
     public final Map<UUID, UsageRow> rows = new ConcurrentHashMap<>();
     public final Map<AccountMonth, Long> accountCosts = new ConcurrentHashMap<>();
     public final Map<LocalDate, Long> installationCosts = new ConcurrentHashMap<>();
+
+    /** When true, every reading of the installation's cost fails the way a lost database connection would. */
+    public volatile boolean failing;
 
     @Override
     public boolean insertOnce(UsageRow row) {
@@ -56,6 +59,9 @@ public class InMemoryUsageStore implements UsageStore {
 
     @Override
     public long installationCost(LocalDate month) {
+        if (failing) {
+            throw new IllegalStateException("the costs are unavailable");
+        }
         return installationCosts.getOrDefault(month, 0L);
     }
 

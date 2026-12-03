@@ -209,13 +209,13 @@ class AdministrationDashboardIntegrationTest {
     @Test
     void theInstallationsSpendingIsThisMonths() {
         LocalDate month = LocalDate.now(ZoneOffset.UTC).withDayOfMonth(1);
-        long before = server.state().costNanos();
+        long before = server.state().spending().costNanos();
         for (LocalDate of : List.of(month, month.minusMonths(1))) {
             jdbc.sql("insert into installation_month_cost as total (month, cost_nanos) values (?, 250)"
                     + " on conflict (month) do update set cost_nanos = total.cost_nanos + 250").param(of).update();
         }
 
-        assertThat(server.state().costNanos()).isEqualTo(before + 250);
+        assertThat(server.state().spending().costNanos()).isEqualTo(before + 250);
         assertThat(server.state().disk()).isNotNull();
         assertThat(server.state().memory().totalBytes()).isPositive();
     }

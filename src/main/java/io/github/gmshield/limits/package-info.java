@@ -18,6 +18,8 @@
  * ({@link io.github.gmshield.limits.service.AbuseEvents}).
  * From Story 9.9 an administrator changes the limits, the thresholds and the spending ceiling, audited
  * ({@link io.github.gmshield.limits.service.Settings}).
+ * From Story 9.10 every account gets the lightweight model while this month's cost is at the ceiling
+ * ({@link io.github.gmshield.limits.service.SpendingCeiling}).
  */
 @org.springframework.modulith.ApplicationModule(displayName = "Limits",
         allowedDependencies = {"shared :: service", "accounts :: service", "audit :: service", "jobs :: service", "library :: service"})
