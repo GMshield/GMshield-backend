@@ -22,7 +22,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 /**
  * The limits of ordinary accounts (Story 9.3, AD-18), the one place that counts use and refuses what passes a limit.
- * Reaching a limit is allowed, passing it is not. The tier is read from the sealed account at each check: use is counted
+ * Reaching a limit is allowed, passing it is not. Each check reads the values in force once ({@link Settings}, Story 9.9).
+ * The tier is read from the sealed account at each check: use is counted
  * for both tiers, only an ordinary account is refused, and a missing or unreadable account always is.
  *
  * <p>{@link #checkUpload}, {@link #checkCopy}, {@link #countPages} and {@link #countQuestion} run in the caller's transaction and lock the
@@ -38,7 +39,8 @@ public class UsageLimits {
     public static final ZoneId ZONE = ZoneId.of("America/Sao_Paulo");
     private static final Logger log = LoggerFactory.getLogger(UsageLimits.class);
 
-    private final LimitSettings settings;
+    private final LimitSettings startUp;
+    private final Settings settings;
     private final LimitStore store;
     private final Accounts accounts;
     private final ServerDisk disk;
@@ -47,9 +49,10 @@ public class UsageLimits {
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final ObjectProvider<Clock> clock;
 
-    UsageLimits(LimitSettings settings, LimitStore store, Accounts accounts, ServerDisk disk, AbuseEvents events,
-                ObjectProvider<StoredBytes> stored, ObjectProvider<PlatformTransactionManager> transactions,
+    UsageLimits(LimitSettings startUp, Settings settings, LimitStore store, Accounts accounts, ServerDisk disk,
+                AbuseEvents events, ObjectProvider<StoredBytes> stored, ObjectProvider<PlatformTransactionManager> transactions,
                 ObjectProvider<Clock> clock) {
+        this.startUp = startUp;
         this.settings = settings;
         this.store = store;
         this.accounts = accounts;
@@ -105,25 +108,26 @@ public class UsageLimits {
         Account account = account(owner);
         boolean limited = limited(account);
         int diskUsed = disk.usedPercent();
-        if (diskUsed >= settings.serverDiskPercent()) {
-            throw logged(owner, LimitProblems.SERVER_STORAGE, settings.serverDiskPercent(), diskUsed,
-                    LimitProblems.serverStorage(settings.serverDiskPercent(), diskUsed));
+        if (diskUsed >= startUp.serverDiskPercent()) {
+            throw logged(owner, LimitProblems.SERVER_STORAGE, startUp.serverDiskPercent(), diskUsed,
+                    LimitProblems.serverStorage(startUp.serverDiskPercent(), diskUsed));
         }
         if (!limited) {
             return;
         }
+        Settings.Reading values = settings.read();
         long added = 0;
         for (long length : lengths) {
-            if (newFiles && length > settings.fileBytes()) {
-                throw refused(account, file, LimitProblems.FILE_SIZE, settings.fileBytes(), length,
-                        LimitProblems.fileSize(settings.fileBytes(), length));
+            if (newFiles && length > values.fileBytes()) {
+                throw refused(account, file, values, LimitProblems.FILE_SIZE, values.fileBytes(), length,
+                        LimitProblems.fileSize(values.fileBytes(), length));
             }
             added += length;
         }
         long used = stored.getObject().of(owner);
-        if (used + added > settings.storageBytes()) {
-            throw refused(account, file, LimitProblems.STORAGE, settings.storageBytes(), used,
-                    LimitProblems.storage(settings.storageBytes(), used));
+        if (used + added > values.storageBytes()) {
+            throw refused(account, file, values, LimitProblems.STORAGE, values.storageBytes(), used,
+                    LimitProblems.storage(values.storageBytes(), used));
         }
     }
 
@@ -137,10 +141,11 @@ public class UsageLimits {
         long used = store.pages(owner, month);
         try {
             Account account = account(owner);
-            if (limited(account) && used + pages > settings.pagesPerMonth()) {
-                events.limitRefused(account, LimitProblems.PAGES, versionId);
+            Settings.Reading values = limited(account) ? settings.read() : null;
+            if (values != null && used + pages > values.pagesPerMonth()) {
+                events.limitRefused(account, LimitProblems.PAGES, versionId, values);
                 log.atInfo().addKeyValue("ownerId", owner).addKeyValue("versionId", versionId)
-                        .addKeyValue("limit", LimitProblems.PAGES).addKeyValue("value", settings.pagesPerMonth())
+                        .addKeyValue("limit", LimitProblems.PAGES).addKeyValue("value", values.pagesPerMonth())
                         .addKeyValue("used", used).addKeyValue("pages", pages).log("limit.refused");
                 return PageCount.PAST_LIMIT;
             }
@@ -172,12 +177,12 @@ public class UsageLimits {
 
     private void refusePages(UUID owner, UUID versionId, UUID file, int pages) {
         pagesPast(owner, versionId, pages).ifPresent(past -> {
-            events.limitRefused(past.account(), LimitProblems.PAGES, file);
+            events.limitRefused(past.account(), LimitProblems.PAGES, file, past.values());
             throw past.problem();
         });
     }
 
-    private record PagesPast(Account account, ApiException problem) {
+    private record PagesPast(Account account, Settings.Reading values, ApiException problem) {
     }
 
     /** The refusal of these pages, without counting an event. */
@@ -188,8 +193,13 @@ public class UsageLimits {
         LocalDate today = today();
         long used = store.pages(owner, month(today));
         Account account = account(owner);
-        return limited(account) && used + pages > settings.pagesPerMonth()
-                ? Optional.of(new PagesPast(account, LimitProblems.pages(settings.pagesPerMonth(), used, nextMonth(today))))
+        if (!limited(account)) {
+            return Optional.empty();
+        }
+        Settings.Reading values = settings.read();
+        long allowed = values.pagesPerMonth();
+        return used + pages > allowed
+                ? Optional.of(new PagesPast(account, values, LimitProblems.pages(allowed, used, nextMonth(today))))
                 : Optional.empty();
     }
 
@@ -200,11 +210,13 @@ public class UsageLimits {
         LocalDate today = LocalDate.ofInstant(now, ZONE);
         int used = store.questions(owner, today);
         Account account = account(owner);
-        if (limited(account) && used >= settings.questionsPerDay()) {
+        Settings.Reading values = limited(account) ? settings.read() : null;
+        if (values != null && used >= values.questionsPerDay()) {
+            long allowed = values.questionsPerDay();
             Instant resetsAt = nextDay(today);
             long wait = Math.max(1, Duration.between(now, resetsAt).plusMillis(999).toSeconds());
-            throw refused(account, null, LimitProblems.QUESTIONS, settings.questionsPerDay(), used,
-                    LimitProblems.questions(settings.questionsPerDay(), used, resetsAt, wait));
+            throw refused(account, null, values, LimitProblems.QUESTIONS, allowed, used,
+                    LimitProblems.questions(allowed, used, resetsAt, wait));
         }
         store.addQuestion(owner, today);
     }
@@ -216,10 +228,11 @@ public class UsageLimits {
         reading.setReadOnly(true);
         return reading.execute(status -> {
             LocalDate today = today();
-            return new Usage(!limited(account(owner)), settings.fileBytes(),
-                    new Use(settings.storageBytes(), stored.getObject().of(owner), null),
-                    new Use(settings.pagesPerMonth(), store.pages(owner, month(today)), nextMonth(today)),
-                    new Use(settings.questionsPerDay(), store.questions(owner, today), nextDay(today)));
+            Settings.Reading values = settings.read();
+            return new Usage(!limited(account(owner)), values.fileBytes(),
+                    new Use(values.storageBytes(), stored.getObject().of(owner), null),
+                    new Use(values.pagesPerMonth(), store.pages(owner, month(today)), nextMonth(today)),
+                    new Use(values.questionsPerDay(), store.questions(owner, today), nextDay(today)));
         });
     }
 
@@ -238,8 +251,9 @@ public class UsageLimits {
     }
 
     /** A refusal that counts as an event of the account (Story 9.8). */
-    private ApiException refused(Account account, UUID file, String limit, long value, long used, ApiException problem) {
-        events.limitRefused(account, limit, file);
+    private ApiException refused(Account account, UUID file, Settings.Reading values, String limit, long value,
+                                 long used, ApiException problem) {
+        events.limitRefused(account, limit, file, values);
         return logged(account.id(), limit, value, used, problem);
     }
 

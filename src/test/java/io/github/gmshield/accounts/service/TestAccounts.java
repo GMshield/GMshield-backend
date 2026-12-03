@@ -81,6 +81,11 @@ public final class TestAccounts {
                 new StaticListableBeanFactory().getBeanProvider(Clock.class));
     }
 
+    /** The check of an actor over these accounts, for a test of another package. */
+    public static Administrators administrators(Accounts accounts) {
+        return new Administrators(accounts);
+    }
+
     /** Puts an ordinary account on the allowlist. */
     public static void allowlist(Accounts accounts, UUID id) {
         OwnerContext.runAs(id, () -> accounts.allowlist(id, accounts.byId(id).orElseThrow().sealVersion()).orElseThrow());

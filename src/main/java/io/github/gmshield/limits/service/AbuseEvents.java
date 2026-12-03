@@ -17,7 +17,7 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -39,7 +39,7 @@ public class AbuseEvents {
     private static final Logger log = LoggerFactory.getLogger(AbuseEvents.class);
 
     private final AbuseEventStore store;
-    private final AbuseSettings settings;
+    private final Settings settings;
     private final Accounts accounts;
     private final AccountBlocks blocks;
     private final ObjectProvider<PlatformTransactionManager> transactions;
@@ -47,7 +47,7 @@ public class AbuseEvents {
     /** The accounts being blocked now: a second event of one does not wait for the first, holding its connection. */
     private final Set<UUID> blocking = ConcurrentHashMap.newKeySet();
 
-    AbuseEvents(AbuseEventStore store, AbuseSettings settings, Accounts accounts, AccountBlocks blocks,
+    AbuseEvents(AbuseEventStore store, Settings settings, Accounts accounts, AccountBlocks blocks,
                 ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock) {
         this.store = store;
         this.settings = settings;
@@ -59,30 +59,34 @@ public class AbuseEvents {
 
     /**
      * A limit refused an action of this account, as it was read for that refusal. {@code file} is the file it was about,
-     * counted once; null when nothing identifies it.
+     * counted once; null when nothing identifies it. {@code values} are those that refused it, so the event is judged by the
+     * same reading and needs no second connection while the caller's is still held (many refusals at once would otherwise
+     * wait for each other until the pool gives up).
      */
-    void limitRefused(Account account, String limit, UUID file) {
+    void limitRefused(Account account, String limit, UUID file, Settings.Reading values) {
         String subject = (file == null ? Ids.newId() : file).toString();
         Instant now = now();
-        afterTransaction(Kind.LIMIT, account.id(), () -> counts(account), subject, limit, now);
+        afterTransaction(Kind.LIMIT, account.id(), () -> counts(account) ? Optional.of(values.threshold(Kind.LIMIT)) : Optional.empty(),
+                subject, limit, now);
     }
 
     /** A file of this version (one file or one set of photos) was rejected. */
     public void fileRejected(UUID accountId, UUID versionId) {
         Instant now = now();
-        afterTransaction(Kind.UPLOAD, accountId, () -> counts(accountId), versionId.toString(), null, now);
+        afterTransaction(Kind.UPLOAD, accountId, () -> threshold(Kind.UPLOAD, accountId), versionId.toString(), null, now);
     }
 
     /** The account's own request rate refused a request. */
     void rateRefused(UUID accountId) {
         Instant now = now();
         String minute = Long.toString(now.truncatedTo(ChronoUnit.MINUTES).getEpochSecond() / 60);
-        afterTransaction(Kind.RATE, accountId, () -> !store.counted(Kind.RATE, accountId, minute) && counts(accountId),
-                minute, null, now);
+        afterTransaction(Kind.RATE, accountId, () -> store.counted(Kind.RATE, accountId, minute)
+                ? Optional.empty() : threshold(Kind.RATE, accountId), minute, null, now);
     }
 
-    private void afterTransaction(Kind kind, UUID accountId, BooleanSupplier counts, String subject, String limit,
-                                  Instant now) {
+    /** {@code counts} answers the threshold in force, or nothing for an account that is not counted. */
+    private void afterTransaction(Kind kind, UUID accountId, Supplier<Optional<AbuseSettings.Threshold>> counts,
+                                  String subject, String limit, Instant now) {
         if (!TransactionSynchronizationManager.isSynchronizationActive()) {
             count(kind, accountId, counts, subject, limit, now);
             return;
@@ -95,12 +99,13 @@ public class AbuseEvents {
         });
     }
 
-    private void count(Kind kind, UUID accountId, BooleanSupplier counts, String subject, String limit, Instant now) {
+    private void count(Kind kind, UUID accountId, Supplier<Optional<AbuseSettings.Threshold>> counts, String subject,
+                       String limit, Instant now) {
         try {
-            if (!counts.getAsBoolean()) {
+            AbuseSettings.Threshold threshold = counts.get().orElse(null);
+            if (threshold == null) {
                 return;
             }
-            AbuseSettings.Threshold threshold = settings.of(kind);
             AbuseEventStore.Count counted = store.count(kind, accountId, subject, limit, now, threshold.window(),
                     AutomaticBlock.EVENTS);
             if (counted.added() && counted.total() >= threshold.count()) {
@@ -128,19 +133,19 @@ public class AbuseEvents {
         return account.active() && Account.TIER_ORDINARY.equals(account.tier());
     }
 
-    /** Reads the account in a transaction of its own: the caller's may have only just ended. */
-    private boolean counts(UUID accountId) {
-        return OwnerContext.current().isPresent() ? read(accountId)
-                : OwnerContext.callAs(accountId, () -> read(accountId));
+    /** Reads the account and the threshold in a transaction of its own: the caller's may have only just ended. */
+    private Optional<AbuseSettings.Threshold> threshold(Kind kind, UUID accountId) {
+        return OwnerContext.current().isPresent() ? read(kind, accountId)
+                : OwnerContext.callAs(accountId, () -> read(kind, accountId));
     }
 
-    private boolean read(UUID accountId) {
+    private Optional<AbuseSettings.Threshold> read(Kind kind, UUID accountId) {
         TransactionTemplate reading = new TransactionTemplate(transactions.getObject());
         reading.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
         reading.setReadOnly(true);
-        Optional<Account> account = Objects.requireNonNull(reading.execute(status -> accounts.sealed(accountId)),
+        return Objects.requireNonNull(reading.execute(status -> accounts.sealed(accountId).filter(AbuseEvents::counts)
+                .map(account -> settings.read().threshold(kind))),
                 "a read answers");
-        return account.filter(AbuseEvents::counts).isPresent();
     }
 
     private Instant now() {

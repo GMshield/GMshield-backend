@@ -50,7 +50,7 @@ deletion handler port), `library` (systems,
 campaigns and, from Story 6.1, their Shields, below; it may use `shared` and `vault`), `materials` (materials and the resumable upload of their
 files, below; it may use `shared`, `vault`, `jobs`, `library` and, from Story 9.3, `limits`), `scope` (what a campaign may use, below; it may
 use `shared`, `library`, `materials` and `vault`), `limits` (the model setting and the usage of model calls, below; it may use `shared` and
-`jobs`, from Story 8.7 `library` and from Story 9.2 `accounts`; from Story 9.3 `materials` and `conversations` may use it), `conversations` (a campaign's conversation and its answers, Story 2.4, below; it may use `shared`, `jobs`,
+`jobs`, from Story 8.7 `library`, from Story 9.2 `accounts` and from Story 9.9 `audit`; from Story 9.3 `materials` and `conversations` may use it), `conversations` (a campaign's conversation and its answers, Story 2.4, below; it may use `shared`, `jobs`,
 `scope`, `library`, `vault` and, from Story 9.3, `limits`), `knowledge` (each system's ontology, Story 4.1, and the extracted records, Story 4.2, below; it may
 use `shared`, `vault`, `library` and, from Story 4.2, `materials`, and neither `library` nor `materials` may use it), `artifacts` (what the GM writes and keeps in a campaign, Story 5.1, below; it may use `shared`, `vault`, `library` and `knowledge`) `accounts` (sign-in with Google, accounts and sessions, below; it may use `shared`, `vault`, `audit` and
 `library`), from Story 8.6 part B, `exports` (the export of an account's data, below; it may use `shared`, `vault`,
@@ -3062,6 +3062,25 @@ and nothing else).
     account is theirs. An item of the accounts list has `automaticBlock`, or null.
   - Rolling back: the frontend first (it requires contract 1.84.0), then the backend. An earlier backend sees a plain
     blocked account, with no end, that an administrator can unblock. Deploy the backend before the frontend.
+- **Settings (`limits`, Story 9.9, V69, public contract 1.85.0).** Administrators change the limits of ordinary accounts,
+  the thresholds of automatic blocks and the monthly spending ceiling without a release.
+  - **Value in force:** the row in `setting`, else the start-up setting (`GMSHIELD_LIMIT_*`, `GMSHIELD_BLOCK_*`; the
+    ceiling has none). A changed setting no longer follows its start-up setting. Nothing is cached: each check reads the
+    table once, in the caller's transaction. A row that cannot be a value fails the request (500); no limit is skipped.
+  - **Events:** a limit's refusal is counted by the reading that refused it. A file or a rate reads the account and the
+    threshold in one transaction of its own.
+  - `GET /api/v1/administration/settings` answers each setting's `value`, `defaultValue` and `version` (0 while never
+    changed). `PUT` takes `settings`, a list of `name`, `value` and `version`, and answers the new ones. Units: bytes,
+    counts, seconds (whole minutes), US dollar cents. `server-disk-percent`, the request rates and the models stay start-up
+    settings.
+  - **Save:** one transaction under the lock of tier changes, where the actor is checked again. All changes are made or
+    none, each with one `setting.changed` entry (`name`, `old`, `new`; absent for no ceiling). The value in force writes
+    nothing.
+  - **Refusals:** `request.stale_version` (409, `setting`), judged per setting. `request.invalid` (400, `setting`,
+    `reason`): `not_whole`, `too_small`, `too_large`, `over_storage`, `under_file_size`, `never_reached`.
+  - The ceiling is stored only; Story 9.10 enforces it.
+  - Rolling back: the frontend first (it requires contract 1.85.0), then the backend, which uses the start-up values
+    again. Deploy the backend before the frontend.
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.

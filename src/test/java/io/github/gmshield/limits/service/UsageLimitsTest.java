@@ -9,6 +9,8 @@ import io.github.gmshield.jobs.data.MutableClock;
 import io.github.gmshield.limits.data.InMemoryLimitStore;
 import io.github.gmshield.limits.data.InMemoryLimitStore.AccountDay;
 import io.github.gmshield.limits.data.InMemoryLimitStore.CountedPages;
+import io.github.gmshield.limits.data.InMemorySettingStore;
+import io.github.gmshield.limits.data.SettingRow;
 import io.github.gmshield.shared.data.InMemoryTransactionManager;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.Ids;
@@ -37,8 +39,9 @@ class UsageLimitsTest {
     private Optional<String> tier = Optional.of(Account.TIER_ORDINARY);
     private int disk = 84;
     private long stored;
+    private final InMemorySettingStore values = new InMemorySettingStore();
     private final UsageLimits limits = TestLimits.of(store, id -> tier, () -> disk, id -> stored,
-            new InMemoryTransactionManager(), clock);
+            new InMemoryTransactionManager(), clock, TestLimits.noEvents(), TestLimits.values(values));
 
     @Test
     void aFileAtItsLimitIsAllowedAndOneBytePastItIsRefused() {
@@ -176,6 +179,88 @@ class UsageLimitsTest {
                 new UsageLimits.Use(500 * MB, 3 * MB, null),
                 new UsageLimits.Use(500, 0, Instant.parse("2027-01-01T03:00:00Z")),
                 new UsageLimits.Use(50, 12, Instant.parse("2026-12-04T03:00:00Z"))));
+    }
+
+    @Test
+    void aStoredValueAppliesFromTheNextCheckAndARefusalNamesIt() {
+        for (int question = 1; question <= 50; question++) {
+            limits.countQuestion(owner);
+        }
+        values.set("questions", 51L);
+        limits.countQuestion(owner);
+        assertThat(refusal(() -> limits.countQuestion(owner)).problem().params()).containsEntry("value", 51L);
+
+        stored = 10;
+        values.set("storage", 5L);
+        values.set("file_size", 4L);
+        assertProblem(refusal(() -> limits.checkUpload(owner, List.of(1L))), 403, "limit.storage",
+                Map.of("limit", "storage", "value", 5L, "used", 10L));
+        assertProblem(refusal(() -> limits.checkUpload(owner, List.of(5L))), 413, "limit.file_size",
+                Map.of("limit", "file_size", "value", 4L, "used", 5L));
+        UsageLimits.Usage usage = OwnerContext.callAs(owner, limits::usage);
+        assertThat(usage.fileBytes()).isEqualTo(4);
+        assertThat(usage.storage()).isEqualTo(new UsageLimits.Use(5, 10, null));
+        assertThat(usage.questions().value()).isEqualTo(51);
+    }
+
+    @Test
+    void zeroQuestionsOrPagesRefusesEveryOneButAnAllowlistedAccount() {
+        values.set("questions", 0L);
+        values.set("pages", 0L);
+
+        assertProblem(refusal(() -> limits.countQuestion(owner)), 429, "limit.questions", Map.of("limit", "questions",
+                "value", 0L, "used", 0L, "resetsAt", "2026-12-04T03:00:00Z", "retryAfterSeconds", 1L));
+        assertProblem(refusal(() -> limits.checkPages(owner, null, 1)), 403, "limit.pages", Map.of("limit", "pages",
+                "value", 0L, "used", 0L, "resetsAt", "2027-01-01T03:00:00Z"));
+        assertThat(limits.countPages(owner, Ids.newId(), 1)).isEqualTo(UsageLimits.PageCount.PAST_LIMIT);
+
+        tier = Optional.of(Account.TIER_ALLOWLISTED);
+        limits.countQuestion(owner);
+        assertThat(limits.countPages(owner, Ids.newId(), 1)).isEqualTo(UsageLimits.PageCount.COUNTED);
+    }
+
+    @Test
+    void eachCheckReadsTheValuesOnce() {
+        for (Runnable check : List.<Runnable>of(() -> limits.checkUpload(owner, List.of(1L, 2L)),
+                () -> limits.countQuestion(owner), () -> limits.checkPages(owner, null, 1),
+                () -> limits.countPages(owner, Ids.newId(), 1), () -> limits.checkUpload(owner, List.of(200 * MB)),
+                () -> OwnerContext.runAs(owner, limits::usage))) {
+            values.readings = 0;
+            refusal(check);
+            assertThat(values.readings).isOne();
+        }
+    }
+
+    @Test
+    void unreadableValuesFailTheRequestAndNoLimitIsSkipped() {
+        Runnable[] checks = {() -> limits.checkUpload(owner, List.of(1L)), () -> limits.countQuestion(owner),
+            () -> limits.countPages(owner, Ids.newId(), 1), () -> limits.checkPages(owner, null, 1),
+            () -> limits.pagesFit(owner, Ids.newId(), 1)};
+        values.failing = true;
+        for (Runnable check : checks) {
+            assertThatThrownBy(check::run).isInstanceOf(IllegalStateException.class);
+        }
+        values.failing = false;
+        // A row edited by hand to what is no value of its setting; a later release's setting is nobody's here.
+        values.set("later_setting", 1L);
+        limits.checkUpload(owner, List.of(1L));
+        for (Long bad : new Long[] {null, 0L, 1L << 41}) {
+            values.rows.put("storage", new SettingRow("storage", bad, 1));
+            for (Runnable check : checks) {
+                assertThatThrownBy(check::run).isInstanceOf(IllegalStateException.class);
+            }
+        }
+        assertThat(store.questions).isEmpty();
+        assertThat(store.pages).isEmpty();
+
+        // No limit applies to an allowlisted account: the values are not even read.
+        tier = Optional.of(Account.TIER_ALLOWLISTED);
+        values.failing = true;
+        values.readings = 0;
+        for (Runnable check : checks) {
+            check.run();
+        }
+        assertThat(values.readings).isZero();
     }
 
     @Test

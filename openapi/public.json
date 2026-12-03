@@ -240,6 +240,82 @@
         "required" : [ "costNanos", "disk", "jobs", "memory" ],
         "type" : "object"
       },
+      "AdministrationSetting" : {
+        "properties" : {
+          "defaultValue" : {
+            "description" : "The start-up value; null for no ceiling",
+            "example" : 50,
+            "format" : "int64",
+            "type" : [ "integer", "null" ]
+          },
+          "name" : {
+            "description" : "file_size and storage (bytes), pages and questions (per month, per day), limit_count, upload_count and rate_count, limit_window, upload_window and rate_window (seconds, whole minutes), or spending_ceiling (US dollar cents per month; null: none)",
+            "example" : "questions",
+            "type" : "string"
+          },
+          "value" : {
+            "description" : "The value in force; null for no ceiling",
+            "example" : 60,
+            "format" : "int64",
+            "type" : [ "integer", "null" ]
+          },
+          "version" : {
+            "description" : "How many times it was changed; 0 while never",
+            "example" : 1,
+            "format" : "int64",
+            "type" : "integer"
+          }
+        },
+        "required" : [ "defaultValue", "name", "value", "version" ],
+        "type" : "object"
+      },
+      "AdministrationSettingChange" : {
+        "properties" : {
+          "name" : {
+            "description" : "file_size and storage (bytes), pages and questions (per month, per day), limit_count, upload_count and rate_count, limit_window, upload_window and rate_window (seconds, whole minutes), or spending_ceiling (US dollar cents per month; null: none)",
+            "example" : "questions",
+            "type" : "string"
+          },
+          "value" : {
+            "description" : "The new value, a whole number; null only for no ceiling",
+            "example" : 60,
+            "format" : "int64",
+            "type" : [ "integer", "null" ]
+          },
+          "version" : {
+            "description" : "The version it was read at",
+            "example" : 0,
+            "format" : "int64",
+            "type" : "integer"
+          }
+        },
+        "required" : [ "name", "value", "version" ],
+        "type" : "object"
+      },
+      "AdministrationSettings" : {
+        "properties" : {
+          "settings" : {
+            "items" : {
+              "$ref" : "#/components/schemas/AdministrationSetting"
+            },
+            "type" : "array"
+          }
+        },
+        "required" : [ "settings" ],
+        "type" : "object"
+      },
+      "AdministrationSettingsChange" : {
+        "properties" : {
+          "settings" : {
+            "items" : {
+              "$ref" : "#/components/schemas/AdministrationSettingChange"
+            },
+            "type" : "array"
+          }
+        },
+        "required" : [ "settings" ],
+        "type" : "object"
+      },
       "Artifact" : {
         "description" : "An artifact with its newest version, or one of its versions when asked by number (contract 1.42.0; currentVersion and versions from 1.44.0; conversationId and references from 1.48.0; overrides from 1.50.0; related from 1.51.0; sharedWith and sharedFrom from 1.52.0; shieldId from 1.57.0; ruleCheck from 1.64.0; balanceCheck from 1.66.0)",
         "properties" : {
@@ -5105,7 +5181,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.84.0"
+    "version" : "1.85.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
@@ -6393,6 +6469,126 @@
           }
         },
         "summary" : "The installation's jobs, disk, memory and AI cost (contract 1.81.0), for administrators. request.not_found (404) for any other account, as for an unknown address. session.required (401) without a session, session.renewal_required (401) when the token must be renewed first",
+        "tags" : [ "administration" ]
+      }
+    },
+    "/api/v1/administration/settings" : {
+      "get" : {
+        "operationId" : "readAdministrationSettings",
+        "parameters" : [ {
+          "description" : "The session token",
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AdministrationSettings"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "429" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "limit.request_rate: too many requests from this account or this visitor's address (contract 1.80.0). params.limit is request_rate, params.retryAfterSeconds and Retry-After say when to try again; the answer does not say which of the two counts was passed",
+            "headers" : {
+              "Retry-After" : {
+                "description" : "Whole seconds to wait before trying again; the same as params.retryAfterSeconds",
+                "schema" : {
+                  "format" : "int32",
+                  "type" : "integer"
+                }
+              }
+            }
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Every limit, threshold and the spending ceiling, with the value in force, the default and the version (contract 1.85.0), for administrators. request.not_found (404) for a caller who is not an administrator, as for an unknown address. session.required (401) without a session, session.renewal_required (401) when the token must be renewed first",
+        "tags" : [ "administration" ]
+      },
+      "put" : {
+        "operationId" : "changeAdministrationSettings",
+        "parameters" : [ {
+          "description" : "The session token",
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "schema" : {
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/AdministrationSettingsChange"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/AdministrationSettings"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "429" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "limit.request_rate: too many requests from this account or this visitor's address (contract 1.80.0). params.limit is request_rate, params.retryAfterSeconds and Retry-After say when to try again; the answer does not say which of the two counts was passed",
+            "headers" : {
+              "Retry-After" : {
+                "description" : "Whole seconds to wait before trying again; the same as params.retryAfterSeconds",
+                "schema" : {
+                  "format" : "int32",
+                  "type" : "integer"
+                }
+              }
+            }
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "Changes settings, all of them or none, from the next request on, and answers the new ones (contract 1.85.0), for administrators. A value equal to the one in force writes nothing. request.stale_version (409, params setting) when a setting has left the version named. request.invalid (400) for no change, an unknown setting or one named twice and, with params setting and reason, for a value: not_whole, too_small, too_large, over_storage (a file size over the storage), under_file_size (a storage under the file size) or never_reached (rate_count over the minutes of rate_window). request.not_found (404) for a caller who is not an administrator, as for an unknown address. session.required (401) without a session, session.renewal_required (401) when the token must be renewed first",
         "tags" : [ "administration" ]
       }
     },
