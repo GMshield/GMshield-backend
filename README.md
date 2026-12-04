@@ -3395,7 +3395,9 @@ every query, and the jobs (create and rollback, offer, claims, grants, lapses an
 a flushed Redis, trimming and the ingestion round robin), and the uploads (the stored rows, a multi-part upload
 read back and decrypted, the lease, completion, a refused format and the sweep resumed after each step), and the
 material details (V7's columns and checks, `material_system` within its owner and its cross-owner test, the newest-version
-query and its cursor). `check` compiles them but does not run them. To run the image by hand:
+query and its cursor), and the query GMshield-pipeline's monitor counts failed jobs with (`MonitorJobsSqlIntegrationTest`,
+Story 10.7: the same string as `gmshield_ci/monitor.py` `JOBS_SQL`; change both together). `check` compiles them but
+does not run them. To run the image by hand:
 
 ```sh
 docker network create gm-it
