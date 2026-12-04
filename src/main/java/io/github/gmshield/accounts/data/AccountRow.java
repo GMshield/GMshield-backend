@@ -26,7 +26,7 @@ public record AccountRow(
     public static final String FIRST_RUN_OPEN = "open";
     /** The guidance was skipped, or the sample library opened from it. */
     public static final String FIRST_RUN_SKIPPED = "skipped";
-    /** The guidance was finished, or the account existed before Story 10.5 (V72's default). */
+    /** The user pressed "Fazer a primeira pergunta", or the account existed before Story 10.5 (V72's default). */
     public static final String FIRST_RUN_DONE = "done";
 
     /** A row without a first-run state: {@value #FIRST_RUN_DONE}, as V72 stores for one written without it. */

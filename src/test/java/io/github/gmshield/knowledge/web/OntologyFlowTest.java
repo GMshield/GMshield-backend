@@ -130,7 +130,6 @@ class OntologyFlowTest {
 
     @BeforeEach
     void noFailures() {
-        library.failNextCampaign.set(false);
         knowledge.failNextInsert.set(false);
     }
 

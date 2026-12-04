@@ -130,7 +130,6 @@ class LibraryFlowTest {
     @BeforeEach
     void freshAttempts() {
         attempts.values.clear();
-        library.failNextCampaign.set(false);
     }
 
     /** A signed-up account: its id, its session token. */

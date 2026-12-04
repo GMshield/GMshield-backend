@@ -21,7 +21,7 @@ public record Account(UUID id, String tier, String state, boolean confirmed, Str
     public static final String FIRST_RUN_OPEN = AccountRow.FIRST_RUN_OPEN;
     /** The guidance was skipped, or the sample library opened from it. */
     public static final String FIRST_RUN_SKIPPED = AccountRow.FIRST_RUN_SKIPPED;
-    /** The guidance was finished, or the account existed before Story 10.5. */
+    /** The user pressed "Fazer a primeira pergunta", or the account existed before Story 10.5. */
     public static final String FIRST_RUN_DONE = AccountRow.FIRST_RUN_DONE;
     /** Every first-run state, in the order the guidance goes through them. */
     public static final List<String> FIRST_RUN_STATES = List.of(FIRST_RUN_OPEN, FIRST_RUN_SKIPPED, FIRST_RUN_DONE);

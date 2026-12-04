@@ -44,8 +44,9 @@ class SessionController {
             @Schema(description = "Whether the account accepted the current terms of use and privacy notice (contract"
                     + " 1.87.0); if not, POST /api/v1/account/terms records it") boolean termsAccepted,
             @Schema(description = "The first-run guidance (contract 1.90.0): open while the conversation screens show it"
-                    + " (an account created from Story 10.5 starts so), skipped or done once the user left it, and"
-                    + " done for every account created earlier. PATCH /api/v1/account/preferences changes it",
+                    + " (an account created from Story 10.5 starts so), skipped once the user skipped it or opened the"
+                    + " sample library from it, done once the user pressed its \"Fazer a primeira pergunta\" (and for"
+                    + " every account created before Story 10.5). PATCH /api/v1/account/preferences changes it",
                     allowableValues = {"open", "skipped", "done"}, example = "open") String firstRun) {
     }
 

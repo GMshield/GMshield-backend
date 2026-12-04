@@ -279,6 +279,33 @@ class SignInFlowTest {
     }
 
     @Test
+    void aFirstSignInWhoseAccountInsertFailsKeepsTheAttemptAndARetryCreatesTheSameAccount() throws Exception {
+        String sub = "retry-" + UUID.randomUUID();
+        String username = "retry_" + sub.substring(6, 12);
+        Attempt attempt = start();
+        callback(attempt, code(sub, "retry@example.test"), 200);
+        UUID accountId = attempts.find(vault.tokenHash("sign-in", attempt.token())).orElseThrow().accountId();
+        accounts.failNextInsert.set(true);
+
+        JsonNode problem = complete(attempt.token(), username, true, 500);
+
+        assertThat(problem.path("code").asString()).isEqualTo("server.unexpected");
+        assertThat(problem.toString()).doesNotContain("account insert failed");
+        assertThat(accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub))).isEmpty();
+        assertThat(accounts.rows).doesNotContainKey(accountId);
+        // The attempt, and the account id it holds, are kept for a retry with the same token.
+        assertThat(attempts.values).hasSize(1);
+        assertThat(attempts.find(vault.tokenHash("sign-in", attempt.token())).orElseThrow().accountId()).isEqualTo(accountId);
+
+        String session = complete(attempt.token(), username, true, 200).path("sessionToken").asString();
+
+        assertThat(onlyAccountOf(sub).id()).isEqualTo(accountId);
+        assertThat(me(session).path("id").asString()).isEqualTo(accountId.toString());
+        assertThat(attempts.values).isEmpty();
+        secrets.addAll(List.of(sub, "retry@example.test", username, session));
+    }
+
+    @Test
     void aReturningVisitorWhoseGoogleEmailChangedGetsItUpdatedAndResealed() throws Exception {
         String sub = "moved-" + UUID.randomUUID();
         signUp(sub, "old@example.test", "moved_" + sub.substring(6, 12));

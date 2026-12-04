@@ -12,7 +12,6 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -58,8 +57,6 @@ public class InMemoryLibraryStore implements LibraryStore {
      * row is refused as the database refuses it.
      */
     public volatile java.util.function.Predicate<UUID> shieldHasNotes;
-    /** Set it to make the next campaign insert fail, as a database failure would. */
-    public final AtomicBoolean failNextCampaign = new AtomicBoolean();
 
     @Override
     public synchronized void insertSystem(SystemRow row) {
@@ -156,9 +153,6 @@ public class InMemoryLibraryStore implements LibraryStore {
     @Override
     public synchronized void insertCampaign(CampaignRow row) {
         UUID owner = ownerFor(row.ownerId());
-        if (failNextCampaign.getAndSet(false)) {
-            throw new IllegalStateException("campaign insert failed");
-        }
         SystemRow system = systems.get(row.systemId());
         if (campaigns.containsKey(row.id()) || system == null || !system.ownerId().equals(owner)) {
             throw new IllegalStateException("key or reference refused");

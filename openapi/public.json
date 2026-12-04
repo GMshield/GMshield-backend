@@ -102,7 +102,7 @@
       "AccountPreferences" : {
         "properties" : {
           "firstRun" : {
-            "description" : "The first-run guidance's state to store (contract 1.90.0): open shows it again, skipped or done ends it; absent leaves it as stored",
+            "description" : "The first-run guidance's state to store (contract 1.90.0): open shows it again, skipped when the user skipped it or opened the sample library from it, done when the user pressed its \"Fazer a primeira pergunta\"; absent leaves it as stored",
             "enum" : [ "open", "skipped", "done" ],
             "example" : "skipped",
             "type" : "string"
@@ -2691,7 +2691,7 @@
             "type" : "boolean"
           },
           "firstRun" : {
-            "description" : "The first-run guidance (contract 1.90.0): open while the conversation screens show it (an account created from Story 10.5 starts so), skipped or done once the user left it, and done for every account created earlier. PATCH /api/v1/account/preferences changes it",
+            "description" : "The first-run guidance (contract 1.90.0): open while the conversation screens show it (an account created from Story 10.5 starts so), skipped once the user skipped it or opened the sample library from it, done once the user pressed its \"Fazer a primeira pergunta\" (and for every account created before Story 10.5). PATCH /api/v1/account/preferences changes it",
             "enum" : [ "open", "skipped", "done" ],
             "example" : "open",
             "type" : "string"

@@ -114,7 +114,8 @@ class AccountController {
             @Schema(description = "The theme to store; absent leaves it as stored",
                     allowableValues = {"illustrated", "dark", "light"}, example = "dark") String theme,
             @Schema(description = "The first-run guidance's state to store (contract 1.90.0): open shows it again,"
-                    + " skipped or done ends it; absent leaves it as stored",
+                    + " skipped when the user skipped it or opened the sample library from it, done when the user"
+                    + " pressed its \"Fazer a primeira pergunta\"; absent leaves it as stored",
                     allowableValues = {"open", "skipped", "done"}, example = "skipped") String firstRun) {
     }
 
