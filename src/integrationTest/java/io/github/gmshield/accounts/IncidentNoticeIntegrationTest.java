@@ -46,7 +46,8 @@ import org.springframework.transaction.support.TransactionTemplate;
 @SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
     "gmshield.materials.upload-sweep.enabled=false", "gmshield.materials.version-removal-sweep.enabled=false",
     "gmshield.library.deletion-sweep.enabled=false", "gmshield.exports.sweep.enabled=false",
-    "gmshield.materials.index-retry-sweep.enabled=false", "gmshield.accounts.block-sweep.enabled=false",
+    "gmshield.materials.index-retry-sweep.enabled=false",
+    "gmshield.materials.index-count.enabled=false", "gmshield.accounts.block-sweep.enabled=false",
     "gmshield.accounts.incident-mail.enabled=false", "gmshield.files.dir=${java.io.tmpdir}/gmshield-incident-it"})
 @ActiveProfiles("test-mode")
 class IncidentNoticeIntegrationTest {

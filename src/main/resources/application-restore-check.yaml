@@ -1,0 +1,48 @@
+# The restore check (Story 10.6 part B; GMSHIELD_RESTORE_CHECK, added by GmshieldApplication outside test mode only):
+# a start as any other, Flyway and the ledger's replay included, but without an HTTP listener (GmshieldApplication sets
+# no web server) and without any schedule or fill at start, so nothing but the replay changes the restored data before
+# administration.service.RestoreCheck reads it. The process ends after the check.
+gmshield:
+  accounts:
+    block-sweep:
+      enabled: false
+    incident-mail:
+      enabled: false
+  jobs:
+    sweep:
+      enabled: false
+  materials:
+    upload-sweep:
+      enabled: false
+    version-removal-sweep:
+      enabled: false
+    # Also the index removal retry sweep and the artifacts' index retry sweep.
+    index-retry-sweep:
+      enabled: false
+    # The index count (Story 10.6 part A, jobs.service.IndexCountSchedule): no index.count jobs from a restored copy.
+    index-count:
+      enabled: false
+    warm-up:
+      enabled: false
+  library:
+    # Also the one-shot passes a deletion (the replay's among them) would start: the check finds the account deleting.
+    deletion-sweep:
+      enabled: false
+    campaign-fingerprints:
+      enabled: false
+    warm-up:
+      enabled: false
+  exports:
+    sweep:
+      enabled: false
+  conversations:
+    warm-up:
+      enabled: false
+  knowledge:
+    core-backfill:
+      enabled: false
+# Spring Modulith's moments publish an event every hour from a schedule; nothing here listens, and the check wants no
+# schedule at all.
+spring:
+  autoconfigure:
+    exclude: org.springframework.modulith.moments.autoconfigure.MomentsAutoConfiguration

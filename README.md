@@ -572,7 +572,8 @@ and nothing else).
     that still exists and is not `deleting` (a restore brought it back) `deleting` again with its deletion recorded, as
     at a confirmation (`account.deletion_replayed`). A pending line alone is skipped while its account is `active` (its
     confirmation never committed) and completed with its `confirmed` line once the account is found `deleting` or gone.
-    Outside test mode the backend refuses to start when the folder cannot be written; test mode writes under `/tmp`.
+    Outside test mode the backend refuses to start when the folder cannot be written; test mode writes it under
+    `/var/lib/gmshield/ledger` too (`application-test-mode.yaml`), where the pipeline mounts the staging copy's volume.
   - **Worker**: `index.owner_removal` deletes every point whose `owner` matches (worker README); the worker ships first.
   - Lines `account.deleting`, `account.deletion_requested`, `account.deletion_refused`, `account.removed`,
     `account.ledger_appended`, `account.ledger_replayed`, `account.ledger_pending_skipped`,
@@ -3219,6 +3220,47 @@ and nothing else).
     and its new users start with no campaign, the screens' "no campaign" state). Rolling back: the frontend first, then
     the backend; the earlier backend ignores `first_run`, but creates the starter library again at a first sign-in.
     With the backend stopped, V72's header has the `alter table` that removes the column.
+- **The index count (`jobs`, `materials`, `artifacts`, Story 10.6 part A, V73, internal contract 1.33.0, AD-30).**
+  Qdrant is not backed up, and neither the backend nor the worker could tell that a source's points were lost. Now a
+  recurring count finds every compared source that is short of points and indexes it again through the existing paths.
+  - **Compared sources:** material versions in `ready` or `superseded` whose index is complete: any recipe recorded
+    (the worker's current one or not; the recipe reconcile moves them), no unended `index.change`. And the newest
+    version of each artifact with an `artifact_index` row under the worker's current recipe, no unended index job, and
+    still readable (neither it nor its campaign deleted). Every owner, the reserved sample-library owner too. The
+    modules list them through the port `jobs.service.IndexedSources` (`materials.service.MaterialIndexCount`, kind
+    `version`; `artifacts.service.ArtifactIndexCount`, kind `artifact`), so `jobs` reads no library table.
+  - **Jobs:** `jobs.service.IndexCount` visits each owner with such sources (`StaleIndexes.indexedOwners`,
+    `StaleArtifacts.indexedOwners`), each in a transaction of its own as that owner, so one owner's failure never stops
+    the others. An owner with an unended `index.count` job gets none (`index.count_pending`); otherwise one job per 500
+    sources (ingestion lane), its input `{owner, sources}` kept in `index_count_source` (V73: job, owner, position 0 to
+    499, kind, source id; deleted when the job is done or failed, or with the job row; a cancelled job's rows stay until
+    its job row goes).
+  - **Result:** the worker counts each source's points exactly by owner and source (it writes no point, and creates the
+    index collection when it is missing) and answers `{counts: [{source,
+    passages, records}]}`: the points with no `record_type`, and the record or artifact points. `IndexCount.completed`
+    refuses, as `job.result_invalid` (400) with nothing created, a result that is not one entry per listed source with
+    whole counts of at least 0 (logged as `job.result_invalid`, reason `index.count_invalid`; the claim lapses and the
+    job ends failed once its attempts are used). For each source it then locks the version or artifact as
+    the owner and checks again that it is still complete and that no index job on it ended after the count job was
+    created (`Jobs.endedSince`); otherwise the source is skipped and the next run compares it.
+    - A version is expected to hold one passage point per passage row and one record point per record a records run
+      would read now. Passages short: `IndexChanges.start`; only records short: the records runs again, as
+      `IndexChanges.reconcile` does (when no passages run of the set reports the version's recipe, reconcile replaces
+      the whole set, and the version counts as indexed again). An artifact is expected to hold one point; short:
+      `ArtifactIndexing` starts it again. More points than expected changes nothing, and nothing is removed.
+  - **Failures:** a failed job (`index.store_unavailable` after its retries, `worker.unknown_kind` from a worker before
+    1.33.0) is logged (`index.count_failed`) and its rows deleted; the next run creates a new one. Lines carry ids and
+    counts only. The backend's: `index.count_waiting` (a scheduled run before any recipe), `index.count_no_recipe`,
+    `index.count_pending`, `index.count_jobs_created` (per owner), `index.count_owner_failed`, `index.count_run_failed`,
+    `index.count_created` (per run), `index.count_version`, `index.count_version_skipped`, `index.count_artifact`,
+    `index.count_done`, `index.count_failed`, and `job.result_invalid` (reason `index.count_invalid`). The worker's:
+    `index.count_done`, `index.count_failed`, `index.count_cancelled`.
+  - **Schedule:** `IndexCountSchedule` first runs one minute after the start, then every
+    `GMSHIELD_INDEX_COUNT_EVERY` (24 h), each run on the count's own thread; a run waits until the worker has stated its
+    index recipe. `gmshield.materials.index-count.enabled=false` switches it off (its own switch); the unit and
+    integration tests do.
+  - Deploy order: the worker (it answers `index.count`), then the backend. Rolling back: the backend first, with V73's
+    header (cancel the unended `index.count` jobs, drop the table), then the worker.
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.
@@ -3291,7 +3333,7 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_REDIS_USERNAME` | Redis account (required; `backend` in production) |
 | `GMSHIELD_REDIS_PASSWORD` | Redis password (required, secret) |
 | `GMSHIELD_REDIS_TLS` | `true` (default): TLS verified, chain and host name, against `/run/gmshield/certs/ca.crt`; `false` only in the development setup |
-| `GMSHIELD_VAULT_MASTER_KEY` | 32 random bytes in Base64 (required, secret): wraps every data key. Losing or changing it loses every stored value; no off-server copy exists until Epic 10 |
+| `GMSHIELD_VAULT_MASTER_KEY` | 32 random bytes in Base64 (required, secret): wraps every data key. Losing or changing it loses every stored value; keep a copy off the server (Story 10.6 part B: `INFRASTRUCTURE.md`, "Key copy"): no backup can be read without it |
 | `GMSHIELD_VAULT_INDEX_KEY` | 32 random bytes in Base64 (required, secret, different from the master key): source of the fingerprint and token-hash subkeys |
 | `GMSHIELD_FILES_DIR` | the encrypted file store (default `/var/lib/gmshield/files`, where the pipeline mounts the volume `gmshield-backend-files`) |
 | `GMSHIELD_LEDGER_DIR` | the list of deleted accounts kept outside the backups (Story 8.7; default `/var/lib/gmshield/ledger`, where the pipeline mounts the volume `gmshield-backend-ledger`); outside test mode the backend refuses to start when it cannot write there |
@@ -3312,6 +3354,7 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_UPLOAD_SWEEP_EVERY` | how often unfinished uploads past their 6 hours are discarded (default `10m`) |
 | `GMSHIELD_VERSION_REMOVAL_SWEEP_EVERY` | how often the removals of discarded versions that stopped half way are finished (default `10m`) |
 | `GMSHIELD_INDEX_RETRY_EVERY` | how often the index changes whose job failed get a new job, each run at most 3 times (default `10m`) |
+| `GMSHIELD_INDEX_COUNT_EVERY` | how often each owner's indexed sources are counted in Qdrant and a source short of points is indexed again, the first a minute after the start (default `24h`) |
 | `GMSHIELD_SYSTEM_DELETION_SWEEP_EVERY` | how often the deletions of systems and campaigns that are due are run again, the first right after the start (default `10m`) |
 | `GMSHIELD_EXPORT_SWEEP_EVERY` | how often the data exports still preparing are passed again (a restart, a failure) and those past their time removed, the first right after the start (default `1m`) |
 | `GMSHIELD_EXPORT_KEEP_FOR` | how long a data export is kept after it was asked for; one complete download removes it before (default `24h`, positive) |
@@ -3345,6 +3388,7 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_GUARD_MAILS_PER_DAY` | mails sent in a rolling 24 h before the requests that mail are refused (default `400`, at most 2000; Gmail allows about 500) |
 | `GMSHIELD_GUARD_INCIDENT_MAILS_PER_DAY` | the incident notices' share of that total: their mails wait while the rolling 24 h hold this many mails (default `300`, from 1 to `GMSHIELD_GUARD_MAILS_PER_DAY`) |
 | `GMSHIELD_MODE` | unset, or `test` |
+| `GMSHIELD_RESTORE_CHECK` | the restore check (Story 10.6 part B; outside test mode only, else `setting.invalid` with `GMSHIELD_MODE`): the absolute path of a restored backup's manifest. Set, the backend checks the restored data once and exits (see "Restore check") |
 
 `GMSHIELD_MODE=test` is set only by the pipeline, never in `.gmshield/pipeline.toml`. It uses
 built-in throwaway settings and needs no internet: PostgreSQL at `postgres:5432`, database and
@@ -3364,6 +3408,55 @@ credential in test mode is the fixed, public `gmshield-test-mode-worker-credenti
 worker's test mode also uses. In both modes the
 session timings must be positive with overlap < renew-after < idle ≤ absolute, else `setting.invalid`
 names all four (or only the unreadable ones).
+
+## Restore check
+
+Story 10.6 part B (AD-30, NFR-13): GMshield-pipeline's nightly restore test restores the newest backup into a
+throwaway Postgres and file store, and starts this image there with production's vault keys and
+`GMSHIELD_RESTORE_CHECK=<manifest path>`; the other settings are the throwaway's or dummies (Google, the public
+URL, the two credentials). One setting selects the mode:
+
+- It starts as any start does, Flyway and the ledger's replay at ready included (`AccountDeletion.replay`, with a
+  copy of production's ledger file), but with no HTTP listener (`GmshieldApplication` sets no web server) and with
+  every schedule and fill at start off (`application-restore-check.yaml`; `RestoreCheckProfileTest` fails when a new
+  `gmshield.*.enabled` switch is missing there). Test mode refuses it: its vault keys are random.
+- Then `administration.service.RestoreCheck` runs once and the process exits. The checks do not stop at the first
+  failure, and the first failing one, in this order, gives the exit status. Two are skipped when what they need is
+  missing: with an unreadable manifest (71), the sample and count checks (the read-back and its decryption still run);
+  when the read-back throws (73), the sample and count checks. The ledger check always runs. An exception or error
+  anywhere after the start (the check itself, the context's close) also ends in 70 with its line:
+
+| Exit | Code | Fails when |
+|---|---|---|
+| 0 | | every check passed: line `restore_check.passed` |
+| 70 | `start_failed` | the application did not start (a Flyway error among others), or anything threw after the start; `errorType` names the exception's or error's class |
+| 71 | `manifest_invalid` | the manifest is missing, larger than 64 KiB, or not `{"version": 1, "sample": ...}` |
+| 72 | `sample_missing` | the manifest's `sample` is null (the backup was taken before the sample library was set up), the manifest counts no passage and no file piece (an empty library proves nothing), or the copy has no sample library |
+| 73 | `decrypt_failed` | a passage (text or place) or a piece of a stored file of the sample library does not decrypt, or is missing; also when the library cannot be read at all (a database or query error: `errorTypes` names its class) |
+| 74 | `count_mismatch` | the passages, the file pieces or the reserved owner (and system, when given) differ from the manifest's |
+| 75 | `replay_missing` | an account the ledger confirms is neither `deleting` nor gone after the replay, or the ledger cannot be read |
+| 78 | | the settings refused the start, as any start (`startup.refused`) |
+
+- **The read** (`SampleLibraryReadBack`, a port of `administration` that `materials` implements as
+  `SampleLibraryDecryption`): as the reserved owner, every passage of the owner by id, 500 at a time, its text and its
+  place decrypted under their bindings; then every piece of every stored file: each `version_file` and each `complete`
+  `upload` of the owner (`OwnerContents`), read and decrypted by `FileStore.readPiece`. Each plaintext is dropped at
+  once; a failure is counted, never thrown. GMshield-pipeline's backup writes the manifest's counts with the same
+  definitions: `count(*)` of `passage` and the sum of `piece_count` over those two tables, for the owner of
+  `sample_library` (`RestoreCheckIntegrationTest.PIPELINE_SAMPLE_SQL` holds the pipeline's exact query and checks it
+  against the read-back's counts).
+- **The manifest** (written by the backup, restored with the files): `{"version": 1, "createdAt": ..., "backendImage":
+  ..., "sample": {"ownerId", "systemId", "passages", "filePieces"} | null}`; other keys are ignored.
+- **The line**: one `restore_check.passed` (info) or `restore_check.failed` (error) with `code` and `codes`, the
+  manifest's and the copy's owner, system and counts, the failures' counts, `firstFailedId` (a passage or file id),
+  `ledgerConfirmed`, `replayMissing` and at most 10 `replayMissingIds`, `errorTypes`, and `seconds`: ids, counts and
+  codes only, never a name, an address or any content. The vault logs each failed decryption as
+  `vault.integrity_failed` with ids.
+- Tests: `RestoreCheckTest` (every row with stand-ins, the manifest's forms), `StartupSettingsTest` and
+  `GmshieldApplicationTest` (the setting, its profile, no web server, the start-failed status), and on PostgreSQL
+  `RestoreCheckIntegrationTest` (the profile without web server or schedule, the read-back that matches the
+  pipeline's count query, pages of 2 passages, a moved passage text and a missing piece, no sample library) and `AccountDeletionIntegrationTest` (the ledger check before and
+  after the replay).
 
 ## Build and start
 

@@ -114,6 +114,30 @@ public class InMemoryArtifactIndexStore implements ArtifactIndexStore {
                 .sorted(Comparator.comparing(VersionKey::recordId)).toList();
     }
 
+    @Override
+    public List<VersionKey> indexedUnder(String recipe) {
+        UUID owner = OwnerContext.require();
+        Map<UUID, Integer> newest = new java.util.HashMap<>();
+        versions.rows.values().stream().filter(row -> row.ownerId().equals(owner))
+                .forEach(row -> newest.merge(row.recordId(), row.number(), Math::max));
+        return newest.entrySet().stream()
+                .filter(entry -> ofVersion(entry.getKey(), entry.getValue()).stream()
+                        .anyMatch(row -> recipe.equals(row.recipe())))
+                .map(entry -> new VersionKey(entry.getKey(), entry.getValue()))
+                .sorted(Comparator.comparing(VersionKey::recordId)).toList();
+    }
+
+    /** The owners of every owner with a newest version that a row reports under {@code recipe} (Story 10.6). */
+    public List<UUID> indexedOwners(String recipe) {
+        Map<UUID, ArtifactVersionRow> newest = new java.util.HashMap<>();
+        versions.rows.values().forEach(row -> newest.merge(row.recordId(), row,
+                (left, right) -> left.number() >= right.number() ? left : right));
+        return newest.values().stream()
+                .filter(version -> rows.values().stream().anyMatch(row -> row.recordId().equals(version.recordId())
+                        && row.number() == version.number() && recipe.equals(row.recipe())))
+                .map(ArtifactVersionRow::ownerId).distinct().sorted().toList();
+    }
+
     /** The owners of every owner with a newest version that no row reports under {@code recipe} (StaleArtifacts). */
     public List<UUID> staleOwners(String recipe) {
         Map<UUID, ArtifactVersionRow> newest = new java.util.HashMap<>();

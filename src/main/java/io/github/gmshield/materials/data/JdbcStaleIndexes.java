@@ -28,4 +28,12 @@ class JdbcStaleIndexes implements StaleIndexes {
                 .query((rs, row) -> rs.getObject("owner_id", UUID.class))
                 .list();
     }
+
+    @Override
+    public List<UUID> indexedOwners() {
+        return jdbc.getObject().sql("select distinct owner_id from material_version"
+                        + " where state in ('ready', 'superseded') and index_recipe is not null order by owner_id")
+                .query((rs, row) -> rs.getObject("owner_id", UUID.class))
+                .list();
+    }
 }

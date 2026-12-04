@@ -35,7 +35,8 @@ import org.springframework.test.context.ActiveProfiles;
 @SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
     "gmshield.materials.upload-sweep.enabled=false", "gmshield.materials.version-removal-sweep.enabled=false",
     "gmshield.library.deletion-sweep.enabled=false", "gmshield.exports.sweep.enabled=false",
-    "gmshield.materials.index-retry-sweep.enabled=false", "gmshield.limits.questions-per-day=50",
+    "gmshield.materials.index-retry-sweep.enabled=false",
+    "gmshield.materials.index-count.enabled=false", "gmshield.limits.questions-per-day=50",
     "gmshield.files.dir=${java.io.tmpdir}/gmshield-limits-it"})
 @ActiveProfiles("test-mode")
 class RedisRateStoreIntegrationTest {

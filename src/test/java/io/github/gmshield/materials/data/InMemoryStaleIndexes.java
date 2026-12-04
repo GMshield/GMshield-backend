@@ -16,4 +16,9 @@ public class InMemoryStaleIndexes implements StaleIndexes {
     public List<UUID> owners(String recipe) {
         return materials.staleOwners(recipe);
     }
+
+    @Override
+    public List<UUID> indexedOwners() {
+        return materials.indexedOwners();
+    }
 }

@@ -34,7 +34,8 @@ import org.springframework.transaction.PlatformTransactionManager;
  * one transaction with its entry, and of starts at the same time, for two addresses, one grants once. In the same
  * context, the allowlist under its lock (Story 9.6): two removals at once, and a change whose entry fails.
  */
-@SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false"})
+@SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
+    "gmshield.materials.index-count.enabled=false"})
 @ActiveProfiles("test-mode")
 class FirstAdministratorIntegrationTest {
 

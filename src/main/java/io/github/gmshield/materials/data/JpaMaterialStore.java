@@ -815,6 +815,13 @@ class JpaMaterialStore implements MaterialStore {
     }
 
     @Override
+    public List<VersionRow> indexedVersions() {
+        return em().createQuery("select v from MaterialVersion v where v.state in ('ready', 'superseded')"
+                        + " and v.indexRecipe is not null order by v.createdAt, v.id", MaterialVersionEntity.class)
+                .getResultList().stream().map(MaterialVersionEntity::row).toList();
+    }
+
+    @Override
     public List<VersionRow> readyOfCampaign(UUID campaignId) {
         return em().createQuery("select v from MaterialVersion v join Material m on m.id = v.materialId"
                         + " where m.campaignId = :campaign and v.state = :state order by v.createdAt, v.id",
