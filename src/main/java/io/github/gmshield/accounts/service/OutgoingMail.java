@@ -2,7 +2,7 @@ package io.github.gmshield.accounts.service;
 
 /**
  * One mail of accounts (Story 8.1): its kind ({@value #CONFIRMATION}, {@value #ACCOUNT_EXISTS},
- * {@value #GOOGLE_LINKED} (Story 8.2), {@value #RECOVERY} or {@value #RECOVERY_GOOGLE} (Story 8.3), {@value #PASSWORD_CHANGED}, {@value #EMAIL_CHANGE}, {@value #EMAIL_CHANGE_TAKEN} or {@value #EMAIL_CHANGED} (Story 8.4)), the
+ * {@value #GOOGLE_LINKED} (Story 8.2), {@value #RECOVERY} or {@value #RECOVERY_GOOGLE} (Story 8.3), {@value #PASSWORD_CHANGED}, {@value #EMAIL_CHANGE}, {@value #EMAIL_CHANGE_TAKEN} or {@value #EMAIL_CHANGED} (Story 8.4), {@value #INCIDENT} (Story 10.3)), the
  * address, the subject, the plain text and its HTML version, whether its place was reserved already (Story 8.5) (the same words in the shared layout, see
  * {@link AccountMails}), in the visitor's language. Its {@code toString} shows the kind only, never the address or the
  * text (which may hold a link).
@@ -40,6 +40,9 @@ public record OutgoingMail(String kind, String to, String subject, String text, 
     public static final String EMAIL_CHANGE_TAKEN = "email_change_taken";
     /** The notice that the address was changed (Story 8.4 part B), sent to the old address: no link. */
     public static final String EMAIL_CHANGED = "email_changed";
+
+    /** A security-incident notice (Story 10.3), mailed to every confirmed account: no link. */
+    public static final String INCIDENT = "incident";
 
     @Override
     public String toString() {

@@ -122,6 +122,21 @@ public interface AccountStore {
     /** How many accounts {@link #page} has in all. */
     long count(UUID id, String tier, String state);
 
+    /** The highest account id now (Story 10.3: ids are UUID version 7 and sort by creation); empty without accounts. */
+    Optional<UUID> highestId();
+
+    /**
+     * How many confirmed accounts, {@code active} or {@code blocked} as stored, have an id up to {@code upTo} (Story 10.3:
+     * the recipients of an incident notice); the caller checks each seal when it mails.
+     */
+    long countRecipients(UUID upTo);
+
+    /**
+     * The confirmed accounts, {@code active} or {@code blocked} as stored, with an id after {@code after} (null: from the
+     * first) and up to {@code upTo}, by id, at most {@code limit} (Story 10.3); the caller checks each seal.
+     */
+    List<AccountRow> recipientsAfter(UUID after, UUID upTo, int limit);
+
     /** Deletes the row {@code id} (Story 8.7: the end of its deletion; its confirmation link goes with it). */
     boolean delete(UUID id);
 }

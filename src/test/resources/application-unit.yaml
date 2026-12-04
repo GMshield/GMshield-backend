@@ -21,6 +21,9 @@ gmshield:
     # The sweep of automatic blocks (Story 9.8) never runs on its own; the tests call it.
     block-sweep:
       enabled: false
+    # Nor does the round of incident notice mails (Story 10.3); the tests call it.
+    incident-mail:
+      enabled: false
   # A Google client that exists nowhere: outside test mode the unit tests never reach Google.
   google:
     client-id: unit-client.apps.example

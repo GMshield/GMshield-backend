@@ -39,7 +39,11 @@ class CrossOwnerRouteGuardTest extends HttpTestSupport {
             "PUT /api/v1/administration/blocks/{accountId}", "names an account, not an owner's item (Story 9.7)",
             "PUT /api/v1/administration/blocks/{accountId}/permanent", "names an account, not an owner's item (Story 9.8)",
             "DELETE /api/v1/administration/blocks/{accountId}", "names an account, not an owner's item (Story 9.7)",
-            "DELETE /api/v1/administration/accounts/{accountId}", "names an account, not an owner's item (Story 9.7)");
+            "DELETE /api/v1/administration/accounts/{accountId}", "names an account, not an owner's item (Story 9.7)",
+            "POST /api/v1/administration/incident-notice/{noticeId}/mail",
+            "names the installation's incident notice, not an owner's item (Story 10.3)",
+            "DELETE /api/v1/administration/incident-notice/{noticeId}",
+            "names the installation's incident notice, not an owner's item (Story 10.3)");
 
     /** Public paths that no library owner holds, each with its reason: the session filter does not cover them. */
     static final Map<String, String> NOT_OWNER_SCOPED = Map.ofEntries(
@@ -74,6 +78,12 @@ class CrossOwnerRouteGuardTest extends HttpTestSupport {
             Map.entry("/api/v1/administration/settings",
                     "the installation's limits and thresholds, behind AdministratorFilter (Story 9.9)"),
             Map.entry("/api/v1/administration/audit", "the installation's audit log, behind AdministratorFilter (Story 9.1)"),
+            Map.entry("/api/v1/administration/incident-notice",
+                    "the installation's incident notice, behind AdministratorFilter (Story 10.3)"),
+            Map.entry("/api/v1/administration/incident-notice/{noticeId}",
+                    "withdraws the incident notice, behind AdministratorFilter (Story 10.3)"),
+            Map.entry("/api/v1/administration/incident-notice/{noticeId}/mail",
+                    "mails the incident notice, behind AdministratorFilter (Story 10.3)"),
             Map.entry("/api/v1/version", "the build's version, for anyone"));
 
     @Test

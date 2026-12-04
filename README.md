@@ -3116,6 +3116,44 @@ and nothing else).
   - Rolling back: the frontend first (it requires contract 1.87.0), then the
     backend, which writes the draft version again for new accounts; those are asked once the new backend returns. An
     unconfirmed account that signs up again under the rolled-back backend keeps its earlier recorded version.
+- **Security-incident notices (`accounts`, Story 10.3, V70, public contract 1.88.0).** An administrator tells every
+  account about a security incident, on screen and, on request, by mail.
+  - A notice has a pt-BR and an en text, each plain text of 1 to 500 characters with no line break (stripped first). It is
+    never edited: it is withdrawn and another one published. At most one is shown (`incident_notice_shown`, a partial
+    unique index of V70).
+  - `GET /api/v1/incident-notice` (any signed-in account, under `LibraryOwnerFilter`) answers `notice` (id, both texts,
+    `publishedAt`) or null. The frontend shows it as text, never as HTML or a link.
+  - `GET /api/v1/administration/incident-notice` answers the notice published last, shown or withdrawn, with `mail`
+    (`state` `sending`, `waiting`, `finished` or `stopped`; `total`, `sent`, `failed`, `continuesBy`, `startedAt`,
+    `endedAt`) or null when never mailed. `continuesBy` is the earliest time sending goes on; `total` is at least
+    `sent + failed` (an account confirmed after sending started, with an id up to the last one, is mailed too). `POST` (`{textPtBr, textEn, mail}`) publishes it (201). `POST …/{id}/mail`
+    starts the mails (200). `DELETE …/{id}` withdraws it (204; again: 204, not audited).
+  - **Refusals:** `request.invalid` (400, `field` `textPtBr` or `textEn`, `min`, `max`), `request.notice_published` (409)
+    while another one is shown, `request.notice_not_sendable` (409) once mailed or withdrawn, `request.not_found` (404)
+    for an unknown notice and for anyone but an administrator.
+  - **Audit:** `incident.published` (`noticeId`, `mail`), `incident.mail_started` (`noticeId`, `total`),
+    `incident.mail_finished` (no actor; `noticeId`, `total`, `sent`, `failed`), `incident.withdrawn` (`noticeId`,
+    `sent`, `mailStopped`). Each change is one transaction under the lock of tier changes, with the actor checked again;
+    sending and withdrawing lock the notice row first, so the tier lock is never held while a mail is handed over.
+    Never the text; logs carry ids and counts only.
+  - **Mail:** to the confirmed accounts, active or blocked, with an id up to the highest one when sending starts, in the
+    account's stored language; without one, pt-BR followed by en in the same mail (`accounts/mail/incident.*.txt`).
+    `IncidentNotices.sendRound` runs every `GMSHIELD_INCIDENT_MAIL_EVERY` (1 min), on a virtual thread of its own
+    (`IncidentMailSchedule`: never on the scheduler's shared thread; a tick while a round runs is skipped), and hands at most 20 mails straight to
+    the `MailTransport` bean (Gmail's SMTP; test mode's outbox), not through the in-memory queue, so it sees each
+    failure. Each mail is its own transaction under the notice row's lock (`select … for update`): the cursor is stored
+    after each one, a restart goes on from it, and a withdrawal waits for at most one mail. A crash between a handover and
+    its commit can send that one mail twice.
+  - **Limits:** each mail is counted in the guard's day window. It goes out only while the window holds fewer than
+    `GMSHIELD_GUARD_INCIDENT_MAILS_PER_DAY` (300) mails, so 100 of the 400 stay free for the mails of accounts; then
+    sending waits until the window has room (`continuesBy`, not before). A failed delivery gives its place back. No per-address limit applies. The account mails' limits are
+    unchanged.
+  - A failed delivery is retried after a back-off (5 minutes after the first failed round, 30 after the second), so an
+    SMTP outage costs few accounts; after three failed rounds it counts as `failed` and sending moves on. An account deleted, unconfirmed or unreadable meanwhile is skipped and not counted as sent; one whose address
+    changed gets the mail at its current address. Withdrawing stops the mails not sent yet (`stopped`).
+  - Deploy order: the backend, then the frontend. Rolling back: the frontend first (it requires contract 1.88.0), then
+    the backend; the earlier release ignores `incident_notice` (see V70), so nothing is shown or mailed until this one
+    returns, when sending goes on from its cursor.
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.
@@ -3230,6 +3268,7 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_BLOCK_UPLOAD_COUNT`, `GMSHIELD_BLOCK_UPLOAD_WINDOW` | the same for rejected files (default `10` in `24h`; test mode 1000000) |
 | `GMSHIELD_BLOCK_RATE_COUNT`, `GMSHIELD_BLOCK_RATE_WINDOW` | the same for minutes with a request refused by the account's rate (default `10` in `1h`; test mode 1000000) |
 | `GMSHIELD_BLOCK_SWEEP_EVERY` | how often the automatic blocks that are due are ended (default `1m`) |
+| `GMSHIELD_INCIDENT_MAIL_EVERY` | how often a round of an incident notice's mails runs, at most 20 mails each (default `1m`) |
 | `GMSHIELD_SESSION_RENEW_AFTER` | when the frontend renews a token (default `15m`; Spring durations such as `20s`, `15m`, `PT15M`) |
 | `GMSHIELD_SESSION_OVERLAP` | how long the previous token still serves after a renewal (default `60s`) |
 | `GMSHIELD_SESSION_IDLE_TIMEOUT` | a session ends after this long without a call (default `24h`) |
@@ -3239,6 +3278,7 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_GUARD_FORGET_AFTER` | a counter is forgotten this long after its last count, and no wait is longer (default `24h`; 1 ms to 30 days) |
 | `GMSHIELD_GUARD_MAILS_PER_ADDRESS_PER_HOUR` | mails one address gets per hour, notices of a change made exempt (default `3`; at most the day total) |
 | `GMSHIELD_GUARD_MAILS_PER_DAY` | mails sent in a rolling 24 h before the requests that mail are refused (default `400`, at most 2000; Gmail allows about 500) |
+| `GMSHIELD_GUARD_INCIDENT_MAILS_PER_DAY` | the incident notices' share of that total: their mails wait while the rolling 24 h hold this many mails (default `300`, from 1 to `GMSHIELD_GUARD_MAILS_PER_DAY`) |
 | `GMSHIELD_MODE` | unset, or `test` |
 
 `GMSHIELD_MODE=test` is set only by the pipeline, never in `.gmshield/pipeline.toml`. It uses

@@ -80,6 +80,9 @@ gmshield:
     forget-after: ${GMSHIELD_GUARD_FORGET_AFTER:24h}
     mails-per-address-per-hour: ${GMSHIELD_GUARD_MAILS_PER_ADDRESS_PER_HOUR:3}
     mails-per-day: ${GMSHIELD_GUARD_MAILS_PER_DAY:400}
+    # Of the day total, how many mails the incident notices may use (Story 10.3): they wait while the last 24 h hold this
+    # many mails of any kind, so the rest stays free for the mails of accounts. From 1 to mails-per-day.
+    incident-mails-per-day: ${GMSHIELD_GUARD_INCIDENT_MAILS_PER_DAY:300}
   # The frontend's service credential (Story 1.10): every /api/v1 call carries Authorization: Bearer <it>
   # (shared.web.ServiceCredentialFilter). A secret, written by GMshield-pipeline deploy/data-credentials.sh into
   # backend.env and frontend.env. Test mode uses the fixed value in application-test-mode.yaml.
@@ -105,6 +108,9 @@ gmshield:
     ledger-dir: ${GMSHIELD_LEDGER_DIR:/var/lib/gmshield/ledger}
     # How often the automatic blocks whose 24 hours are over end (Story 9.8); a sign-in ends its own account's at once.
     block-sweep-every: ${GMSHIELD_BLOCK_SWEEP_EVERY:1m}
+    # How often a round of an incident notice's mails runs (Story 10.3): at most 20 mails each, within the guard's
+    # incident share of the day total (guard.incident-mails-per-day, above).
+    incident-mail-every: ${GMSHIELD_INCIDENT_MAIL_EVERY:1m}
   # The first administrator (accounts.service.FirstAdministrator, Story 9.1): the email address of the account that becomes
   # an administrator while nobody is one; empty means none. Checked by StartupSettings, in both modes; never logged.
   first-administrator: ${GMSHIELD_FIRST_ADMINISTRATOR:}

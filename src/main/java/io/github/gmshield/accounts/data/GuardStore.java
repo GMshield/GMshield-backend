@@ -74,6 +74,31 @@ public interface GuardStore {
      */
     MailVerdict reserveMail(String subject, Instant now, int perHour, int perDay);
 
+    /**
+     * In one atomic step (Story 10.3: the incident notices' share of the day), drops the mails sent at or before
+     * {@code now - day}; then adds a mail to the day window while it holds fewer than {@code total} mails, and answers the
+     * member it added; otherwise adds nothing and answers when the window will hold fewer than {@code total} again.
+     */
+    Reservation reserveMailBelow(Instant now, int total);
+
+    /** Takes a mail {@link #reserveMailBelow} added out of the day window again (its delivery failed); none, nothing. */
+    void releaseMail(String member);
+
+    /** What {@link #reserveMailBelow} answered: the member added to the day window, or when the window has room. */
+    record Reservation(String member, Instant room) {
+        public static Reservation reserved(String member) {
+            return new Reservation(member, null);
+        }
+
+        public static Reservation waitUntil(Instant room) {
+            return new Reservation(null, room);
+        }
+
+        public boolean isReserved() {
+            return member != null;
+        }
+    }
+
     /** The wait after {@code count} counted attempts: the first wait, doubled for each past the threshold, capped. */
     static Duration waitAfter(long count, Limits limits) {
         long doublings = Math.clamp(count - limits.threshold(), 0, MAX_DOUBLINGS);

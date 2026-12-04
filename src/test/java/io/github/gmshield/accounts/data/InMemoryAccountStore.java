@@ -281,6 +281,34 @@ public class InMemoryAccountStore implements AccountStore {
         return true;
     }
 
+    /** PostgreSQL's order of uuids: by their bytes, unsigned. */
+    static final Comparator<UUID> UUID_ORDER = Comparator
+            .comparing((UUID id) -> id.getMostSignificantBits(), Long::compareUnsigned)
+            .thenComparing(UUID::getLeastSignificantBits, Long::compareUnsigned);
+
+    @Override
+    public Optional<UUID> highestId() {
+        return rows.keySet().stream().max(UUID_ORDER);
+    }
+
+    @Override
+    public long countRecipients(UUID upTo) {
+        return recipients(null, upTo).count();
+    }
+
+    @Override
+    public List<AccountRow> recipientsAfter(UUID after, UUID upTo, int limit) {
+        return recipients(after, upTo).limit(limit).toList();
+    }
+
+    private Stream<AccountRow> recipients(UUID after, UUID upTo) {
+        return rows.values().stream()
+                .filter(row -> (after == null || UUID_ORDER.compare(row.id(), after) > 0)
+                        && UUID_ORDER.compare(row.id(), upTo) <= 0 && row.confirmed()
+                        && ("active".equals(row.state()) || "blocked".equals(row.state())))
+                .sorted(Comparator.comparing(AccountRow::id, UUID_ORDER));
+    }
+
     /** Replaces a stored row as it is, the way a direct database edit would. */
     public void put(AccountRow row) {
         rows.put(row.id(), row);

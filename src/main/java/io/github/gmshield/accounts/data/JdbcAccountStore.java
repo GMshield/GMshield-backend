@@ -30,6 +30,9 @@ class JdbcAccountStore implements AccountStore {
     private static final String MATCHING = " from account where (cast(:id as uuid) is null or id = :id)"
             + " and (cast(:tier as text) is null or tier = :tier) and (cast(:state as text) is null or state = :state)";
 
+    /** The recipients of an incident notice (Story 10.3), as stored, up to {@code :upTo}. */
+    private static final String RECIPIENTS = "id <= :upTo and confirmed and state in ('active', 'blocked')";
+
     /** The lock of tier changes ({@code pg_advisory_xact_lock(int, int)}): the story's number, and one lock. */
     private static final int TIER_LOCK_SPACE = 9001;
     private static final int TIER_LOCK = 1;
@@ -336,6 +339,30 @@ class JdbcAccountStore implements AccountStore {
                 .param("id", id, java.sql.Types.OTHER)
                 .param("tier", tier, java.sql.Types.VARCHAR)
                 .param("state", state, java.sql.Types.VARCHAR);
+    }
+
+    @Override
+    public Optional<UUID> highestId() {
+        // PostgreSQL has no max(uuid); the primary key's index serves this.
+        return jdbc.getObject().sql("select id from account order by id desc limit 1")
+                .query((rs, n) -> rs.getObject("id", UUID.class)).optional();
+    }
+
+    @Override
+    public long countRecipients(UUID upTo) {
+        Long count = jdbc.getObject().sql("select count(*) from account where " + RECIPIENTS)
+                .param("upTo", upTo).query(Long.class).single();
+        return count == null ? 0 : count;
+    }
+
+    @Override
+    public List<AccountRow> recipientsAfter(UUID after, UUID upTo, int limit) {
+        return jdbc.getObject().sql(COLUMNS + "where (cast(:after as uuid) is null or id > :after) and " + RECIPIENTS
+                        + " order by id limit :limit")
+                .param("after", after, java.sql.Types.OTHER)
+                .param("upTo", upTo)
+                .param("limit", limit)
+                .query(JdbcAccountStore::row).list();
     }
 
     @Override

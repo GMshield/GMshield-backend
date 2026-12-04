@@ -140,6 +140,13 @@ public final class AccountProblems {
     public static final ApiProblem ACCOUNT_ALLOWLISTED =
             ApiProblem.of(409, ApiProblem.CATEGORY_REQUEST, "account_allowlisted", "Account on the allowlist");
 
+    /** A security-incident notice is shown already (Story 10.3): withdraw it before publishing another. Nothing changes. */
+    public static final ApiProblem NOTICE_PUBLISHED =
+            ApiProblem.of(409, ApiProblem.CATEGORY_REQUEST, "notice_published", "A notice is published");
+    /** A security-incident notice that was mailed already, or was withdrawn (Story 10.3): nothing is sent. */
+    public static final ApiProblem NOTICE_NOT_SENDABLE =
+            ApiProblem.of(409, ApiProblem.CATEGORY_REQUEST, "notice_not_sendable", "Notice not sendable");
+
     /** No session, an unknown, ended, stale or reused one, or an account that is no longer active. */
     public static final ApiProblem SESSION_REQUIRED =
             ApiProblem.of(401, CATEGORY_SESSION, "required", "Session required");

@@ -1,0 +1,11 @@
+Aviso de segurança do GMshield
+
+Olá, {username}!
+
+A equipe do GMshield publicou este aviso de segurança para todas as contas:
+
+{notice}
+
+O aviso também aparece no topo de cada página do GMshield enquanto estiver publicado. Se tiver dúvidas, responda a este e-mail.
+
+GMshield

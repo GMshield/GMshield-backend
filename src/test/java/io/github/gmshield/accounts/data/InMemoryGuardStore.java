@@ -4,9 +4,11 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
@@ -22,6 +24,8 @@ public class InMemoryGuardStore implements GuardStore {
     public final Map<String, Long> mails = new ConcurrentHashMap<>();
     /** The send times of the day window, oldest first. */
     public final List<Instant> day = new ArrayList<>();
+    /** The incident mails reserved, by member, so a failed delivery can give its place back. */
+    private final Map<String, Instant> reserved = new HashMap<>();
     private final Map<String, Instant> expiries = new ConcurrentHashMap<>();
     private final Clock clock;
 
@@ -107,6 +111,33 @@ public class InMemoryGuardStore implements GuardStore {
         return MailVerdict.RESERVED;
     }
 
+    /** When above 0, the n-th next {@link #reserveMailBelow} fails, as an unreachable Redis would; then it is 0 again. */
+    public volatile int incidentFailureIn;
+
+    @Override
+    public synchronized Reservation reserveMailBelow(Instant now, int total) {
+        if (incidentFailureIn > 0 && --incidentFailureIn == 0) {
+            throw new IllegalStateException("the guard store is unavailable");
+        }
+        day.removeIf(sent -> !sent.isAfter(now.minus(RedisGuardStore.DAY)));
+        if (day.size() < total) {
+            day.add(now);
+            day.sort(null);
+            String member = now.toEpochMilli() + ":" + UUID.randomUUID();
+            reserved.put(member, now);
+            return Reservation.reserved(member);
+        }
+        return Reservation.waitUntil(day.get(day.size() - total).plus(RedisGuardStore.DAY));
+    }
+
+    @Override
+    public synchronized void releaseMail(String member) {
+        Instant at = reserved.remove(member);
+        if (at != null) {
+            day.remove(at);
+        }
+    }
+
     /** Every key held now. */
     public synchronized List<String> keys() {
         List<String> keys = new ArrayList<>(failures.keySet());
@@ -122,7 +153,9 @@ public class InMemoryGuardStore implements GuardStore {
         failures.clear();
         mails.clear();
         day.clear();
+        reserved.clear();
         expiries.clear();
+        incidentFailureIn = 0;
     }
 
     private String live(String key) {

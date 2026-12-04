@@ -12,7 +12,7 @@ import org.springframework.mail.javamail.MimeMessageHelper;
 /**
  * Gmail's SMTP (Story 8.1): {@code smtp.gmail.com:587} with STARTTLS required, authenticated as the sender address
  * with its app password. Each mail is multipart: the plain text and its HTML version, from "{@code from-name}
- * &lt;from&gt;". The sender is built here and is no bean, so no mail health check reaches Gmail. A failure is thrown
+ * &lt;from&gt;". Its JavaMailSender is built here and is no bean, so no mail health check reaches Gmail. A failure is thrown
  * on as Spring's {@code MailException}; {@link QueuedMailer} logs it as {@code mail.failed} by its class only (an SMTP
  * answer can quote the address).
  */

@@ -43,6 +43,10 @@ import org.springframework.stereotype.Service;
  * email change) are refused before any lookup, until the oldest mail leaves the window, and any other mail but a notice
  * is held back.
  *
+ * <p><b>Incident notices</b> (Story 10.3) count toward the same day total, but only while it holds fewer than
+ * {@link GuardSettings#incidentMailsPerDay} (300) mails, so the rest stays free for the mails of accounts; they have no
+ * limit per address ({@link #mayMailIncident}).
+ *
  * <p>A refusal is {@code request.too_many_attempts} or {@code request.mail_limit} (429) with
  * {@code params.retryAfterSeconds}; it comes before anything that reveals an account. Without a client address only the
  * address counters are skipped. Keys hold ids or keyed hashes only, and the log ids, kinds and counts only.
@@ -193,6 +197,33 @@ public class Guard {
         log.atInfo().addKeyValue("kind", kind)
                 .addKeyValue("limit", verdict == GuardStore.MailVerdict.DAY_FULL ? "day" : "address").log("mail.limited");
         return false;
+    }
+
+    /**
+     * Reserves one mail of an incident notice (Story 10.3), in one atomic step: when it may go out, counted toward the day
+     * total, the reservation's member, to give back with {@link #releaseIncidentMail} when the delivery fails; otherwise,
+     * while the day already holds the incident share of mails, when it will have room (logged {@code mail.limited}).
+     */
+    public GuardStore.Reservation mayMailIncident() {
+        GuardStore.Reservation reservation = store.reserveMailBelow(clock.instant(), settings.incidentMailsPerDay());
+        if (!reservation.isReserved()) {
+            log.atInfo().addKeyValue("kind", OutgoingMail.INCIDENT).addKeyValue("limit", "incident_day")
+                    .log("mail.limited");
+        }
+        return reservation;
+    }
+
+    /**
+     * Gives back the place of an incident mail whose delivery failed, so an outage does not use up the day's share. A
+     * failure to give it back is logged and leaves the place counted until the window drops it.
+     */
+    public void releaseIncidentMail(String member) {
+        try {
+            store.releaseMail(member);
+        } catch (RuntimeException failure) {
+            log.atWarn().addKeyValue("kind", OutgoingMail.INCIDENT).addKeyValue("errorType", failure.getClass().getName())
+                    .log("mail.release_failed");
+        }
     }
 
     /** Checks and counts an attempt on its keys, or refuses it with the wait; answers when it was counted. */
