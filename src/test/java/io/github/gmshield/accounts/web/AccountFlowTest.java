@@ -9,6 +9,7 @@ import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
 import io.github.gmshield.accounts.data.InMemoryEmailChangeStore;
 import io.github.gmshield.accounts.service.MailTransport;
+import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.audit.data.AuditRow;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.shared.service.JsonLineLogFormatter;
@@ -146,9 +147,88 @@ class AccountFlowTest {
         assertProblem(call("GET", AccountController.ACCOUNT, null, null), 401, "session.required");
         assertProblem(call("PATCH", AccountController.PREFERENCES, null, Map.of("theme", "dark")), 401,
                 "session.required");
+        assertProblem(call("POST", AccountController.TERMS, null, terms("2026-12-03", true)), 401, "session.required");
         assertProblem(call("POST", AccountController.PASSWORD, null,
                 Map.of("currentPassword", PHRASE, "newPassword", NEW_PHRASE)), 401, "session.required");
         assertProblem(call("GET", AccountController.ACCOUNT, "A".repeat(43), null), 401, "session.required");
+    }
+
+    @Test
+    void theTermsAreAskedAgainAndAcceptingRecordsTheVersionAndTheTimeOnceAndAuditsIt() throws Exception {
+        Active active = activeAccount(username("termos"), address("termos"));
+        // The sign-up above named no version, as a frontend from before contract 1.87.0: the draft.
+        AccountRow before = accounts.findById(active.id()).orElseThrow();
+        assertThat(before.termsVersion()).isEqualTo(SignIn.DRAFT_TERMS_VERSION);
+        assertThat(me(active.session()).path("termsAccepted").asBoolean(true)).isFalse();
+        clock.advance(Duration.ofMinutes(2));
+
+        HttpResponse<String> accepted = call("POST", AccountController.TERMS, active.session(), terms("2026-12-03", true));
+
+        assertThat(accepted.statusCode()).as(accepted.body()).isEqualTo(204);
+        assertThat(accepted.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        AccountRow after = accounts.findById(active.id()).orElseThrow();
+        assertThat(after.termsVersion()).isEqualTo("2026-12-03");
+        assertThat(after.termsAcceptedAt()).isEqualTo(clock.instant());
+        assertThat(after.sealVersion()).isEqualTo(before.sealVersion());
+        assertThat(after.seal()).isEqualTo(before.seal());
+        assertThat(audited("account.terms_accepted", active.id())).containsExactly("{\"termsVersion\":\"2026-12-03\"}");
+        assertThat(me(active.session()).path("termsAccepted").asBoolean()).isTrue();
+
+        // Accepted again: the first time stays, and no second entry.
+        clock.advance(Duration.ofMinutes(2));
+        assertThat(call("POST", AccountController.TERMS, active.session(), terms("2026-12-03", true)).statusCode())
+                .isEqualTo(204);
+        assertThat(accounts.findById(active.id()).orElseThrow()).isEqualTo(after);
+        assertThat(audited("account.terms_accepted", active.id())).hasSize(1);
+    }
+
+    @Test
+    void anAcceptanceThatCannotBeAuditedIsNotRecordedAndATryAgainIs() throws Exception {
+        Active active = activeAccount(username("auditoria"), address("auditoria"));
+        AccountRow before = accounts.findById(active.id()).orElseThrow();
+        audit.failing = true;
+        try {
+            assertProblem(call("POST", AccountController.TERMS, active.session(), terms("2026-12-03", true)), 500,
+                    "server.unexpected");
+        } finally {
+            audit.failing = false;
+        }
+        assertThat(accounts.findById(active.id()).orElseThrow()).isEqualTo(before);
+        assertThat(audited("account.terms_accepted", active.id())).isEmpty();
+
+        assertThat(call("POST", AccountController.TERMS, active.session(), terms("2026-12-03", true)).statusCode())
+                .isEqualTo(204);
+        assertThat(accounts.findById(active.id()).orElseThrow().termsVersion()).isEqualTo("2026-12-03");
+        assertThat(audited("account.terms_accepted", active.id())).hasSize(1);
+    }
+
+    @Test
+    void untickedOrOutdatedTermsRecordNothing() throws Exception {
+        Active active = activeAccount(username("recusa"), address("recusa"));
+        AccountRow before = accounts.findById(active.id()).orElseThrow();
+
+        assertProblem(call("POST", AccountController.TERMS, active.session(), terms("2026-12-03", false)), 400,
+                "request.terms_required");
+        assertProblem(call("POST", AccountController.TERMS, active.session(), Map.of("termsVersion", "2026-12-03")), 400,
+                "request.terms_required");
+        assertProblem(call("POST", AccountController.TERMS, active.session(), Map.of()), 400, "request.terms_required");
+        for (String other : new String[] {SignIn.DRAFT_TERMS_VERSION, "2999-01-01", ""}) {
+            assertProblem(call("POST", AccountController.TERMS, active.session(), terms(other, true)), 409,
+                    "request.terms_outdated");
+        }
+        assertProblem(call("POST", AccountController.TERMS, active.session(), Map.of("termsAccepted", true)), 409,
+                "request.terms_outdated");
+
+        assertThat(accounts.findById(active.id()).orElseThrow()).isEqualTo(before);
+        assertThat(audited("account.terms_accepted", active.id())).isEmpty();
+    }
+
+    private static Map<String, Object> terms(String version, boolean accepted) {
+        return Map.of("termsVersion", version, "termsAccepted", accepted);
+    }
+
+    private JsonNode me(String session) throws Exception {
+        return json(call("GET", SessionController.ME, session, null));
     }
 
     @Test

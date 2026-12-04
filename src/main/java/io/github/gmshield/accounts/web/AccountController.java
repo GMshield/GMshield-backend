@@ -5,6 +5,7 @@ import io.github.gmshield.accounts.service.AccountDeletion;
 import io.github.gmshield.accounts.service.AccountSettings;
 import io.github.gmshield.accounts.service.EmailChange;
 import io.github.gmshield.accounts.service.Sessions;
+import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.ApiProblem;
@@ -50,6 +51,7 @@ class AccountController {
     static final String EMAIL = "/api/v1/account/email";
     static final String EMAIL_CHECK = "/api/v1/account/email/check";
     static final String EMAIL_CONFIRM = "/api/v1/account/email/confirm";
+    static final String TERMS = "/api/v1/account/terms";
     static final String DELETION = "/api/v1/account/deletion";
 
     private final Sessions sessions;
@@ -111,6 +113,14 @@ class AccountController {
                     allowableValues = {"pt-BR", "en"}, example = "en") String language,
             @Schema(description = "The theme to store; absent leaves it as stored",
                     allowableValues = {"illustrated", "dark", "light"}, example = "dark") String theme) {
+    }
+
+    @Schema(name = "AcceptTerms", requiredProperties = {"termsVersion", "termsAccepted"})
+    record AcceptTerms(
+            @Schema(description = "The version of the terms of use and the privacy notice that was shown: their date. Any"
+                    + " but the current one, this example, is request.terms_outdated (409)",
+                    example = SignIn.TERMS_VERSION) String termsVersion,
+            @Schema(description = "The account accepts both") Boolean termsAccepted) {
     }
 
     @Schema(name = "PasswordChange", requiredProperties = {"currentPassword", "newPassword"})
@@ -218,6 +228,21 @@ class AccountController {
         Account account = sessions.account(sessionToken);
         settings.storePreferences(account, request == null ? null : request.language(),
                 request == null ? null : request.theme());
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+    }
+
+    @PostMapping(path = TERMS, consumes = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "acceptTerms", summary = "Accept the current terms of use and privacy notice (contract"
+            + " 1.87.0): the version and the time are recorded; accepted again, the first time stays."
+            + " request.terms_required (400) when not accepted, then request.terms_outdated (409) when the version shown is"
+            + " not the current one; nothing is recorded then. session.required (401) without a session,"
+            + " session.renewal_required (401) when the token must be renewed first",
+            responses = @ApiResponse(responseCode = "204", description = "Accepted"))
+    ResponseEntity<Void> terms(@RequestHeader(name = SessionController.HEADER, required = false) String sessionToken,
+                               @RequestBody(required = false) AcceptTerms request) {
+        Account account = sessions.account(sessionToken);
+        settings.acceptTerms(account, request != null && Boolean.TRUE.equals(request.termsAccepted()),
+                request == null ? null : request.termsVersion());
         return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
     }
 

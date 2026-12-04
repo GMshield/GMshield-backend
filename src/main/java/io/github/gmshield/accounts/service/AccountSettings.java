@@ -6,6 +6,8 @@ import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.ApiProblem;
 import io.github.gmshield.shared.service.OwnerContext;
 import io.github.gmshield.vault.service.Vault;
+import java.time.Clock;
+import java.time.Instant;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -19,7 +21,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * What a signed-in user changes on the Account page (Story 8.4 part A): the stored language and theme, and the password.
+ * What a signed-in user changes on the Account page (Story 8.4 part A): the stored language and theme, and the password;
+ * and the terms accepted again when their version changes (Story 10.2).
  *
  * <p>Preferences: languages {@code pt-BR} and {@code en}, themes {@code illustrated}, {@code dark} and {@code light}; any
  * other value, or a change that names neither, is {@code request.preference_invalid}. They are stored by id, not
@@ -33,12 +36,16 @@ import org.springframework.transaction.support.TransactionTemplate;
  * stored language, else the request's; a notice that cannot be sent is logged as {@code mail.failed} and changes nothing. Story
  * 8.5 limits the tries of the current password: they count on the account's own key of the {@link Guard}, and while
  * it waits a try is {@code request.too_many_attempts} (429) without a password check.
+ *
+ * <p>Accepting the terms: in one transaction, the current version and the time are recorded and
+ * {@code account.terms_accepted} ({@code {termsVersion}}) is audited.
  */
 @Service
 public class AccountSettings {
 
     public static final Set<String> THEMES = Set.of("illustrated", "dark", "light");
     static final String AUDIT_PASSWORD_CHANGED = "account.password_changed";
+    static final String AUDIT_TERMS_ACCEPTED = "account.terms_accepted";
     static final String SESSION_END_REASON = "password_changed";
     private static final Logger log = LoggerFactory.getLogger(AccountSettings.class);
 
@@ -51,10 +58,12 @@ public class AccountSettings {
     private final Vault vault;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final Guard guard;
+    private final Clock clock;
 
     @SuppressWarnings("java:S107") // the collaborators of one flow, each used by it
     AccountSettings(Accounts accounts, PasswordRules passwords, Sessions sessions, AccountMails mails, Mailer mailer,
-                    AuditLog audit, Vault vault, ObjectProvider<PlatformTransactionManager> transactions, Guard guard) {
+                    AuditLog audit, Vault vault, ObjectProvider<PlatformTransactionManager> transactions, Guard guard,
+                    ObjectProvider<Clock> clock) {
         this.accounts = accounts;
         this.passwords = passwords;
         this.sessions = sessions;
@@ -64,6 +73,7 @@ public class AccountSettings {
         this.vault = vault;
         this.transactions = transactions;
         this.guard = guard;
+        this.clock = clock.getIfAvailable(Clock::systemUTC);
     }
 
     /**
@@ -78,6 +88,27 @@ public class AccountSettings {
             throw new ApiException(AccountProblems.PREFERENCE_INVALID);
         }
         accounts.storePreferences(account.id(), language, theme);
+    }
+
+    /**
+     * The signed-in account accepts the terms of use and the privacy notice at the version it was shown (Story 10.2).
+     * Unticked: {@code request.terms_required}; any version but the current one: {@code request.terms_outdated}; nothing
+     * is recorded then. Accepted already: nothing changes, so the first time stays.
+     */
+    public void acceptTerms(Account account, boolean accepted, String termsVersion) {
+        if (!accepted) {
+            throw new ApiException(AccountProblems.TERMS_REQUIRED);
+        }
+        if (!SignIn.TERMS_VERSION.equals(termsVersion)) {
+            throw new ApiException(AccountProblems.TERMS_OUTDATED);
+        }
+        UUID accountId = account.id();
+        Instant now = clock.instant();
+        OwnerContext.runAs(accountId, () -> new TransactionTemplate(transactions.getObject()).executeWithoutResult(status -> {
+            if (accounts.acceptTerms(accountId, SignIn.TERMS_VERSION, now)) {
+                audit.appendBy(accountId, AUDIT_TERMS_ACCEPTED, accountId, Map.of("termsVersion", SignIn.TERMS_VERSION));
+            }
+        }));
     }
 
     /** Changes the password of the signed-in account (see the class) and answers the new session. */

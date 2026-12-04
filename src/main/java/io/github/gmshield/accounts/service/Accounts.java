@@ -119,8 +119,8 @@ public class Accounts {
      * still at its seal version, still has a password hash and no Google id, and is {@code active} or
      * {@code unconfirmed}. The account gets the Google id and its fingerprint at the next seal version, so its other
      * sessions end. An active account keeps its state and password; an unconfirmed one becomes {@code active} and
-     * confirmed and loses its password hash (Google wins over whoever signed the address up), and the caller removes its
-     * link. Empty when another change came first or another account holds the Google id; the caller's transaction must
+     * confirmed and loses its password hash and its accepted terms (Google wins over whoever signed the address up, so its
+     * owner is asked for the terms), and the caller removes its link. Empty when another change came first or another account holds the Google id; the caller's transaction must
      * then end (on PostgreSQL a unique violation leaves it failed).
      */
     Optional<Account> linkGoogle(Account passwordAccount, GoogleIdentity identity) {
@@ -154,7 +154,16 @@ public class Accounts {
         }
         log.atInfo().addKeyValue("accountId", current.id()).addKeyValue("sealVersion", sealVersion)
                 .addKeyValue("outcome", unconfirmed ? "unconfirmed_taken" : "linked").log("account.google_linked");
-        return Optional.of(open(changed));
+        return Optional.of(open(unconfirmed ? withoutTerms(changed) : changed));
+    }
+
+    /**
+     * Records that nobody accepted the terms for an unconfirmed account its owner takes over (Story 10.2); the time stays.
+     * Not for an active account: an acceptance committed since the row was read would be lost.
+     */
+    private AccountRow withoutTerms(AccountRow taken) {
+        store.updateTerms(taken.id(), SignIn.NO_TERMS_VERSION, taken.termsAcceptedAt());
+        return taken.withTerms(SignIn.NO_TERMS_VERSION, taken.termsAcceptedAt());
     }
 
     /** Whether the username is taken, whatever its case. */
@@ -363,7 +372,8 @@ public class Accounts {
         switch (store.insert(row)) {
             case INSERTED -> {
                 log.atInfo().addKeyValue("accountId", id).log("account.created");
-                return new Account(id, row.tier(), row.state(), true, googleId, email, username, sealVersion);
+                return new Account(id, row.tier(), row.state(), true, googleId, email, username, sealVersion, false, null, null,
+                        termsVersion);
             }
             case USERNAME_TAKEN -> throw new ApiException(AccountProblems.USERNAME_TAKEN);
             default -> {
@@ -391,7 +401,8 @@ public class Accounts {
         switch (store.insert(row)) {
             case INSERTED -> {
                 log.atInfo().addKeyValue("accountId", id).log("account.created");
-                return Optional.of(new Account(id, row.tier(), row.state(), false, null, email, username, sealVersion));
+                return Optional.of(new Account(id, row.tier(), row.state(), false, null, email, username, sealVersion, true,
+                        null, null, termsVersion));
             }
             case USERNAME_TAKEN -> throw new ApiException(AccountProblems.USERNAME_TAKEN);
             case EMAIL_TAKEN -> {
@@ -449,8 +460,8 @@ public class Accounts {
      * Replaces the password hash of the account {@code id} (Story 8.3: a recovery) if it is still at
      * {@code expectedSealVersion}, still has a password hash and is {@code active} or {@code unconfirmed}. It is sealed
      * again at the next seal version, so every older recovery link stops working; an unconfirmed account also becomes
-     * {@code active} and confirmed (the link proved the address), and the caller removes its confirmation link. Empty
-     * when the account is gone, in another state, without a password, or another change came first.
+     * {@code active} and confirmed (the link proved the address) and loses its accepted terms, so its owner is asked for
+     * them, and the caller removes its confirmation link. Empty when the account is gone, in another state, without a password, or another change came first.
      *
      * @return the account after the change, and whether it was unconfirmed before it
      */
@@ -476,7 +487,7 @@ public class Accounts {
         }
         log.atInfo().addKeyValue("accountId", id).addKeyValue("sealVersion", sealVersion)
                 .addKeyValue("outcome", unconfirmed ? "confirmed" : "replaced").log("account.password_reset");
-        return Optional.of(new PasswordReset(open(changed), unconfirmed));
+        return Optional.of(new PasswordReset(open(unconfirmed ? withoutTerms(changed) : changed), unconfirmed));
     }
 
     /**
@@ -584,6 +595,18 @@ public class Accounts {
     }
 
     /**
+     * Records that the account {@code id} accepted this version of the terms (Story 10.2), not sealed. False when it had
+     * accepted it already (the first time stays) or is gone.
+     */
+    boolean acceptTerms(UUID id, String termsVersion, Instant acceptedAt) {
+        if (!store.updateTerms(id, termsVersion, acceptedAt)) {
+            return false;
+        }
+        log.atInfo().addKeyValue("accountId", id).addKeyValue("termsVersion", termsVersion).log("account.terms_accepted");
+        return true;
+    }
+
+    /**
      * The account {@code id} becomes {@code deleting} (Story 8.7) if it is still at {@code expectedSealVersion} (any,
      * when empty: the ledger's replay after a restore) and not {@code deleting} already: at the next seal version, its
      * username, email and Google-id fingerprints replaced by its own id (16 bytes, never a keyed fingerprint's 32), so
@@ -627,12 +650,13 @@ public class Accounts {
     }
 
     /**
-     * An unconfirmed account takes a new username and password hash (Story 8.1: a later sign-up of its address): it is
-     * sealed again at the next seal version. Throws {@code request.username_taken} when another account holds the
+     * An unconfirmed account takes a new username, password hash and accepted terms (Story 8.1: a later sign-up of its
+     * address): it is sealed again at the next seal version. Throws {@code request.username_taken} when another account holds the
      * username; empty when the account is no longer unconfirmed or another change came first. The caller's
      * transaction must end when this throws.
      */
-    Optional<Account> retake(Account unconfirmed, String username, String passwordHash) {
+    Optional<Account> retake(Account unconfirmed, String username, String passwordHash, String termsVersion,
+                             Instant termsAcceptedAt) {
         Optional<AccountRow> found = store.findById(unconfirmed.id());
         if (found.isEmpty()) {
             return Optional.empty();
@@ -645,7 +669,7 @@ public class Accounts {
         int sealVersion = checked.sealVersion() + 1;
         byte[] usernameFingerprint = usernameFingerprint(username);
         AccountRow changed = current.withCredentials(vault.encryptText(binding(FIELD_USERNAME, current.id()), username),
-                usernameFingerprint, passwordHash, sealVersion,
+                usernameFingerprint, passwordHash, termsVersion, termsAcceptedAt, sealVersion,
                 seal(current.id(), current.tier(), current.state(), current.googleIdFingerprint(), usernameFingerprint,
                         current.emailFingerprint(), current.confirmed(), sealVersion, passwordHash));
         switch (store.updateCredentials(changed, checked.sealVersion())) {
@@ -692,7 +716,7 @@ public class Accounts {
         String email = vault.decryptText(binding(FIELD_EMAIL, row.id()), row.email());
         String username = vault.decryptText(binding(FIELD_USERNAME, row.id()), row.username());
         return new Account(row.id(), row.tier(), row.state(), row.confirmed(), googleId, email, username, row.sealVersion(),
-                row.passwordHash() != null, row.language(), row.theme());
+                row.passwordHash() != null, row.language(), row.theme(), row.termsVersion());
     }
 
     private void verify(AccountRow row) {

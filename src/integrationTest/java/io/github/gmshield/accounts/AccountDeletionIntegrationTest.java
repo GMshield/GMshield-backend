@@ -12,6 +12,7 @@ import io.github.gmshield.accounts.service.Accounts;
 import io.github.gmshield.accounts.service.DeletionLedger;
 import io.github.gmshield.accounts.service.MailStandIn;
 import io.github.gmshield.accounts.service.Sessions;
+import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.accounts.service.SignUp;
 import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.artifacts.service.Artifacts;
@@ -202,7 +203,7 @@ class AccountDeletionIntegrationTest {
                 .params(a.id(), "account.deletion_requested").query(Long.class).single()).isOne();
         assertThat(jobState(material.jobId())).isEqualTo("cancelled");
         // Sign-up again, at once: the same username and address make a new account.
-        Account again = signUp.signUp(a.username(), a.email(), PHRASE, true, Language.PT_BR, null);
+        Account again = signUp.signUp(a.username(), a.email(), PHRASE, true, SignIn.TERMS_VERSION, Language.PT_BR, null);
         assertThat(again.id()).isNotEqualTo(a.id());
 
         UUID deletionId = deletionOf(a.id());
@@ -367,7 +368,7 @@ class AccountDeletionIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "it-" + prefix + "-" + suffix + "@example.test";
         String username = prefix + "_" + suffix;
-        signUp.signUp(username, email, PHRASE, true, Language.PT_BR, null);
+        signUp.signUp(username, email, PHRASE, true, SignIn.TERMS_VERSION, Language.PT_BR, null);
         Sessions.Grant confirmed = signUp.confirm(link(email), PHRASE);
         UUID id = sessions.account(confirmed.token()).id();
         return new Signed(id, username, email, confirmed.token());

@@ -288,8 +288,8 @@ class AdministrationDashboardFlowTest {
         OwnerContext.runAs(going, () -> TestAccounts.deleting(accountService, going));
         AccountRow row = accounts.findById(going).orElseThrow();
         // Not sealed: the seal still holds, and decrypting the username fails.
-        accounts.put(row.withCredentials(new byte[] {1}, row.usernameFingerprint(), row.passwordHash(), row.sealVersion(),
-                row.seal()));
+        accounts.put(row.withCredentials(new byte[] {1}, row.usernameFingerprint(), row.passwordHash(),
+                row.termsVersion(), row.termsAcceptedAt(), row.sealVersion(), row.seal()));
 
         JsonNode item = json(call("GET", ACCOUNTS + "?state=deleting", session, null), 200).path("items").path(0);
 

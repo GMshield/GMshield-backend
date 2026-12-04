@@ -3,6 +3,7 @@ package io.github.gmshield.accounts.web;
 import io.github.gmshield.accounts.service.Account;
 import io.github.gmshield.accounts.service.AccountProblems;
 import io.github.gmshield.accounts.service.ClientAddress;
+import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.accounts.service.SignUp;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
@@ -57,6 +58,10 @@ class SignUpController {
             @Schema(description = "The email address the confirmation link goes to; at most 254 characters") String email,
             @Schema(description = "12 to 128 characters (code points, in NFC), not known from breaches") String password,
             @Schema(description = "The visitor accepted the terms of use and the privacy notice") Boolean termsAccepted,
+            @Schema(description = "The version of the terms of use and the privacy notice that was shown: their date. One"
+                    + " that is no longer the current one, this example, is request.terms_outdated (409) and nothing is"
+                    + " created. Absent: the draft from before contract 1.87.0", example = SignIn.TERMS_VERSION)
+            String termsVersion,
             @Schema(description = "The interface's language: the mail and the new account's first system and campaign"
                     + " are in it. Optional, pt-BR when absent", allowableValues = {"pt-BR", "en"}, defaultValue = "pt-BR",
                     example = "pt-BR") String language) {
@@ -123,7 +128,8 @@ class SignUpController {
             @RequestHeader(name = ClientAddress.HEADER, required = false) String clientAddress) {
         requireOpen();
         Account answered = signUp.signUp(request.username(), request.email(), request.password(),
-                Boolean.TRUE.equals(request.termsAccepted()), language(request.language()), ClientAddress.of(clientAddress));
+                Boolean.TRUE.equals(request.termsAccepted()), request.termsVersion(), language(request.language()),
+                ClientAddress.of(clientAddress));
         return ResponseEntity.status(HttpStatus.ACCEPTED).cacheControl(CacheControl.noStore())
                 .body(new SignUpAccepted(signUp.pending(answered)));
     }

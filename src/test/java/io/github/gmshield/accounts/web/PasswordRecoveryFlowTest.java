@@ -12,6 +12,7 @@ import io.github.gmshield.accounts.data.InMemoryRecoveryStore;
 import io.github.gmshield.accounts.data.InMemorySessionStore;
 import io.github.gmshield.accounts.service.MailTransport;
 import io.github.gmshield.accounts.service.OutgoingMail;
+import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.audit.data.AuditRow;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.shared.service.JsonLineLogFormatter;
@@ -164,6 +165,8 @@ class PasswordRecoveryFlowTest {
         AccountRow after = accounts.findById(active.id()).orElseThrow();
         assertThat(after.sealVersion()).isEqualTo(before.sealVersion() + 1);
         assertThat(after.state()).isEqualTo("active");
+        assertThat(after.termsVersion()).isEqualTo(before.termsVersion());
+        assertThat(after.termsAcceptedAt()).isEqualTo(before.termsAcceptedAt());
         assertThat(after.passwordHash()).isNotEqualTo(before.passwordHash()).startsWith("$argon2id$");
         // The session the confirmation started is over: it cannot even renew.
         assertThat(meStatus(active.session())).isEqualTo(401);
@@ -237,7 +240,10 @@ class PasswordRecoveryFlowTest {
         String session = json(reset).path("sessionToken").asString();
         secrets.add(session);
         assertThat(me(session).path("id").asString()).isEqualTo(id.toString());
+        // Story 10.2: whoever signed up accepted the terms, not the owner, so the owner is asked.
+        assertThat(me(session).path("termsAccepted").asBoolean(true)).isFalse();
         AccountRow row = accounts.findById(id).orElseThrow();
+        assertThat(row.termsVersion()).isEqualTo(SignIn.NO_TERMS_VERSION);
         assertThat(row.state()).isEqualTo("active");
         assertThat(row.confirmed()).isTrue();
         assertThat(row.sealVersion()).isEqualTo(2);

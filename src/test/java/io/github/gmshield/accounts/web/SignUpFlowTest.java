@@ -25,6 +25,7 @@ import io.github.gmshield.accounts.data.SignInAttemptStore;
 import io.github.gmshield.accounts.data.SignUpPendingStore;
 import io.github.gmshield.accounts.service.MailStandIn;
 import io.github.gmshield.accounts.service.MailTransport;
+import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.audit.data.AuditRow;
 import io.github.gmshield.audit.data.AuditStore;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
@@ -276,7 +277,7 @@ class SignUpFlowTest {
         assertThat(row.sealVersion()).isEqualTo(1);
         assertThat(row.googleId()).isNull();
         assertThat(row.googleIdFingerprint()).isNull();
-        assertThat(row.termsVersion()).isEqualTo("2026-11-16-draft");
+        assertThat(row.termsVersion()).isEqualTo("2026-12-03");
         // Only an Argon2id hash of the password, never the password.
         assertThat(row.passwordHash()).startsWith("$argon2id$v=19$m=19456,t=2,p=1$").doesNotContain(PASSWORD);
         assertThat(vault.passwordMatches(PASSWORD, row.passwordHash())).isTrue();
@@ -566,6 +567,45 @@ class SignUpFlowTest {
         assertProblem(post(SignUpController.SIGN_UP, unticked), 400, "request.terms_required");
         assertProblem(signUp(username("rules"), address("rules"), PASSWORD, "fr"), 400, "request.invalid");
         assertThat(accounts.rows).hasSize(before);
+    }
+
+    @Test
+    void anOlderTermsVersionCreatesNothingAndNoVersionIsTheDraft() throws Exception {
+        String email = address("versao");
+        int before = accounts.rows.size();
+        Map<String, Object> body = body(username("versao"), email, PASSWORD, "pt-BR");
+        for (String older : new String[] {SignIn.DRAFT_TERMS_VERSION, "2999-01-01", ""}) {
+            body.put("termsVersion", older);
+            assertProblem(post(SignUpController.SIGN_UP, body), 409, "request.terms_outdated");
+        }
+        assertThat(accounts.rows).hasSize(before);
+        // Unticked comes first, whatever the version.
+        body.put("termsAccepted", false);
+        assertProblem(post(SignUpController.SIGN_UP, body), 400, "request.terms_required");
+        body.put("termsAccepted", true);
+
+        // A frontend from before contract 1.87.0: the draft, the text it showed.
+        body.remove("termsVersion");
+        assertThat(post(SignUpController.SIGN_UP, body).statusCode()).isEqualTo(202);
+        assertThat(onlyPasswordAccountOf(email).termsVersion()).isEqualTo("2026-11-16-draft");
+    }
+
+    @Test
+    void anUnconfirmedAccountThatSignsUpAgainRecordsTheTermsShownThen() throws Exception {
+        String email = address("renova");
+        Map<String, Object> body = body(username("renova"), email, PASSWORD, "pt-BR");
+        body.remove("termsVersion");
+        assertThat(post(SignUpController.SIGN_UP, body).statusCode()).isEqualTo(202);
+        AccountRow first = onlyPasswordAccountOf(email);
+        clock.advance(Duration.ofMinutes(5));
+
+        body.put("termsVersion", SignIn.TERMS_VERSION);
+        assertThat(post(SignUpController.SIGN_UP, body).statusCode()).isEqualTo(202);
+
+        AccountRow renewed = onlyPasswordAccountOf(email);
+        assertThat(renewed.id()).isEqualTo(first.id());
+        assertThat(renewed.termsVersion()).isEqualTo("2026-12-03");
+        assertThat(renewed.termsAcceptedAt()).isEqualTo(first.termsAcceptedAt().plus(Duration.ofMinutes(5)));
     }
 
     @Test
@@ -1025,6 +1065,7 @@ class SignUpFlowTest {
         body.put("email", email);
         body.put("password", password);
         body.put("termsAccepted", true);
+        body.put("termsVersion", SignIn.TERMS_VERSION);
         body.put("language", language);
         return body;
     }

@@ -456,7 +456,7 @@ class DataExportIntegrationTest {
         assertThat(signIn.callback(started.attemptToken(), URLDecoder.decode(state.group(1), StandardCharsets.UTF_8),
                 "stand-in.export-" + tag + ".export-" + tag + "@example.test", null, Language.PT_BR).session())
                 .isEmpty();
-        Sessions.Grant grant = signIn.complete(started.attemptToken(), "exp_" + tag, true, Language.PT_BR);
+        Sessions.Grant grant = signIn.complete(started.attemptToken(), "exp_" + tag, true, SignIn.TERMS_VERSION, Language.PT_BR);
         return sessions.account(grant.token()).id();
     }
 

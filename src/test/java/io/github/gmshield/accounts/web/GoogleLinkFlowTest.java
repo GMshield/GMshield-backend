@@ -9,6 +9,7 @@ import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.InMemoryAccountConfirmationStore;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
 import io.github.gmshield.accounts.service.MailTransport;
+import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.audit.data.AuditRow;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.shared.service.JsonLineLogFormatter;
@@ -121,6 +122,8 @@ class GoogleLinkFlowTest {
         assertThat(linked.googleIdFingerprint()).isEqualTo(vault.fingerprint("account", "google_id", sub));
         assertThat(linked.passwordHash()).isEqualTo(before.passwordHash());
         assertThat(linked.username()).isEqualTo(before.username());
+        assertThat(linked.termsVersion()).isEqualTo(before.termsVersion());
+        assertThat(linked.termsAcceptedAt()).isEqualTo(before.termsAcceptedAt());
         assertThat(linked.state()).isEqualTo("active");
         assertThat(linked.confirmed()).isTrue();
         assertThat(linked.sealVersion()).isEqualTo(before.sealVersion() + 1);
@@ -205,10 +208,14 @@ class GoogleLinkFlowTest {
         // A language that is not offered is ignored: the notice goes in pt-BR.
         JsonNode answer = callback(code(sub(), email), "fr", 200);
 
-        assertThat(me(sessionOf(answer)).path("id").asString()).isEqualTo(before.id().toString());
+        JsonNode me = me(sessionOf(answer));
+        assertThat(me.path("id").asString()).isEqualTo(before.id().toString());
+        // Story 10.2: whoever signed up accepted the terms, not the owner, so the owner is asked.
+        assertThat(me.path("termsAccepted").asBoolean(true)).isFalse();
         AccountRow linked = accounts.findById(before.id()).orElseThrow();
         assertThat(linked.state()).isEqualTo("active");
         assertThat(linked.confirmed()).isTrue();
+        assertThat(linked.termsVersion()).isEqualTo(SignIn.NO_TERMS_VERSION);
         assertThat(linked.passwordHash()).isNull();
         assertThat(linked.googleIdFingerprint()).isNotNull();
         assertThat(linked.username()).isEqualTo(before.username());

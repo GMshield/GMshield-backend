@@ -128,15 +128,16 @@ and nothing else).
     are. A known Google id gets a session (`signed_in`); a changed email address is updated, the
     seal version rises and the account is sealed again. An unknown one is encrypted for a newly
     minted account id and kept in the attempt (`username_required`).
-  - `POST /api/v1/sign-in/complete` (`attemptToken`, `username`, `termsAccepted`) creates the
+  - `POST /api/v1/sign-in/complete` (`attemptToken`, `username`, `termsAccepted`, `termsVersion`) creates the
     account and a session. Usernames: 3 to 24 of `A-Z a-z 0-9 _ . -`, unique whatever the case
     (`request.username_invalid` 400 with `min` and `max`, `request.username_taken` 409, kept by a
     unique index on the fingerprint of the NFC lower-case form), shown as typed. Unticked terms:
-    `request.terms_required` (400). The attempt stays for another try.
+    `request.terms_required` (400); ticked for an older text: `request.terms_outdated` (409, Story 10.2). The attempt
+    stays for another try.
   - `GET /api/v1/me`, `POST /api/v1/session/renewal` and `DELETE /api/v1/session` read the session
     token from `X-Session-Token` (never a cookie). No session, an ended one or an account that is not
     active: `session.required` (401). Sign-out deletes the session and its entry in the account's set;
-    it answers 204 whether or not the session existed. `GET /api/v1/me` answers `Me{id, username}`: the
+    it answers 204 whether or not the session existed. `GET /api/v1/me` answers `Me{id, username, ...}`: the
     browser keys this account's pending rolls with the id (Story 6.4 part B, contract 1.60.0).
   - The table `account` (`V2__account.sql`) stores only the username, the email address and the
     Google id, each encrypted with `Binding("account", field, id, id)` and fingerprinted, plus tier
@@ -153,14 +154,14 @@ and nothing else).
   sign-up, the resend and the confirmation answer `request.sign_up_closed` (404), checked first. Routes, all `no-store`, under the service
   credential and outside the session filter:
   - `GET /api/v1/sign-up` answers `{open}`.
-  - `POST /api/v1/sign-up` (`username`, `email`, `password`, `termsAccepted`, `language`) refuses inline, in this
+  - `POST /api/v1/sign-up` (`username`, `email`, `password`, `termsAccepted`, `termsVersion`, `language`) refuses inline, in this
     order: `request.username_invalid`, `request.email_invalid` (see below),
     `request.password_too_short` (`min` 12) or `request.password_too_long` (`max` 128), both counted in code points
-    after NFC, `request.password_breached`, `request.terms_required`, then `request.username_taken` (409) whatever the
+    after NFC, `request.password_breached`, `request.terms_required`, `request.terms_outdated` (409, Story 10.2), then `request.username_taken` (409) whatever the
     address, unless the username is held by the unconfirmed account at the typed address. Otherwise it answers the
     same 202 whatever the address, with the body `{pending}` (part B, below): a new address gets an `unconfirmed` account, its starter library and
     a confirmation mail; the address of an unconfirmed account makes that account take the typed username and
-    password (sealed again at the next seal version), its old link stops working and a fresh link is mailed, so the
+    password (sealed again at the next seal version) and the terms just accepted, its old link stops working and a fresh link is mailed, so the
     owner of the address, not whoever signed up first, chooses what the link confirms, and the same form sent again
     after a failed mail lands here; the address of any other account gets a mail that says the account exists and
     whether it signs in with Google or a password, and nothing is created. The answer is the same, but its time is
@@ -3093,6 +3094,28 @@ and nothing else).
     reached. `GET /api/v1/administration/server` adds `spendingCeiling` (US dollar cents, or null) and `spendingLevel`.
   - Rolling back: the frontend first (it requires contract 1.86.0), then the backend, which ignores the ceiling again (no
     migration). Deploy the backend before the frontend.
+- **The terms of use and the privacy notice (`accounts`, Story 10.2, public contract 1.87.0).** The frontend shows the two
+  texts. The backend records which version each account accepted. Both texts share one version, a date.
+  - `SignIn.TERMS_VERSION` is the current version. The contract publishes it as the example of `termsVersion`, and a
+    frontend test compares it with the frontend's own constant. A change of either text is a new date in both.
+  - Sign-up and the username step take the `termsVersion` the person was shown. The current one is recorded. An absent one
+    is recorded as `2026-11-16-draft`, the text the older frontend showed. Any other is `request.terms_outdated` (409)
+    and nothing is created.
+  - An unconfirmed account that signs up again has its version and time replaced. One taken over by a Google sign-in or a
+    password recovery is recorded as `none`, nobody's acceptance, so its owner is asked; an active account keeps its terms.
+  - `GET /api/v1/me` says `termsAccepted`: whether the account is on the current version. The frontend asks the question;
+    no other route refuses an account on an older one.
+  - `POST /api/v1/account/terms` (`{termsAccepted, termsVersion}`) answers 204 and records the version and the time. It is
+    `request.terms_required` (400) unticked and `request.terms_outdated` (409) for any version but the current one. An
+    account already on it keeps its first time. Each change is audited as `account.terms_accepted` (`{termsVersion}`).
+  - The version and the time are not sealed, and there is no migration.
+  - Deploy order of Story 10.2 itself: the backend, then the frontend.
+  - A later release that only changes the texts ships the frontend first, then the backend, and does not raise
+    `MINIMUM_BACKEND_CONTRACT_VERSION`. The other order would ask every account to accept a date the old frontend cannot
+    send. Until the backend follows, only new sign-ups (and accounts still on an even older version) are refused.
+  - Rolling back: the frontend first (it requires contract 1.87.0), then the
+    backend, which writes the draft version again for new accounts; those are asked once the new backend returns. An
+    unconfirmed account that signs up again under the rolled-back backend keeps its earlier recorded version.
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.

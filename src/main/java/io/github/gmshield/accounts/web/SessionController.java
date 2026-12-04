@@ -35,12 +35,14 @@ class SessionController {
         this.sessions = sessions;
     }
 
-    @Schema(name = "Me", requiredProperties = {"id", "username", "administrator"})
+    @Schema(name = "Me", requiredProperties = {"id", "username", "administrator", "termsAccepted"})
     record Me(
             @Schema(description = "The account's id: the browser keys this account's pending rolls with it (Story 6.4)",
                     example = "01890a5d-ac96-774b-bcce-b302099a8057") UUID id,
             @Schema(description = "The username, as typed", example = "mestre_ana") String username,
-            @Schema(description = "Whether the account is an administrator (Story 9.1)") boolean administrator) {
+            @Schema(description = "Whether the account is an administrator (Story 9.1)") boolean administrator,
+            @Schema(description = "Whether the account accepted the current terms of use and privacy notice (contract"
+                    + " 1.87.0); if not, POST /api/v1/account/terms records it") boolean termsAccepted) {
     }
 
     @GetMapping(path = ME, produces = MediaType.APPLICATION_JSON_VALUE)
@@ -49,7 +51,7 @@ class SessionController {
     ResponseEntity<Me> me(@RequestHeader(name = HEADER, required = false) String sessionToken) {
         Account account = sessions.account(sessionToken);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Me(account.id(), account.username(),
-                account.administrator()));
+                account.administrator(), account.termsAccepted()));
     }
 
     @PostMapping(path = RENEWAL, produces = MediaType.APPLICATION_JSON_VALUE)

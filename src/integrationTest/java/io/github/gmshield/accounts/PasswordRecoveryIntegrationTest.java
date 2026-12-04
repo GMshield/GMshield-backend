@@ -10,6 +10,7 @@ import io.github.gmshield.accounts.service.MailStandIn;
 import io.github.gmshield.accounts.service.PasswordRecovery;
 import io.github.gmshield.accounts.service.PasswordSignIn;
 import io.github.gmshield.accounts.service.Sessions;
+import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.accounts.service.SignUp;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
@@ -88,7 +89,7 @@ class PasswordRecoveryIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "it-rec-" + suffix + "@example.test";
         String username = "rec_" + suffix;
-        Account answered = signUp.signUp(username, email, PHRASE, true, Language.PT_BR, null);
+        Account answered = signUp.signUp(username, email, PHRASE, true, SignIn.TERMS_VERSION, Language.PT_BR, null);
         Sessions.Grant confirmed = signUp.confirm(link(CONFIRM_LINK, email), PHRASE);
         Sessions.Grant second = passwordSignIn.signIn(username, PHRASE, null).session().orElseThrow();
         // A renewed session has a previous token too.
@@ -130,8 +131,9 @@ class PasswordRecoveryIntegrationTest {
         for (String old : new String[] {confirmed.token(), second.token(), renewed.token()}) {
             assertCode(() -> sessions.account(old), "session.required");
         }
-        Map<String, Object> stored = jdbc.sql("select state, confirmed, password_hash, seal_version from account where id = ?")
-                .param(answered.id()).query().singleRow();
+        Map<String, Object> stored = jdbc.sql("select state, confirmed, password_hash, seal_version, terms_version"
+                + " from account where id = ?").param(answered.id()).query().singleRow();
+        assertThat(stored.get("terms_version")).isEqualTo(SignIn.TERMS_VERSION);
         assertThat(stored.get("seal_version")).isEqualTo(3);
         assertThat((String) stored.get("password_hash")).isNotEqualTo(oldHash).startsWith("$argon2id$");
         assertThat(vault.passwordMatches(NEW_PHRASE, (String) stored.get("password_hash"))).isTrue();
@@ -147,15 +149,17 @@ class PasswordRecoveryIntegrationTest {
     void aResetOfAnUnconfirmedAccountConfirmsItAndRemovesItsConfirmationLink() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "it-recu-" + suffix + "@example.test";
-        Account answered = signUp.signUp("recu_" + suffix, email, PHRASE, true, Language.PT_BR, null);
+        Account answered = signUp.signUp("recu_" + suffix, email, PHRASE, true, SignIn.TERMS_VERSION, Language.PT_BR, null);
         String confirmation = link(CONFIRM_LINK, email);
 
         recovery.request(email, Language.PT_BR, null);
         Sessions.Grant grant = recovery.reset(link(RECOVERY_LINK, email), NEW_PHRASE);
 
         assertThat(sessions.account(grant.token()).id()).isEqualTo(answered.id());
-        Map<String, Object> stored = jdbc.sql("select state, confirmed, seal_version from account where id = ?")
+        Map<String, Object> stored = jdbc.sql("select state, confirmed, seal_version, terms_version from account where id = ?")
                 .param(answered.id()).query().singleRow();
+        assertThat(stored.get("terms_version")).isEqualTo(SignIn.NO_TERMS_VERSION);
+        assertThat(sessions.account(grant.token()).termsAccepted()).isFalse();
         assertThat(stored.get("state")).isEqualTo("active");
         assertThat(stored.get("confirmed")).isEqualTo(true);
         assertThat(stored.get("seal_version")).isEqualTo(2);
