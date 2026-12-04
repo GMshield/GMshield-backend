@@ -66,30 +66,35 @@ public class Settings {
         }
 
         long fileBytes() {
-            return value(Setting.FILE_SIZE);
+            return number(Setting.FILE_SIZE);
         }
 
         long storageBytes() {
-            return value(Setting.STORAGE);
+            return number(Setting.STORAGE);
         }
 
         long pagesPerMonth() {
-            return value(Setting.PAGES);
+            return number(Setting.PAGES);
         }
 
         long questionsPerDay() {
-            return value(Setting.QUESTIONS);
+            return number(Setting.QUESTIONS);
         }
 
         AbuseSettings.Threshold threshold(Kind kind) {
             Setting window = Setting.window(kind);
-            return new AbuseSettings.Threshold(Math.toIntExact(value(Setting.count(kind))),
-                    rows.containsKey(window) ? Duration.ofSeconds(value(window)) : blocks.of(kind).window());
+            return new AbuseSettings.Threshold(Math.toIntExact(number(Setting.count(kind))),
+                    rows.containsKey(window) ? Duration.ofSeconds(number(window)) : blocks.of(kind).window());
         }
 
         Long value(Setting setting) {
             SettingRow row = rows.get(setting);
             return row == null ? startUp(setting) : row.value();
+        }
+
+        /** The value of a setting that always has one: every one but the ceiling. */
+        private long number(Setting setting) {
+            return Objects.requireNonNull(value(setting), "only the ceiling may have no value");
         }
 
         private long version(Setting setting) {
@@ -222,7 +227,8 @@ public class Settings {
     }
 
     private static long after(Reading before, Map<Setting, Long> changed, Setting setting) {
-        return changed.containsKey(setting) ? changed.get(setting) : before.value(setting);
+        return Objects.requireNonNull(changed.containsKey(setting) ? changed.get(setting) : before.value(setting),
+                "only the ceiling may have no value");
     }
 
     private Long startUp(Setting setting) {
