@@ -30,6 +30,10 @@ class JpaArtifactIndexStore implements ArtifactIndexStore {
             + " where v.number = (select max(w.number) from RecordVersion w where w.recordId = v.recordId)"
             + " and not exists (select i.jobId from ArtifactIndex i where i.recordId = v.recordId"
             + " and i.number = v.number and i.recipe = :recipe) order by v.recordId";
+    private static final String INDEXED = "select v.recordId, v.number from RecordVersion v"
+            + " where v.number = (select max(w.number) from RecordVersion w where w.recordId = v.recordId)"
+            + " and exists (select i.jobId from ArtifactIndex i where i.recordId = v.recordId"
+            + " and i.number = v.number and i.recipe = :recipe) order by v.recordId";
     private static final String REMOVAL_BY_JOB = "select r from ArtifactIndexRemoval r where r.jobId = :job";
     private static final String REMOVALS = "select r from ArtifactIndexRemoval r where r.jobId in :jobs"
             + " order by r.artifactId";
@@ -131,6 +135,12 @@ class JpaArtifactIndexStore implements ArtifactIndexStore {
     @Override
     public List<VersionKey> notIndexedUnder(String recipe) {
         return em().createQuery(NOT_INDEXED, Object[].class).setParameter("recipe", recipe).getResultList().stream()
+                .map(row -> new VersionKey((UUID) row[0], (Integer) row[1])).toList();
+    }
+
+    @Override
+    public List<VersionKey> indexedUnder(String recipe) {
+        return em().createQuery(INDEXED, Object[].class).setParameter("recipe", recipe).getResultList().stream()
                 .map(row -> new VersionKey((UUID) row[0], (Integer) row[1])).toList();
     }
 

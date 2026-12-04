@@ -4,6 +4,7 @@ import io.github.gmshield.artifacts.data.ArtifactIndexRow;
 import io.github.gmshield.artifacts.data.ArtifactIndexStore;
 import io.github.gmshield.artifacts.data.ArtifactVersionRow;
 import io.github.gmshield.artifacts.data.ArtifactVersionStore;
+import io.github.gmshield.jobs.service.IndexedSources;
 import io.github.gmshield.jobs.service.JobHandler;
 import io.github.gmshield.jobs.service.JobInput;
 import io.github.gmshield.jobs.service.JobRef;
@@ -167,6 +168,45 @@ public class ArtifactIndexing implements JobHandler {
         log.atInfo().addKeyValue("ownerId", owner).addKeyValue("recipe", recipe).addKeyValue("started", started)
                 .log("artifacts.index_reconciled");
         return started;
+    }
+
+    /**
+     * The owner's artifacts whose index is complete under {@code recipe} (Story 10.6 part A, the index count), in the
+     * caller's transaction, by id: the newest version has a row reporting that recipe, no index job of the artifact is
+     * unended, and its campaign is still readable.
+     */
+    List<UUID> completeUnder(String recipe) {
+        return index.indexedUnder(recipe).stream().map(ArtifactIndexStore.VersionKey::recordId)
+                .filter(recordId -> jobs.unended(jobsOf(List.of(recordId))).isEmpty() && readable(recordId))
+                .toList();
+    }
+
+    /**
+     * Compares the owner's artifact with the points the worker counted (Story 10.6 part A), in the caller's transaction:
+     * the newest version is locked and, unless the artifact is no longer complete (its newest version has no row with a
+     * recipe, an index job of it is unended, or its campaign is going) or an index job of it ended after {@code since},
+     * an artifact without its one record point gets a new job for that version, as the backfill gives one (its earlier
+     * rows go).
+     */
+    IndexedSources.Recount recount(UUID recordId, Instant since, long recordPoints) {
+        Optional<Integer> newest = versions.latest(recordId).map(ArtifactVersionRow::number);
+        // The lock orders this with the version's completion, a retry, the backfill and an edit; read again after it.
+        if (newest.isEmpty() || versions.lock(recordId, newest.get()).isEmpty() || !newest(recordId, newest.get())
+                || !readable(recordId)) {
+            return IndexedSources.Recount.SKIPPED;
+        }
+        int number = newest.get();
+        List<UUID> jobIds = jobsOf(List.of(recordId));
+        boolean indexed = index.ofVersion(recordId, number).stream().anyMatch(row -> row.recipe() != null);
+        if (!indexed || !jobs.unended(jobIds).isEmpty() || jobs.endedSince(jobIds, since)) {
+            return IndexedSources.Recount.SKIPPED;
+        }
+        if (recordPoints >= 1) {
+            return IndexedSources.Recount.PRESENT;
+        }
+        index.deleteOfVersion(recordId, number);
+        start(recordId, number, now());
+        return IndexedSources.Recount.INDEXED_AGAIN;
     }
 
     /** Gives each of the owner's failed rows still to retry a new job, as the class says; answers how many. */

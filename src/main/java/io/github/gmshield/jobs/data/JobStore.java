@@ -41,6 +41,13 @@ public interface JobStore {
      */
     List<UUID> unended(Collection<UUID> ids, UUID owner);
 
+    /**
+     * Whether one of {@code ids} is a job of {@code owner} that ended ({@code done}, {@code failed} or
+     * {@code cancelled}) after {@code since} (Story 10.6 part A): an ended job never changes again, so its last change is
+     * when it ended.
+     */
+    boolean endedSince(Collection<UUID> ids, UUID owner, Instant since);
+
     /** Those of {@code ids} that are jobs of {@code owner} that ended {@code failed} (indexing at worker start). */
     List<UUID> failed(Collection<UUID> ids, UUID owner);
 

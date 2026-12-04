@@ -25,7 +25,8 @@ import org.springframework.test.context.ActiveProfiles;
  * V64's refusals. Test mode's account is a superuser, which ignores revoked rights, so the refusals run as a
  * plain role that owns its schema and migrated it, as the application's account does in production.
  */
-@SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false"})
+@SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
+    "gmshield.materials.index-count.enabled=false"})
 @ActiveProfiles("test-mode")
 class AuditIntegrationTest {
 

@@ -16,4 +16,9 @@ public class InMemoryStaleArtifacts implements StaleArtifacts {
     public List<UUID> owners(String recipe) {
         return index.staleOwners(recipe);
     }
+
+    @Override
+    public List<UUID> indexedOwners(String recipe) {
+        return index.indexedOwners(recipe);
+    }
 }

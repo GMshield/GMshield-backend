@@ -321,6 +321,12 @@ public interface MaterialStore {
     /** The current owner's {@code ready} versions whose index recipe is not {@code recipe} (null counts as not). */
     List<VersionRow> readyOutside(String recipe);
 
+    /**
+     * The current owner's {@code ready} or {@code superseded} versions that record an index recipe (Story 10.6 part A:
+     * the versions an index count may list), oldest first.
+     */
+    List<VersionRow> indexedVersions();
+
     // --- scope (Story 2.2): what a campaign may use, read only through materials.service.ScopeReads
 
     /**

@@ -87,6 +87,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
     "gmshield.materials.version-removal-sweep.enabled=false",
     "gmshield.library.deletion-sweep.enabled=false", "gmshield.exports.sweep.enabled=false",
     "gmshield.materials.index-retry-sweep.enabled=false",
+    "gmshield.materials.index-count.enabled=false",
     "gmshield.files.dir=${java.io.tmpdir}/gmshield-deletion-it"})
 @ActiveProfiles("test-mode")
 class OntologyIntegrationTest {

@@ -46,6 +46,9 @@ gmshield:
       enabled: false
     index-retry-sweep:
       enabled: false
+    # Nor the index count (Story 10.6 part A): the tests call it.
+    index-count:
+      enabled: false
     # Nor the warm-up at start (backend warm-up, 2026-12-01): it reads the database. it reads the database. Library and conversations below too.
     warm-up:
       enabled: false

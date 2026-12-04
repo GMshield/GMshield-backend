@@ -769,6 +769,17 @@ public class InMemoryMaterialStore implements MaterialStore {
     }
 
     @Override
+    public List<VersionRow> indexedVersions() {
+        UUID owner = OwnerContext.require();
+        return versions.values().stream().filter(row -> row.ownerId().equals(owner) && indexed(row))
+                .sorted(Comparator.comparing(VersionRow::createdAt).thenComparing(VersionRow::id)).toList();
+    }
+
+    private static boolean indexed(VersionRow row) {
+        return (row.state().equals("ready") || row.state().equals("superseded")) && row.indexRecipe() != null;
+    }
+
+    @Override
     public List<VersionRow> readyOfCampaign(UUID campaignId) {
         UUID owner = OwnerContext.require();
         return readyOf(material -> material.ownerId().equals(owner) && campaignId != null
@@ -816,6 +827,12 @@ public class InMemoryMaterialStore implements MaterialStore {
     public List<UUID> staleOwners(String recipe) {
         return versions.values().stream().filter(row -> row.state().equals("ready")
                 && !recipe.equals(row.indexRecipe())).map(VersionRow::ownerId).distinct().sorted().toList();
+    }
+
+    /** The owners of every owner with a {@code ready} or {@code superseded} version that records a recipe (Story 10.6). */
+    public List<UUID> indexedOwners() {
+        return versions.values().stream().filter(InMemoryMaterialStore::indexed).map(VersionRow::ownerId).distinct()
+                .sorted().toList();
     }
 
     /** The versions of every owner whose removal is pending, by last change (Story 1.20: the removal sweep's list). */

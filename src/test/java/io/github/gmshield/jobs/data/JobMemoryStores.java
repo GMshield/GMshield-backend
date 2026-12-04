@@ -27,6 +27,12 @@ public class JobMemoryStores {
 
     @Bean
     @Primary
+    InMemoryIndexCountStore inMemoryIndexCounts() {
+        return new InMemoryIndexCountStore();
+    }
+
+    @Bean
+    @Primary
     InMemoryProbeJobStore inMemoryProbeJobs() {
         return new InMemoryProbeJobStore();
     }

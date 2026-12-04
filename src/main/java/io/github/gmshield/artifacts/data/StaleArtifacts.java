@@ -12,4 +12,10 @@ public interface StaleArtifacts {
 
     /** The owners with a newest artifact version that no {@code artifact_index} row reports under {@code recipe}. */
     List<UUID> owners(String recipe);
+
+    /**
+     * The owners with a newest artifact version that a row reports under {@code recipe} (Story 10.6 part A: the owners
+     * whose artifacts an index count may list).
+     */
+    List<UUID> indexedOwners(String recipe);
 }
