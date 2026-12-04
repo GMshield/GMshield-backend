@@ -34,7 +34,8 @@ import org.springframework.test.context.ActiveProfiles;
  * Story 8.4 part A against a real PostgreSQL and Redis (test mode): V61's nullable language and theme columns and their
  * checks, a preference change that keeps the other value and leaves the seal alone, and a password change: the
  * compare-and-set of the hash at the next seal version, its audit entry, every session of the account ended and a new
- * one started that carries the stored preferences.
+ * one started that carries the stored preferences. Story 10.5: V72's first-run state, {@code done} for a row written
+ * without one, its check, and a change that leaves the other preferences and the seal alone.
  */
 @SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
     "gmshield.materials.upload-sweep.enabled=false",
@@ -102,6 +103,37 @@ class AccountSettingsIntegrationTest {
     }
 
     @Test
+    void theFirstRunIsDoneUnlessWrittenOpenChangesAloneAndHoldsOnlyItsThreeValues() {
+        // A row written without it, as every account from before V72 and the reserved one: done.
+        AccountRow earlier = passwordRow();
+        assertThat(store.insert(earlier)).isEqualTo(AccountStore.Insert.INSERTED);
+        assertThat(jdbc.sql("select first_run from account where id = ?").param(earlier.id()).query(String.class).single())
+                .isEqualTo("done");
+        AccountRow row = passwordRow().withFirstRun(AccountRow.FIRST_RUN_OPEN);
+        assertThat(store.insert(row)).isEqualTo(AccountStore.Insert.INSERTED);
+        assertThat(store.findById(row.id()).orElseThrow().firstRun()).isEqualTo("open");
+        assertThat(store.updatePreferences(row.id(), "en", "dark")).isTrue();
+
+        assertThat(store.updatePreferences(row.id(), null, null, "skipped")).isTrue();
+
+        AccountRow stored = store.findById(row.id()).orElseThrow();
+        assertThat(stored.firstRun()).isEqualTo("skipped");
+        assertThat(stored.language()).isEqualTo("en");
+        assertThat(stored.theme()).isEqualTo("dark");
+        assertThat(stored.sealVersion()).isEqualTo(row.sealVersion());
+        assertThat(stored.seal()).isEqualTo(row.seal());
+        assertThat(store.updatePreferences(row.id(), null, null, "done")).isTrue();
+        assertThat(store.updatePreferences(row.id(), null, null, "open")).isTrue();
+        assertThat(store.findById(row.id()).orElseThrow().firstRun()).isEqualTo("open");
+        assertThatThrownBy(() -> store.updatePreferences(row.id(), null, null, "x"))
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThat(store.findById(row.id()).orElseThrow().firstRun()).isEqualTo("open");
+        // Nothing of it is audited.
+        assertThat(jdbc.sql("select count(*) from audit_entry where account_id = ?").param(row.id()).query(Long.class)
+                .single()).isZero();
+    }
+
+    @Test
     void theTermsAreRecordedOncePerVersionAndLeaveTheSealAlone() {
         AccountRow row = passwordRow();
         assertThat(store.insert(row)).isEqualTo(AccountStore.Insert.INSERTED);
@@ -145,7 +177,7 @@ class AccountSettingsIntegrationTest {
         Sessions.Grant confirmed = signUp.confirm(link(email), PHRASE);
         Sessions.Grant other = passwordSignIn.signIn(username, PHRASE, null).session().orElseThrow();
         Account account = sessions.account(confirmed.token());
-        settings.storePreferences(account, null, "dark");
+        settings.storePreferences(account, null, "dark", null);
         String setKey = "gmshield:session:account:" + answered.id();
         assertThat(redis.opsForSet().members(setKey)).hasSize(2);
 

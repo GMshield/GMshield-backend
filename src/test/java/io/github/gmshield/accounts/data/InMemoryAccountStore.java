@@ -10,6 +10,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.locks.ReentrantLock;
 import java.util.stream.Stream;
 import org.springframework.transaction.support.TransactionSynchronization;
@@ -30,9 +31,14 @@ public class InMemoryAccountStore implements AccountStore {
      * the lookup and the insert (a race the test cannot time).
      */
     public volatile byte[] hideNextEmailLookup;
+    /** When set, the next insert fails as an unexpected database error would, once (Story 10.5). */
+    public final AtomicBoolean failNextInsert = new AtomicBoolean();
 
     @Override
     public synchronized Insert insert(AccountRow row) {
+        if (failNextInsert.getAndSet(false)) {
+            throw new IllegalStateException("account insert failed");
+        }
         // A password account's null Google fingerprint matches no row, as in SQL.
         boolean identity = rows.containsKey(row.id()) || (row.googleIdFingerprint() != null && rows.values().stream()
                 .anyMatch(other -> Arrays.equals(other.googleIdFingerprint(), row.googleIdFingerprint())));
@@ -180,13 +186,13 @@ public class InMemoryAccountStore implements AccountStore {
     }
 
     @Override
-    public synchronized boolean updatePreferences(UUID id, String language, String theme) {
+    public synchronized boolean updatePreferences(UUID id, String language, String theme, String firstRun) {
         AccountRow current = rows.get(id);
         if (current == null) {
             return false;
         }
         rows.put(id, current.withPreferences(language == null ? current.language() : language,
-                theme == null ? current.theme() : theme));
+                theme == null ? current.theme() : theme).withFirstRun(firstRun == null ? current.firstRun() : firstRun));
         RollbackUndo.onRollback(() -> rows.put(id, current));
         return true;
     }

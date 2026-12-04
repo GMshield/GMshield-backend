@@ -28,6 +28,7 @@ import io.github.gmshield.knowledge.data.ProposalRow;
 import io.github.gmshield.knowledge.data.InMemoryKnowledgeStore;
 import io.github.gmshield.knowledge.data.InMemoryOntologyStore;
 import io.github.gmshield.knowledge.data.RecordRow;
+import io.github.gmshield.library.web.StarterLibrary;
 import io.github.gmshield.limits.data.AbuseEventStore;
 import io.github.gmshield.limits.data.InMemoryUsageStore;
 import io.github.gmshield.materials.service.ExtractedRecords;
@@ -5903,7 +5904,10 @@ class IngestionFlowTest {
         HttpResponse<String> response = post("/api/v1/sign-in/complete", complete);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         AccountRow row = accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub)).orElseThrow();
-        return new Gm(row.id(), json(response).path("sessionToken").asString());
+        String session = json(response).path("sessionToken").asString();
+        // Story 10.5: a first sign-in creates no library; this is what the first-run guidance creates.
+        StarterLibrary.create(uri(""), CREDENTIAL, session);
+        return new Gm(row.id(), session);
     }
 
     private HttpResponse<String> post(String path, Map<String, Object> body) throws Exception {

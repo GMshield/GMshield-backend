@@ -101,6 +101,12 @@
       },
       "AccountPreferences" : {
         "properties" : {
+          "firstRun" : {
+            "description" : "The first-run guidance's state to store (contract 1.90.0): open shows it again, skipped when the user skipped it or opened the sample library from it, done when the user pressed its \"Fazer a primeira pergunta\"; absent leaves it as stored",
+            "enum" : [ "open", "skipped", "done" ],
+            "example" : "skipped",
+            "type" : "string"
+          },
           "language" : {
             "description" : "The interface language to store; absent leaves it as stored",
             "enum" : [ "pt-BR", "en" ],
@@ -1495,7 +1501,7 @@
           },
           "language" : {
             "default" : "pt-BR",
-            "description" : "The interface's language: the new account's first system and campaign are named in it. Optional, pt-BR when absent",
+            "description" : "The interface's language. No longer used to name anything since contract 1.90.0 (a new account starts with no system and no campaign, its first-run guidance open); still checked. Optional, pt-BR when absent",
             "enum" : [ "pt-BR", "en" ],
             "example" : "pt-BR",
             "type" : "string"
@@ -2684,6 +2690,12 @@
             "description" : "Whether the account is an administrator (Story 9.1)",
             "type" : "boolean"
           },
+          "firstRun" : {
+            "description" : "The first-run guidance (contract 1.90.0): open while the conversation screens show it (an account created from Story 10.5 starts so), skipped once the user skipped it or opened the sample library from it, done once the user pressed its \"Fazer a primeira pergunta\" (and for every account created before Story 10.5). PATCH /api/v1/account/preferences changes it",
+            "enum" : [ "open", "skipped", "done" ],
+            "example" : "open",
+            "type" : "string"
+          },
           "id" : {
             "description" : "The account's id: the browser keys this account's pending rolls with it (Story 6.4)",
             "example" : "01890a5d-ac96-774b-bcce-b302099a8057",
@@ -2700,7 +2712,7 @@
             "type" : "string"
           }
         },
-        "required" : [ "administrator", "id", "termsAccepted", "username" ],
+        "required" : [ "administrator", "firstRun", "id", "termsAccepted", "username" ],
         "type" : "object"
       },
       "NewArtifact" : {
@@ -5037,7 +5049,7 @@
           },
           "language" : {
             "default" : "pt-BR",
-            "description" : "The interface's language: the mail and the new account's first system and campaign are in it. Optional, pt-BR when absent",
+            "description" : "The interface's language: the mail is in it. Since contract 1.90.0 it names nothing else (a new account starts with no system and no campaign, its first-run guidance open). Optional, pt-BR when absent",
             "enum" : [ "pt-BR", "en" ],
             "example" : "pt-BR",
             "type" : "string"
@@ -5661,7 +5673,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.89.0"
+    "version" : "1.90.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
@@ -6299,7 +6311,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "Store the language and/or theme the account chose; every later sign-in hands them to the frontend. request.preference_invalid (400) for a value not offered or a body that names neither; nothing is stored then",
+        "summary" : "Store the language, theme and/or first-run state the account chose; every later sign-in hands the language and theme to the frontend, and GET /api/v1/me answers the first-run state (contract 1.90.0). Not audited. request.preference_invalid (400) for a value not offered or a body that names none; nothing is stored then",
         "tags" : [ "account" ]
       }
     },
@@ -14729,7 +14741,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "The username step of a first sign-in: creates the account and starts a session",
+        "summary" : "The username step of a first sign-in: creates the account, with no system and no campaign and its first-run guidance open (contract 1.90.0), and starts a session",
         "tags" : [ "sign-in" ]
       }
     },

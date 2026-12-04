@@ -383,7 +383,8 @@ public class Accounts {
     }
 
     /**
-     * Creates an ordinary, active, confirmed account from an identity already encrypted for {@code id}.
+     * Creates an ordinary, active, confirmed account from an identity already encrypted for {@code id}, its first-run
+     * guidance {@value Account#FIRST_RUN_OPEN} (Story 10.5).
      * Throws {@code request.username_taken} when the username is taken whatever its case, and
      * {@code request.sign_in_expired} when the id or the Google identity has an account already.
      */
@@ -400,12 +401,12 @@ public class Accounts {
                 vault.encryptText(binding(FIELD_USERNAME, id), username), usernameFingerprint, null,
                 termsVersion, termsAcceptedAt, sealVersion,
                 seal(id, Account.TIER_ORDINARY, Account.STATE_ACTIVE, googleIdFingerprint, usernameFingerprint,
-                        emailFingerprint, true, sealVersion, null));
+                        emailFingerprint, true, sealVersion, null), null, null, Account.FIRST_RUN_OPEN);
         switch (store.insert(row)) {
             case INSERTED -> {
                 log.atInfo().addKeyValue("accountId", id).log("account.created");
                 return new Account(id, row.tier(), row.state(), true, googleId, email, username, sealVersion, false, null, null,
-                        termsVersion);
+                        termsVersion, row.firstRun());
             }
             case USERNAME_TAKEN -> throw new ApiException(AccountProblems.USERNAME_TAKEN);
             default -> {
@@ -426,8 +427,9 @@ public class Accounts {
     /**
      * Creates the sample library's reserved account {@code id} (Story 10.4): tier {@value Account#TIER_RESERVED},
      * {@code active} and confirmed, with no Google id and no password, its username and address the given ones (an
-     * address under {@code .invalid}, which nobody receives). Empty when the insert met a key (another reserved account,
-     * or the username or address taken): the caller reads the reserved account again or tries other names.
+     * address under {@code .invalid}, which nobody receives), its first run {@value Account#FIRST_RUN_DONE} (Story 10.5:
+     * nobody signs in as it). Empty when the insert met a key (another reserved account, or the username or address
+     * taken): the caller reads the reserved account again or tries other names.
      */
     Optional<Account> createReserved(UUID id, String username, String email, String termsVersion, Instant now) {
         byte[] emailFingerprint = emailFingerprint(email);
@@ -446,7 +448,8 @@ public class Accounts {
     }
 
     /**
-     * Creates an ordinary, unconfirmed password account (Story 8.1) with a password hash made by the vault. Throws
+     * Creates an ordinary, unconfirmed password account (Story 8.1) with a password hash made by the vault, its first-run
+     * guidance {@value Account#FIRST_RUN_OPEN} (Story 10.5). Throws
      * {@code request.username_taken} when the username is taken whatever its case; empty when another password
      * account has the address (a sign-up of the same address came first).
      */
@@ -459,12 +462,12 @@ public class Accounts {
                 encryptEmail(id, email), emailFingerprint, vault.encryptText(binding(FIELD_USERNAME, id), username),
                 usernameFingerprint, passwordHash, termsVersion, termsAcceptedAt, sealVersion,
                 seal(id, Account.TIER_ORDINARY, Account.STATE_UNCONFIRMED, null, usernameFingerprint, emailFingerprint,
-                        false, sealVersion, passwordHash));
+                        false, sealVersion, passwordHash), null, null, Account.FIRST_RUN_OPEN);
         switch (store.insert(row)) {
             case INSERTED -> {
                 log.atInfo().addKeyValue("accountId", id).log("account.created");
                 return Optional.of(new Account(id, row.tier(), row.state(), false, null, email, username, sealVersion, true,
-                        null, null, termsVersion));
+                        null, null, termsVersion, row.firstRun()));
             }
             case USERNAME_TAKEN -> throw new ApiException(AccountProblems.USERNAME_TAKEN);
             case EMAIL_TAKEN -> {
@@ -647,11 +650,12 @@ public class Accounts {
     }
 
     /**
-     * Stores the interface language and theme the account {@code id} chose (Story 8.4); a null keeps the stored value.
-     * Not sealed: no seal version rises and nothing is audited. The caller has checked the values.
+     * Stores the interface language and theme the account {@code id} chose (Story 8.4) and its first-run state (Story
+     * 10.5); a null keeps the stored value. Not sealed: no seal version rises and nothing is audited. The caller has
+     * checked the values.
      */
-    void storePreferences(UUID id, String language, String theme) {
-        if (store.updatePreferences(id, language, theme)) {
+    void storePreferences(UUID id, String language, String theme, String firstRun) {
+        if (store.updatePreferences(id, language, theme, firstRun)) {
             log.atInfo().addKeyValue("accountId", id).log("account.preferences_stored");
         }
     }
@@ -779,7 +783,7 @@ public class Accounts {
         String email = vault.decryptText(binding(FIELD_EMAIL, row.id()), row.email());
         String username = vault.decryptText(binding(FIELD_USERNAME, row.id()), row.username());
         return new Account(row.id(), row.tier(), row.state(), row.confirmed(), googleId, email, username, row.sealVersion(),
-                row.passwordHash() != null, row.language(), row.theme(), row.termsVersion());
+                row.passwordHash() != null, row.language(), row.theme(), row.termsVersion(), row.firstRun());
     }
 
     private void verify(AccountRow row) {

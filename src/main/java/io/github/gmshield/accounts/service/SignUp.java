@@ -5,7 +5,6 @@ import io.github.gmshield.accounts.data.AccountConfirmationStore;
 import io.github.gmshield.accounts.data.SignUpPendingStore;
 import io.github.gmshield.audit.service.AuditLog;
 import io.github.gmshield.library.service.Language;
-import io.github.gmshield.library.service.Library;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.EmailAddresses;
 import io.github.gmshield.shared.service.Ids;
@@ -31,7 +30,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * Sign-up with a password and the confirmation of its address (Story 8.1 part A).
  *
  * <p>Only a username held by another account is refused openly; otherwise the answer is the same whatever the
- * address. A new address gets an {@code unconfirmed} account, its starter library and a confirmation mail. The address
+ * address. A new address gets an {@code unconfirmed} account (its first-run guidance {@code open} and its library empty,
+ * Story 10.5) and a confirmation mail. The address
  * of an unconfirmed account makes that account take the typed username and password (sealed again at the next
  * version), so its owner, not whoever signed up first, chooses what the link confirms; its old link stops working and
  * a fresh one is sent. A username held by that unconfirmed account is not taken, so a retry of the same form lands
@@ -77,7 +77,6 @@ public class SignUp {
     private final AccountMails mails;
     private final Mailer mailer;
     private final Sessions sessions;
-    private final Library library;
     private final AuditLog audit;
     private final Vault vault;
     private final ObjectProvider<PlatformTransactionManager> transactions;
@@ -87,7 +86,7 @@ public class SignUp {
 
     @SuppressWarnings("java:S107") // the collaborators of one flow, each used by it
     SignUp(@Value("${gmshield.sign-up.password:false}") String open, Accounts accounts, PasswordRules passwords,
-           AccountConfirmationStore confirmations, SignUpPendingStore pendings, AccountMails mails, Mailer mailer, Sessions sessions, Library library,
+           AccountConfirmationStore confirmations, SignUpPendingStore pendings, AccountMails mails, Mailer mailer, Sessions sessions,
            AuditLog audit, Vault vault, ObjectProvider<PlatformTransactionManager> transactions,
            ObjectProvider<Clock> clock, Guard guard, FirstAdministrator firstAdministrator) {
         this.open = switchOn(open);
@@ -98,7 +97,6 @@ public class SignUp {
         this.mails = mails;
         this.mailer = mailer;
         this.sessions = sessions;
-        this.library = library;
         this.audit = audit;
         this.vault = vault;
         this.transactions = transactions;
@@ -168,7 +166,6 @@ public class SignUp {
                     Optional<Account> account = accounts.createPassword(accountId, address, username, passwordHash,
                             accepted, now);
                     if (account.isPresent()) {
-                        library.createStarter(language);
                         confirmations.replace(new AccountConfirmation(accountId, linkHash(token), now.plus(LINK_LIFETIME)));
                     }
                     return account;

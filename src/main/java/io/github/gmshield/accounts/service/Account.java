@@ -1,5 +1,7 @@
 package io.github.gmshield.accounts.service;
 
+import io.github.gmshield.accounts.data.AccountRow;
+import java.util.List;
 import java.util.UUID;
 
 /**
@@ -7,11 +9,22 @@ import java.util.UUID;
  * (Story 8.1) has no Google id (null) until Google reaches it (Story 8.2 part B), and {@code hasPassword} says whether
  * it has a password hash. {@code language} and {@code theme} (Story 8.4) are the interface language and theme the account
  * chose, null until chosen, and not sealed. {@code termsVersion} (Story 10.2) is the version of the terms it accepted,
- * not sealed. Its {@code toString} shows ids, tier and state only, never the username, the email address or the Google id.
+ * not sealed. {@code firstRun} (Story 10.5) is the first-run guidance's state: {@value #FIRST_RUN_OPEN},
+ * {@value #FIRST_RUN_SKIPPED} or {@value #FIRST_RUN_DONE}, a preference that is not sealed either. Its {@code toString}
+ * shows ids, tier and state only, never the username, the email address or the Google id.
  */
 public record Account(UUID id, String tier, String state, boolean confirmed, String googleId, String email,
                       String username, int sealVersion, boolean hasPassword, String language, String theme,
-                      String termsVersion) {
+                      String termsVersion, String firstRun) {
+
+    /** The first-run guidance is shown on the conversation screens (Story 10.5): a new account's state. */
+    public static final String FIRST_RUN_OPEN = AccountRow.FIRST_RUN_OPEN;
+    /** The guidance was skipped, or the sample library opened from it. */
+    public static final String FIRST_RUN_SKIPPED = AccountRow.FIRST_RUN_SKIPPED;
+    /** The user pressed "Fazer a primeira pergunta", or the account existed before Story 10.5. */
+    public static final String FIRST_RUN_DONE = AccountRow.FIRST_RUN_DONE;
+    /** Every first-run state, in the order the guidance goes through them. */
+    public static final List<String> FIRST_RUN_STATES = List.of(FIRST_RUN_OPEN, FIRST_RUN_SKIPPED, FIRST_RUN_DONE);
 
     public static final String TIER_ORDINARY = "ordinary";
     /** On the allowlist (Story 9.1): an administrator. */
@@ -29,6 +42,13 @@ public record Account(UUID id, String tier, String state, boolean confirmed, Str
     public static final String STATE_BLOCKED = "blocked";
     /** An account being deleted (Story 8.7 sets it): it cannot sign in, and a sign-in says nothing about it. */
     public static final String STATE_DELETING = "deleting";
+
+    /** An account with its preferences and terms, its first run {@value #FIRST_RUN_DONE}. */
+    public Account(UUID id, String tier, String state, boolean confirmed, String googleId, String email, String username,
+                   int sealVersion, boolean hasPassword, String language, String theme, String termsVersion) {
+        this(id, tier, state, confirmed, googleId, email, username, sealVersion, hasPassword, language, theme, termsVersion,
+                FIRST_RUN_DONE);
+    }
 
     /** An account without a chosen language or theme, or its terms. */
     public Account(UUID id, String tier, String state, boolean confirmed, String googleId, String email, String username,

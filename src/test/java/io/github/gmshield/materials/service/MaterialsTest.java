@@ -87,7 +87,7 @@ class MaterialsTest {
                 TestMaterials.NO_RECORDS, TestLimits.none(), beans.getBeanProvider(PlatformTransactionManager.class));
         for (UUID gm : List.of(owner, other)) {
             as(gm, () -> new TransactionTemplate(transactions).execute(status -> {
-                library.createStarter(Language.EN);
+                TestLibraries.starter(library, Language.EN);
                 return null;
             }));
         }

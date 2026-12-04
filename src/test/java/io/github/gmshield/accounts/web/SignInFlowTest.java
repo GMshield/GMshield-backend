@@ -168,6 +168,8 @@ class SignInFlowTest {
         // Accounts stay between tests (each uses its own identities); attempts and sessions start empty.
         attempts.values.clear();
         sessions.clear();
+        // A failure armed by a test that stopped before the insert never reaches the next one.
+        accounts.failNextInsert.set(false);
         // Server and background threads log while a test reads the list: a copy-on-write list never throws
         // ConcurrentModificationException there (an ArrayList did, in a develop run of ConversationFlowTest).
         logged.list = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -276,6 +278,33 @@ class SignInFlowTest {
         assertThat(me(second).path("id").asString()).isEqualTo(row.id().toString());
         assertThat(accounts.rows.values().stream().filter(r -> r.id().equals(row.id()))).hasSize(1);
         secrets.add(second);
+    }
+
+    @Test
+    void aFirstSignInWhoseAccountInsertFailsKeepsTheAttemptAndARetryCreatesTheSameAccount() throws Exception {
+        String sub = "retry-" + UUID.randomUUID();
+        String username = "retry_" + sub.substring(6, 12);
+        Attempt attempt = start();
+        callback(attempt, code(sub, "retry@example.test"), 200);
+        UUID accountId = attempts.find(vault.tokenHash("sign-in", attempt.token())).orElseThrow().accountId();
+        accounts.failNextInsert.set(true);
+
+        JsonNode problem = complete(attempt.token(), username, true, 500);
+
+        assertThat(problem.path("code").asString()).isEqualTo("server.unexpected");
+        assertThat(problem.toString()).doesNotContain("account insert failed");
+        assertThat(accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub))).isEmpty();
+        assertThat(accounts.rows).doesNotContainKey(accountId);
+        // The attempt, and the account id it holds, are kept for a retry with the same token.
+        assertThat(attempts.values).hasSize(1);
+        assertThat(attempts.find(vault.tokenHash("sign-in", attempt.token())).orElseThrow().accountId()).isEqualTo(accountId);
+
+        String session = complete(attempt.token(), username, true, 200).path("sessionToken").asString();
+
+        assertThat(onlyAccountOf(sub).id()).isEqualTo(accountId);
+        assertThat(me(session).path("id").asString()).isEqualTo(accountId.toString());
+        assertThat(attempts.values).isEmpty();
+        secrets.addAll(List.of(sub, "retry@example.test", username, session));
     }
 
     @Test

@@ -12,6 +12,7 @@ import io.github.gmshield.jobs.service.JobPassageReads;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.service.SystemDeletion;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.MaterialSystemRow;
@@ -241,7 +242,7 @@ class ScopeSettingsIntegrationTest {
     private Owner owner() throws Exception {
         UUID id = TestAccounts.ordinary(accounts);
         return as(id, () -> {
-            new TransactionTemplate(transactions).executeWithoutResult(status -> library.createStarter(Language.PT_BR));
+            new TransactionTemplate(transactions).executeWithoutResult(status -> TestLibraries.starter(library, Language.PT_BR));
             Library.Campaign campaign = library.currentCampaign().orElseThrow();
             return new Owner(id, campaign.id(), campaign.system().id());
         });

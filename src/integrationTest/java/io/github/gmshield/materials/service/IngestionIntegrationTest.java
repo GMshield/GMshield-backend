@@ -20,6 +20,7 @@ import io.github.gmshield.knowledge.service.Ontology;
 import io.github.gmshield.knowledge.service.Records;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.StaleIndexes;
 import io.github.gmshield.materials.data.OutlineRow;
@@ -1604,7 +1605,7 @@ class IngestionIntegrationTest {
     void recordsAreStoredEncryptedRemovedBeforeTheirPassagesClearedOnReprocessAndCountedOnceAccepted()
             throws Exception {
         UUID owner = TestAccounts.ordinary(accounts);
-        write(owner, () -> library.createStarter(Language.EN));
+        write(owner, () -> TestLibraries.starter(library, Language.EN));
         UUID system = jdbc.sql("select id from system where owner_id = ?").param(owner).query(UUID.class).single();
         Chain chain = completed(owner, pdf(MIB), new Uploads.Details(null, null, null, List.of(system.toString())));
         JobClaims.Claim clean = claims.claim(chain.jobId());
@@ -1805,7 +1806,7 @@ class IngestionIntegrationTest {
     void proposalsAreStoredEncryptedShareTheSystemsNameSpaceAndGoWithTheirVersionAndMaterialOnPostgres()
             throws Exception {
         UUID owner = TestAccounts.ordinary(accounts);
-        write(owner, () -> library.createStarter(Language.EN));
+        write(owner, () -> TestLibraries.starter(library, Language.EN));
         UUID system = jdbc.sql("select id from system where owner_id = ?").param(owner).query(UUID.class).single();
         Chain chain = completed(owner, pdf(MIB), new Uploads.Details(null, null, null, List.of(system.toString())));
         JobClaims.Claim clean = claims.claim(chain.jobId());
@@ -1926,7 +1927,7 @@ class IngestionIntegrationTest {
     void aSystemsRecordsAreListedByNameFromItsReadyVersionsOnlyAndOneOpensWithItsReferencesGroupedOnPostgres()
             throws Exception {
         UUID owner = TestAccounts.ordinary(accounts);
-        write(owner, () -> library.createStarter(Language.EN));
+        write(owner, () -> TestLibraries.starter(library, Language.EN));
         UUID system = jdbc.sql("select id from system where owner_id = ?").param(owner).query(UUID.class).single();
         UUID campaign = jdbc.sql("select id from campaign where owner_id = ?").param(owner).query(UUID.class).single();
         Uploads.Details toSystem = new Uploads.Details(null, null, null, List.of(system.toString()));
@@ -2047,7 +2048,7 @@ class IngestionIntegrationTest {
     void aRecordsNameFingerprintFindsItsExactNameWithinTheScopeAndASearchStoresAndReadsRecordResultsOnPostgres()
             throws Exception {
         UUID owner = TestAccounts.ordinary(accounts);
-        write(owner, () -> library.createStarter(Language.EN));
+        write(owner, () -> TestLibraries.starter(library, Language.EN));
         UUID system = jdbc.sql("select id from system where owner_id = ?").param(owner).query(UUID.class).single();
         UUID campaign = jdbc.sql("select id from campaign where owner_id = ?").param(owner).query(UUID.class).single();
         Uploads.Details toSystem = new Uploads.Details(null, null, null, List.of(system.toString()));

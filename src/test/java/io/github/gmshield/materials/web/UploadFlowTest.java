@@ -14,6 +14,7 @@ import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.jobs.data.InMemoryJobStorage;
 import io.github.gmshield.jobs.data.JobMemoryStores;
 import io.github.gmshield.library.data.LibraryTestStores;
+import io.github.gmshield.library.web.StarterLibrary;
 import io.github.gmshield.materials.data.InMemoryMaterialStore;
 import io.github.gmshield.materials.data.InMemoryUploadStorage;
 import io.github.gmshield.materials.data.MaterialTestStores;
@@ -911,7 +912,10 @@ class UploadFlowTest {
         HttpResponse<String> response = post("/api/v1/sign-in/complete", complete);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         AccountRow row = accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub)).orElseThrow();
-        return new Gm(row.id(), json(response).path("sessionToken").asString());
+        String session = json(response).path("sessionToken").asString();
+        // Story 10.5: a first sign-in creates no library; this is what the first-run guidance creates.
+        StarterLibrary.create(URI.create("http://127.0.0.1:" + port), CREDENTIAL, session);
+        return new Gm(row.id(), session);
     }
 
     private String[] start() throws Exception {

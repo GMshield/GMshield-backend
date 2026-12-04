@@ -35,7 +35,6 @@ import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -71,11 +70,12 @@ import org.springframework.transaction.support.TransactionTemplate;
  * is the ready, not archived campaign the GM chose last ({@link #chooseCampaign}), else the oldest ready, not archived
  * one; none when there is none. Choosing never raises a campaign's version, and archiving forgets that it was chosen.
  *
- * <p>Story 4.1: both paths that create a system (the starter system and {@link #createSystem}) publish
- * {@link SystemCreated} inside the transaction that inserts it, so a listener's rows (the core record types of
+ * <p>Story 4.1: every path that creates a system ({@link #createSystem} and the sample library's) publishes
+ * {@link SystemCreated} inside the transaction that inserts it (so did a first sign-in's starter system, until Story 10.5
+ * removed it), so a listener's rows (the core record types of
  * {@code knowledge}) exist with the system or not at all.
  *
- * <p>Story 6.1: both paths that create a campaign (the starter campaign and {@link #createCampaign}) insert its first
+ * <p>Story 6.1: every path that creates a campaign ({@link #createCampaign} and the sample library's) inserts its first
  * Shield, unnamed, in the same transaction, so a campaign never exists without one ({@link Shields}).
  */
 @Service
@@ -104,10 +104,6 @@ public class Library {
     public static final int MAX_LIMIT = 50;
     /** The furthest position a list page may start at (a page's {@code offset}): far past any library. */
     public static final int MAX_OFFSET = 100_000;
-    /** The starter library's names, decided by Dalton on 2026-11-16. */
-    static final Map<Language, String[]> STARTER_NAMES = Map.of(
-            Language.PT_BR, new String[] {"Sistema sem nome", "Primeira campanha"},
-            Language.EN, new String[] {"Untitled system", "First campaign"});
     private static final Logger log = LoggerFactory.getLogger(Library.class);
 
     private final LibraryStore store;
@@ -188,32 +184,6 @@ public class Library {
     /** Campaigns (each with its system) and systems by id (Story 3.3), as {@link #places} finds them. */
     public record Places(Map<UUID, Campaign> campaigns, Map<UUID, GameSystem> systems) {
         public static final Places NONE = new Places(Map.of(), Map.of());
-    }
-
-    /**
-     * A first sign-in's starter library: one system and one campaign of it, named in the account's language, and the
-     * campaign's first Shield, unnamed (Story 6.1),
-     * for the owner of the work. Runs only inside the caller's transaction, so that the account and its starter
-     * library exist together or not at all. Publishes {@link SystemCreated} in that transaction (Story 4.1).
-     */
-    public void createStarter(Language language) {
-        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
-            throw new IllegalStateException("library.transaction_required");
-        }
-        UUID owner = OwnerContext.require();
-        String[] names = STARTER_NAMES.get(language == null ? Language.DEFAULT : language);
-        Instant now = now();
-        UUID systemId = Ids.newId();
-        store.insertSystem(new SystemRow(systemId, owner, vault.encryptText(binding(SYSTEM, FIELD_NAME, systemId, owner),
-                names[0]), nameFingerprint(names[0], null), now));
-        events.publishEvent(new SystemCreated(owner, systemId));
-        UUID campaignId = Ids.newId();
-        store.insertCampaign(new CampaignRow(campaignId, owner, systemId,
-                vault.encryptText(binding(CAMPAIGN, FIELD_NAME, campaignId, owner), names[1]),
-                campaignFingerprint(names[1]), null, null, 0, now));
-        store.insertShield(ShieldRow.unnamed(Ids.newId(), owner, campaignId, now));
-        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("systemId", systemId).addKeyValue("campaignId", campaignId)
-                .log("library.starter_created");
     }
 
     /**

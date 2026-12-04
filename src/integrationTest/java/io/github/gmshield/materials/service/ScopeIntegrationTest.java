@@ -9,6 +9,7 @@ import io.github.gmshield.library.data.CampaignRow;
 import io.github.gmshield.library.data.LibraryStore;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.materials.data.IndexChangeRow;
 import io.github.gmshield.materials.data.IndexStore;
 import io.github.gmshield.materials.data.MaterialRow;
@@ -92,7 +93,7 @@ class ScopeIntegrationTest {
     void aCampaignsScopeIsResolvedAndReadOnPostgres() {
         UUID owner = Ids.newId();
         Library.Campaign campaign = as(owner, () -> {
-            library.createStarter(Language.EN);
+            TestLibraries.starter(library, Language.EN);
             return library.currentCampaign().orElseThrow();
         });
         UUID system = campaign.system().id();
@@ -139,7 +140,7 @@ class ScopeIntegrationTest {
     void aMovedMaterialIsResolvedFromWhereItBelongsNowWithNoIndexWrite() {
         UUID owner = Ids.newId();
         Library.Campaign campaign = as(owner, () -> {
-            library.createStarter(Language.EN);
+            TestLibraries.starter(library, Language.EN);
             return library.currentCampaign().orElseThrow();
         });
         UUID system = campaign.system().id();
@@ -177,7 +178,7 @@ class ScopeIntegrationTest {
     void theOldVersionServesUntilItsReplacementIsAcceptedThenOnlyTheNewOneOnPostgres() {
         UUID owner = Ids.newId();
         Library.Campaign campaign = as(owner, () -> {
-            library.createStarter(Language.EN);
+            TestLibraries.starter(library, Language.EN);
             return library.currentCampaign().orElseThrow();
         });
         UUID old = material(owner, campaign.id(), null, "ready").getFirst();

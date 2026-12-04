@@ -144,6 +144,8 @@ class SampleLibraryFlowTest {
         AccountRow owner = reserved.getFirst();
         assertThat(owner.googleId()).isNull();
         assertThat(owner.passwordHash()).isNull();
+        // Story 10.5: nobody signs in as it, so it has no first-run guidance.
+        assertThat(owner.firstRun()).isEqualTo(AccountRow.FIRST_RUN_DONE);
         UUID materialId = UUID.fromString(first.path("materialId").asString());
         UUID versionId = UUID.fromString(first.path("versionId").asString());
         // Audited twice, with ids, a state and counts only.
@@ -412,6 +414,10 @@ class SampleLibraryFlowTest {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         AccountRow row = accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub)).orElseThrow();
         String session = json(response).path("sessionToken").asString();
+        // Story 10.5: a first sign-in creates no library; this is what the first-run guidance creates.
+        StarterLibrary.create(uri(""), CREDENTIAL, session);
+        // The clock stands still: a campaign chosen later (the sample one) must be chosen at a later instant.
+        clock.advance(java.time.Duration.ofSeconds(1));
         JsonNode campaign = json(client.send(HttpRequest.newBuilder(uri("/api/v1/campaigns/current"))
                 .header("Authorization", "Bearer " + CREDENTIAL).header("X-Session-Token", session).GET().build(),
                 HttpResponse.BodyHandlers.ofString()));

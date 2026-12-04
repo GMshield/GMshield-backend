@@ -6,12 +6,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import io.github.gmshield.accounts.data.SignInAttemptStore;
 import io.github.gmshield.conversations.data.ConversationRow;
 import io.github.gmshield.conversations.data.ConversationStore;
 import io.github.gmshield.library.service.CampaignFingerprints;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.service.SystemDeletion;
+import io.github.gmshield.library.web.StarterLibrary;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.MaterialSystemRow;
@@ -45,17 +45,12 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
 import org.springframework.context.ApplicationContext;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Primary;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -64,8 +59,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Story 1.11 against a real PostgreSQL and Redis (test mode: postgres:5432, redis:6379): the starter library of
- * a first sign-in and its rollback with the account, the vault's data key that survives it, the owner of every
+ * Story 1.11 against a real PostgreSQL and Redis (test mode: postgres:5432, redis:6379): a first sign-in stores the
+ * account alone, its first-run guidance open (Story 10.5 removed the starter library), the vault's data key that
+ * survives a rollback, the owner of every
  * library query, and the cross-owner tests of a system and a campaign through HTTP. Story 3.1: systems by name and
  * edition, stored only encrypted, edited by version (the store's conflicts on PostgreSQL's key and version), and
  * another owner's system on every new route and on {@code ?system=}. Story 3.2: campaigns created, renamed by version,
@@ -95,308 +91,17 @@ class LibraryIntegrationTest {
     /** Test mode's fixed service credential (application-test-mode.yaml). */
     private static final String CREDENTIAL = "gmshield-test-mode-frontend-credential-not-a-secret";
 
-    /** The real store, which can be told to fail its next campaign insert, as a database failure would. */
-    @TestConfiguration
-    static class FailingStore {
-        @Bean
-        @Primary
-        FailableLibraryStore failableLibraryStore(JpaLibraryStore real) {
-            return new FailableLibraryStore(real);
-        }
-    }
-
-    static class FailableLibraryStore implements LibraryStore {
-        final AtomicBoolean failNextCampaign = new AtomicBoolean();
-        private final LibraryStore real;
-
-        FailableLibraryStore(LibraryStore real) {
-            this.real = real;
-        }
-
-        @Override
-        public void insertSystem(SystemRow row) {
-            real.insertSystem(row);
-        }
-
-        @Override
-        public void insertCampaign(CampaignRow row) {
-            if (failNextCampaign.getAndSet(false)) {
-                throw new IllegalStateException("campaign insert failed");
-            }
-            real.insertCampaign(row);
-        }
-
-        @Override
-        public Optional<SystemRow> updateSystem(SystemChange change) {
-            return real.updateSystem(change);
-        }
-
-        @Override
-        public boolean systemNameTaken(byte[] nameFingerprint, UUID except) {
-            return real.systemNameTaken(nameFingerprint, except);
-        }
-
-        @Override
-        public List<SystemRow> systems(UUID before, int limit) {
-            return real.systems(before, limit);
-        }
-
-        @Override
-        public List<CampaignRow> campaigns(UUID systemId, boolean archived, UUID before, int limit) {
-            return real.campaigns(systemId, archived, before, limit);
-        }
-
-        @Override
-        public List<SystemRow> systemsFrom(int offset, int limit) {
-            return real.systemsFrom(offset, limit);
-        }
-
-        @Override
-        public long systemCount() {
-            return real.systemCount();
-        }
-
-        @Override
-        public List<CampaignRow> campaignsFrom(UUID systemId, boolean archived, int offset, int limit) {
-            return real.campaignsFrom(systemId, archived, offset, limit);
-        }
-
-        @Override
-        public long campaignCount(UUID systemId, boolean archived) {
-            return real.campaignCount(systemId, archived);
-        }
-
-        @Override
-        public List<UUID> campaignIdsOf(UUID systemId) {
-            return real.campaignIdsOf(systemId);
-        }
-
-        @Override
-        public Optional<CampaignRow> updateCampaign(CampaignChange change) {
-            return real.updateCampaign(change);
-        }
-
-        @Override
-        public Optional<CampaignRow> updateCampaignParty(CampaignPartyChange change) {
-            return real.updateCampaignParty(change);
-        }
-
-        @Override
-        public boolean chooseCampaign(UUID id, Instant at) {
-            return real.chooseCampaign(id, at);
-        }
-
-        @Override
-        public boolean campaignNameTaken(UUID systemId, byte[] nameFingerprint, UUID except) {
-            return real.campaignNameTaken(systemId, nameFingerprint, except);
-        }
-
-        @Override
-        public List<CampaignRow> campaignsWithoutFingerprint(UUID systemId) {
-            return real.campaignsWithoutFingerprint(systemId);
-        }
-
-        @Override
-        public boolean fillCampaignFingerprint(UUID id, byte[] nameFingerprint) {
-            return real.fillCampaignFingerprint(id, nameFingerprint);
-        }
-
-        @Override
-        public Optional<SystemRow> findSystem(UUID id) {
-            return real.findSystem(id);
-        }
-
-        @Override
-        public Optional<SampleLibraryRow> sampleLibrary() {
-            return real.sampleLibrary();
-        }
-
-        @Override
-        public SampleLibraryRow saveSampleLibrary(SampleLibraryRow row) {
-            return real.saveSampleLibrary(row);
-        }
-
-        @Override
-        public Optional<UUID> sampleFile(byte[] fingerprint) {
-            return real.sampleFile(fingerprint);
-        }
-
-        @Override
-        public boolean sampleFileMaterial(UUID materialId) {
-            return real.sampleFileMaterial(materialId);
-        }
-
-        @Override
-        public boolean saveSampleFile(byte[] fingerprint, UUID materialId) {
-            return real.saveSampleFile(fingerprint, materialId);
-        }
-
-        @Override
-        public Optional<CampaignRow> sampleCampaign() {
-            return real.sampleCampaign();
-        }
-
-        @Override
-        public Optional<CampaignRow> findCampaign(UUID id) {
-            return real.findCampaign(id);
-        }
-
-        @Override
-        public List<SystemRow> findSystems(java.util.Collection<UUID> ids) {
-            return real.findSystems(ids);
-        }
-
-        @Override
-        public List<CampaignRow> findCampaigns(java.util.Collection<UUID> ids) {
-            return real.findCampaigns(ids);
-        }
-
-        @Override
-        public Optional<CampaignRow> currentCampaign() {
-            return real.currentCampaign();
-        }
-
-        @Override
-        public boolean markDeleting(UUID id, Instant at) {
-            return real.markDeleting(id, at);
-        }
-
-        @Override
-        public boolean deleting(UUID id) {
-            return real.deleting(id);
-        }
-
-        @Override
-        public List<UUID> campaignIdsOfDeleting(UUID systemId) {
-            return real.campaignIdsOfDeleting(systemId);
-        }
-
-        @Override
-        public boolean deleteDeleting(UUID id) {
-            return real.deleteDeleting(id);
-        }
-
-        @Override
-        public boolean markCampaignDeleting(UUID id, Instant at) {
-            return real.markCampaignDeleting(id, at);
-        }
-
-        @Override
-        public boolean campaignDeleting(UUID id) {
-            return real.campaignDeleting(id);
-        }
-
-        @Override
-        public boolean deleteDeletingCampaign(UUID id) {
-            return real.deleteDeletingCampaign(id);
-        }
-
-        @Override
-        public void insertShield(ShieldRow row) {
-            real.insertShield(row);
-        }
-
-        @Override
-        public Optional<ShieldRow> findShield(UUID campaignId, UUID id) {
-            return real.findShield(campaignId, id);
-        }
-
-        @Override
-        public List<ShieldRow> shields(UUID campaignId, UUID after, int limit) {
-            return real.shields(campaignId, after, limit);
-        }
-
-        @Override
-        public List<ShieldRow> shieldsFrom(UUID campaignId, int offset, int limit) {
-            return real.shieldsFrom(campaignId, offset, limit);
-        }
-
-        @Override
-        public long shieldCount(UUID campaignId) {
-            return real.shieldCount(campaignId);
-        }
-
-        @Override
-        public boolean shieldNameTaken(UUID campaignId, byte[] nameFingerprint, UUID except) {
-            return real.shieldNameTaken(campaignId, nameFingerprint, except);
-        }
-
-        @Override
-        public Optional<ShieldRow> renameShield(UUID campaignId, UUID id, long version, byte[] name,
-                                                byte[] nameFingerprint) {
-            return real.renameShield(campaignId, id, version, name, nameFingerprint);
-        }
-
-        @Override
-        public int deleteShieldsOf(java.util.Collection<UUID> campaignIds) {
-            return real.deleteShieldsOf(campaignIds);
-        }
-
-        @Override
-        public Optional<CampaignRow> lockCampaign(UUID id) {
-            return real.lockCampaign(id);
-        }
-
-        @Override
-        public boolean markShieldDeleting(UUID campaignId, UUID id, Instant at) {
-            return real.markShieldDeleting(campaignId, id, at);
-        }
-
-        @Override
-        public boolean shieldDeleting(UUID id) {
-            return real.shieldDeleting(id);
-        }
-
-        @Override
-        public boolean deleteDeletingShield(UUID id) {
-            return real.deleteDeletingShield(id);
-        }
-
-        @Override
-        public boolean insertRoll(RollRow row) {
-            return real.insertRoll(row);
-        }
-
-        @Override
-        public Optional<RollRow> findRollByKey(UUID rollKey) {
-            return real.findRollByKey(rollKey);
-        }
-
-        @Override
-        public List<RollRow> rolls(UUID shieldId, UUID before, int limit) {
-            return real.rolls(shieldId, before, limit);
-        }
-
-        @Override
-        public long rollCount(UUID shieldId) {
-            return real.rollCount(shieldId);
-        }
-
-        @Override
-        public int deleteRollsOf(UUID shieldId) {
-            return real.deleteRollsOf(shieldId);
-        }
-
-        @Override
-        public List<RollRow> ownerRolls(UUID after, int limit) {
-            return real.ownerRolls(after, limit);
-        }
-    }
-
     @Value("${local.server.port}")
     private int port;
 
     @Autowired
-    private FailableLibraryStore store;
+    private JpaLibraryStore store;
 
     @Autowired
     private JdbcClient jdbc;
 
     @Autowired
     private ApplicationContext context;
-
-    @Autowired
-    private SignInAttemptStore attempts;
 
     @Autowired
     private Vault vault;
@@ -421,12 +126,7 @@ class LibraryIntegrationTest {
 
     private final HttpClient client = HttpClient.newHttpClient();
 
-    @BeforeEach
-    void armNothing() {
-        store.failNextCampaign.set(false);
-    }
-
-    /** A signed-up account: its id and session, and its starter system and campaign. */
+    /** A signed-up account: its id and session, and the system and campaign it created as the first-run guidance does. */
     record Gm(UUID id, String session, UUID systemId, UUID campaignId) {
     }
 
@@ -468,7 +168,18 @@ class LibraryIntegrationTest {
     }
 
     @Test
-    void theStarterAndTheAccountAreStoredTogetherWithTheSameOwnerAndOnlyEncrypted() throws Exception {
+    void aFirstSignInStoresTheAccountAloneItsFirstRunOpenAndWhatTheGuidanceCreatesOnlyEncrypted() throws Exception {
+        String sub = "it-alone-" + UUID.randomUUID();
+        HttpResponse<String> signedIn = complete(identified(sub), "ita_" + sub.substring(sub.length() - 12), "en");
+        assertThat(signedIn.statusCode()).as(signedIn.body()).isEqualTo(200);
+        String session = json(signedIn).path("sessionToken").asString();
+        UUID alone = UUID.fromString(ok(get("/api/v1/me", session)).path("id").asString());
+        assertThat(jdbc.sql("select first_run from account where id = ?").param(alone).query(String.class).single())
+                .isEqualTo("open");
+        assertThat(count("select count(*) from system where owner_id = ?", alone)).isZero();
+        assertThat(count("select count(*) from campaign where owner_id = ?", alone)).isZero();
+        assertThat(get("/api/v1/campaigns/current", session).statusCode()).isEqualTo(404);
+
         Gm gm = signUp("en");
 
         assertThat(count("select count(*) from account where id = ?", gm.id())).isEqualTo(1);
@@ -483,34 +194,6 @@ class LibraryIntegrationTest {
         assertThat(vault.decryptText(new Binding("system", "name", gm.systemId(), gm.id()), systemName)).isEqualTo("Untitled system");
         assertThat(vault.decryptText(new Binding("campaign", "name", gm.campaignId(), gm.id()), campaignName))
                 .isEqualTo("First campaign");
-    }
-
-    @Test
-    void whenTheStarterFailsNoAccountOrSystemIsLeftAndTheRetryKeepsTheAccountIdAndKey() throws Exception {
-        String sub = "it-fail-" + UUID.randomUUID();
-        String username = "itf_" + sub.substring(sub.length() - 12);
-        String attempt = identified(sub);
-        store.failNextCampaign.set(true);
-
-        HttpResponse<String> failed = complete(attempt, username, "en");
-
-        assertThat(failed.statusCode()).isEqualTo(500);
-        assertThat(json(failed).path("code").asString()).isEqualTo("server.unexpected");
-        // The attempt keeps its account id, whose data key the callback created; nothing else was stored.
-        UUID owner = attempts.find(vault.tokenHash("sign-in", attempt)).orElseThrow().accountId();
-        assertThat(count("select count(*) from account where id = ?", owner)).isZero();
-        assertThat(count("select count(*) from system where owner_id = ?", owner)).isZero();
-        assertThat(count("select count(*) from campaign where owner_id = ?", owner)).isZero();
-        byte[] key = jdbc.sql("select wrapped from vault_data_key where owner_id = ?").param(owner).query(byte[].class).single();
-
-        HttpResponse<String> retried = complete(attempt, username, "en");
-
-        assertThat(retried.statusCode()).as(retried.body()).isEqualTo(200);
-        assertThat(count("select count(*) from account where id = ?", owner)).isEqualTo(1);
-        assertThat(count("select count(*) from system where owner_id = ?", owner)).isEqualTo(1);
-        assertThat(count("select count(*) from campaign where owner_id = ?", owner)).isEqualTo(1);
-        assertThat(jdbc.sql("select wrapped from vault_data_key where owner_id = ?").param(owner).query(byte[].class).list())
-                .containsExactly(key);
     }
 
     @Test
@@ -948,7 +631,10 @@ class LibraryIntegrationTest {
                 .isInstanceOfSatisfying(LibraryConflict.class,
                         conflict -> assertThat(conflict.reason()).isEqualTo(LibraryConflict.Reason.STALE_VERSION));
         assertThat(version(gm.campaignId())).isZero();
-        // Another owner's campaign is not there to change or to choose.
+        // Another owner's campaign is not there to change or to choose. (Created as the first-run guidance does, through
+        // POST /api/v1/campaigns, it is already chosen: the foreign choice must leave that moment as it is.)
+        String chosenBefore = jdbc.sql("select chosen_at::text from campaign where id = ?").param(gm.campaignId())
+                .query(String.class).single();
         UUID b = Ids.newId();
         Optional<CampaignRow> foreign = OwnerContext.callAs(b, () -> new TransactionTemplate(transactions).execute(status ->
                 store.updateCampaign(new CampaignChange(gm.campaignId(), 0, new byte[] {1}, taken, true, now))));
@@ -956,8 +642,10 @@ class LibraryIntegrationTest {
         Boolean chosen = OwnerContext.callAs(b, () -> new TransactionTemplate(transactions).execute(status ->
                 store.chooseCampaign(gm.campaignId(), now)));
         assertThat(chosen).isFalse();
-        assertThat(jdbc.sql("select chosen_at is null and archived_at is null from campaign where id = ?")
+        assertThat(jdbc.sql("select archived_at is null from campaign where id = ?")
                 .param(gm.campaignId()).query(Boolean.class).single()).isTrue();
+        assertThat(jdbc.sql("select chosen_at::text from campaign where id = ?").param(gm.campaignId())
+                .query(String.class).single()).isEqualTo(chosenBefore);
     }
 
     @Test
@@ -1448,6 +1136,8 @@ class LibraryIntegrationTest {
         HttpResponse<String> response = complete(attempt, "it_" + sub.substring(sub.length() - 12), language);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         String session = json(response).path("sessionToken").asString();
+        // Story 10.5: a first sign-in creates no library; this is what the first-run guidance creates.
+        StarterLibrary.create(URI.create("http://127.0.0.1:" + port), CREDENTIAL, session, language == null ? "pt-BR" : language);
         JsonNode current = ok(get("/api/v1/campaigns/current", session));
         UUID campaignId = UUID.fromString(current.path("id").asString());
         UUID owner = jdbc.sql("select owner_id from campaign where id = ?").param(campaignId).query(UUID.class).single();

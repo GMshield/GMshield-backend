@@ -24,6 +24,7 @@ import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.service.Rolls;
 import io.github.gmshield.library.service.SystemDeletion;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.materials.service.Uploads;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.Ids;
@@ -371,6 +372,8 @@ class AccountDeletionIntegrationTest {
         signUp.signUp(username, email, PHRASE, true, SignIn.TERMS_VERSION, Language.PT_BR, null);
         Sessions.Grant confirmed = signUp.confirm(link(email), PHRASE);
         UUID id = sessions.account(confirmed.token()).id();
+        // Story 10.5: no starter library at sign-up; the system and campaign the first-run guidance creates.
+        OwnerContext.runAs(id, () -> TestLibraries.starter(library, Language.PT_BR));
         return new Signed(id, username, email, confirmed.token());
     }
 

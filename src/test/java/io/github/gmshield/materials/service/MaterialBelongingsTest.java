@@ -111,7 +111,7 @@ class MaterialBelongingsTest {
                 beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class));
         for (UUID gm : List.of(owner, other)) {
             as(gm, () -> new TransactionTemplate(transactions).execute(status -> {
-                library.createStarter(Language.EN);
+                TestLibraries.starter(library, Language.EN);
                 return null;
             }));
         }

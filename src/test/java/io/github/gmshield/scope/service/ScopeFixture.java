@@ -4,6 +4,7 @@ import io.github.gmshield.library.data.CampaignRow;
 import io.github.gmshield.library.data.InMemoryLibraryStore;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.materials.data.IndexChangeRow;
 import io.github.gmshield.materials.data.InMemoryIndexStore;
 import io.github.gmshield.materials.data.InMemoryMaterialStore;
@@ -61,7 +62,7 @@ final class ScopeFixture {
     Starter starter() {
         UUID owner = Ids.newId();
         return as(owner, () -> {
-            library.createStarter(Language.EN);
+            TestLibraries.starter(library, Language.EN);
             Library.Campaign campaign = library.currentCampaign().orElseThrow();
             return new Starter(owner, campaign.id(), campaign.system().id());
         });

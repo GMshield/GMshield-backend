@@ -7,6 +7,7 @@ import io.github.gmshield.accounts.service.Accounts;
 import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.MaterialSystemRow;
 import io.github.gmshield.materials.data.CurrentVersion;
@@ -493,7 +494,7 @@ class MaterialIntegrationTest {
     private Owner owner() throws Exception {
         UUID id = TestAccounts.ordinary(accounts);
         return as(id, () -> {
-            new TransactionTemplate(transactions).executeWithoutResult(status -> library.createStarter(Language.EN));
+            new TransactionTemplate(transactions).executeWithoutResult(status -> TestLibraries.starter(library, Language.EN));
             Library.Campaign campaign = library.currentCampaign().orElseThrow();
             return new Owner(id, campaign.id(), campaign.system().id());
         });

@@ -118,8 +118,9 @@ class SignInController {
                     + " that is no longer the current one, this example, is request.terms_outdated (409) and nothing is"
                     + " created. Absent: the draft from before contract 1.87.0", example = SignIn.TERMS_VERSION)
             String termsVersion,
-            @Schema(description = "The interface's language: the new account's first system and campaign are named in"
-                    + " it. Optional, pt-BR when absent", allowableValues = {"pt-BR", "en"}, defaultValue = "pt-BR",
+            @Schema(description = "The interface's language. No longer used to name anything since contract 1.90.0 (a"
+                    + " new account starts with no system and no campaign, its first-run guidance open); still checked."
+                    + " Optional, pt-BR when absent", allowableValues = {"pt-BR", "en"}, defaultValue = "pt-BR",
                     example = "pt-BR") String language) {
     }
 
@@ -181,12 +182,15 @@ class SignInController {
 
     @PostMapping(path = COMPLETE, consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "completeSignIn",
-            summary = "The username step of a first sign-in: creates the account and starts a session")
+            summary = "The username step of a first sign-in: creates the account, with no system and no campaign and its"
+                    + " first-run guidance open (contract 1.90.0), and starts a session")
     ResponseEntity<SessionGrant> complete(@RequestBody CompleteSignIn request) {
-        Language language = request.language() == null ? Language.DEFAULT : Language.fromTag(request.language())
-                .orElseThrow(() -> new ApiException(ApiProblem.forStatus(400)));
+        // The language names nothing any more (Story 10.5), but an unknown one is still refused, as before.
+        if (request.language() != null && Language.fromTag(request.language()).isEmpty()) {
+            throw new ApiException(ApiProblem.forStatus(400));
+        }
         Sessions.Grant grant = signIn.complete(request.attemptToken(), request.username(),
-                Boolean.TRUE.equals(request.termsAccepted()), request.termsVersion(), language);
+                Boolean.TRUE.equals(request.termsAccepted()), request.termsVersion());
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(SessionGrant.of(grant));
     }
 

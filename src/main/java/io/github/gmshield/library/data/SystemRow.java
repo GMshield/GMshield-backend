@@ -22,7 +22,7 @@ public record SystemRow(UUID id, UUID ownerId, byte[] name, byte[] nameFingerpri
         this(id, ownerId, name, nameFingerprint, edition, description, version, createdAt, false);
     }
 
-    /** A new row with a name only (a first sign-in's starter system): no edition, no description, version 0. */
+    /** A new row with a name only (what a first sign-in's starter system was until Story 10.5): no edition, no description, version 0. */
     public SystemRow(UUID id, UUID ownerId, byte[] name, byte[] nameFingerprint, Instant createdAt) {
         this(id, ownerId, name, nameFingerprint, null, null, 0, createdAt);
     }

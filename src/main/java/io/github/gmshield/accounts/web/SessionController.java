@@ -35,14 +35,19 @@ class SessionController {
         this.sessions = sessions;
     }
 
-    @Schema(name = "Me", requiredProperties = {"id", "username", "administrator", "termsAccepted"})
+    @Schema(name = "Me", requiredProperties = {"id", "username", "administrator", "termsAccepted", "firstRun"})
     record Me(
             @Schema(description = "The account's id: the browser keys this account's pending rolls with it (Story 6.4)",
                     example = "01890a5d-ac96-774b-bcce-b302099a8057") UUID id,
             @Schema(description = "The username, as typed", example = "mestre_ana") String username,
             @Schema(description = "Whether the account is an administrator (Story 9.1)") boolean administrator,
             @Schema(description = "Whether the account accepted the current terms of use and privacy notice (contract"
-                    + " 1.87.0); if not, POST /api/v1/account/terms records it") boolean termsAccepted) {
+                    + " 1.87.0); if not, POST /api/v1/account/terms records it") boolean termsAccepted,
+            @Schema(description = "The first-run guidance (contract 1.90.0): open while the conversation screens show it"
+                    + " (an account created from Story 10.5 starts so), skipped once the user skipped it or opened the"
+                    + " sample library from it, done once the user pressed its \"Fazer a primeira pergunta\" (and for"
+                    + " every account created before Story 10.5). PATCH /api/v1/account/preferences changes it",
+                    allowableValues = {"open", "skipped", "done"}, example = "open") String firstRun) {
     }
 
     @GetMapping(path = ME, produces = MediaType.APPLICATION_JSON_VALUE)
@@ -51,7 +56,7 @@ class SessionController {
     ResponseEntity<Me> me(@RequestHeader(name = HEADER, required = false) String sessionToken) {
         Account account = sessions.account(sessionToken);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Me(account.id(), account.username(),
-                account.administrator(), account.termsAccepted()));
+                account.administrator(), account.termsAccepted(), account.firstRun()));
     }
 
     @PostMapping(path = RENEWAL, produces = MediaType.APPLICATION_JSON_VALUE)
