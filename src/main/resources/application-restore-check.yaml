@@ -19,6 +19,9 @@ gmshield:
     # Also the index removal retry sweep and the artifacts' index retry sweep.
     index-retry-sweep:
       enabled: false
+    # The index count (Story 10.6 part A, jobs.service.IndexCountSchedule): no index.count jobs from a restored copy.
+    index-count:
+      enabled: false
     warm-up:
       enabled: false
   library:
