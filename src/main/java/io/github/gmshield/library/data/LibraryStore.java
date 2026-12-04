@@ -299,4 +299,29 @@ public interface LibraryStore {
      * a UUID v7), only those after the roll {@code after} in that order when it is given, at most {@code limit}.
      */
     List<RollRow> ownerRolls(UUID after, int limit);
+
+    /** The sample library's reserved owner and system (Story 10.4), whoever the owner of the work is. */
+    record SampleLibraryRow(UUID ownerId, UUID systemId) {
+    }
+
+    /**
+     * The one row of {@code sample_library} (Story 10.4): not an owner's library, so every owner reads it; empty until
+     * the setup ran.
+     */
+    Optional<SampleLibraryRow> sampleLibrary();
+
+    /** Stores the one row of {@code sample_library} unless it exists; answers the row as stored. */
+    SampleLibraryRow saveSampleLibrary(SampleLibraryRow row);
+
+    /** The material the setup took in for this file fingerprint (Story 10.4), if any. */
+    Optional<UUID> sampleFile(byte[] fingerprint);
+
+    /** Whether the setup took this material in (its mark: accept it and approve its proposals on review). */
+    boolean sampleFileMaterial(UUID materialId);
+
+    /** Stores the mark of a file the setup took in; false when its fingerprint or material has one already. */
+    boolean saveSampleFile(byte[] fingerprint, UUID materialId);
+
+    /** The current owner's ready sample campaign (Story 10.4), archived or not, of a ready system; empty if none. */
+    Optional<CampaignRow> sampleCampaign();
 }

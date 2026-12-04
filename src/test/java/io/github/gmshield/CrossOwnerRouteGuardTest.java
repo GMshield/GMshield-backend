@@ -33,17 +33,29 @@ class CrossOwnerRouteGuardTest extends HttpTestSupport {
      * Operations with a path parameter that the audit does not walk, each with its reason. The uploads are audited too,
      * through an image of an open set.
      */
-    static final Map<String, String> EXEMPT = Map.of(
-            "PUT /api/v1/administration/allowlist/{accountId}", "names an account, not an owner's item (Story 9.6)",
-            "DELETE /api/v1/administration/allowlist/{accountId}", "names an account, not an owner's item (Story 9.6)",
-            "PUT /api/v1/administration/blocks/{accountId}", "names an account, not an owner's item (Story 9.7)",
-            "PUT /api/v1/administration/blocks/{accountId}/permanent", "names an account, not an owner's item (Story 9.8)",
-            "DELETE /api/v1/administration/blocks/{accountId}", "names an account, not an owner's item (Story 9.7)",
-            "DELETE /api/v1/administration/accounts/{accountId}", "names an account, not an owner's item (Story 9.7)",
-            "POST /api/v1/administration/incident-notice/{noticeId}/mail",
-            "names the installation's incident notice, not an owner's item (Story 10.3)",
-            "DELETE /api/v1/administration/incident-notice/{noticeId}",
-            "names the installation's incident notice, not an owner's item (Story 10.3)");
+    static final Map<String, String> EXEMPT = Map.ofEntries(
+            Map.entry("PUT /api/v1/administration/allowlist/{accountId}",
+                    "names an account, not an owner's item (Story 9.6)"),
+            Map.entry("DELETE /api/v1/administration/allowlist/{accountId}",
+                    "names an account, not an owner's item (Story 9.6)"),
+            Map.entry("PUT /api/v1/administration/blocks/{accountId}",
+                    "names an account, not an owner's item (Story 9.7)"),
+            Map.entry("PUT /api/v1/administration/blocks/{accountId}/permanent",
+                    "names an account, not an owner's item (Story 9.8)"),
+            Map.entry("DELETE /api/v1/administration/blocks/{accountId}",
+                    "names an account, not an owner's item (Story 9.7)"),
+            Map.entry("DELETE /api/v1/administration/accounts/{accountId}",
+                    "names an account, not an owner's item (Story 9.7)"),
+            Map.entry("POST /api/v1/administration/incident-notice/{noticeId}/mail",
+                    "names the installation's incident notice, not an owner's item (Story 10.3)"),
+            Map.entry("DELETE /api/v1/administration/incident-notice/{noticeId}",
+                    "names the installation's incident notice, not an owner's item (Story 10.3)"),
+            Map.entry("GET /api/v1/systems/{id}/sample/record-types/{key}/records",
+                    "{key} is a record type key; {id} answers as on GET …/sample (Story 10.4)"),
+            Map.entry("GET /api/v1/systems/{id}/sample",
+                    "the account's sample system only; any other is not found (Story 10.4, SampleLibraryFlowTest)"),
+            Map.entry("GET /api/v1/systems/{id}/sample/records/{recordId}",
+                    "a sample record of the account's sample system only (Story 10.4, SampleLibraryFlowTest)"));
 
     /** Public paths that no library owner holds, each with its reason: the session filter does not cover them. */
     static final Map<String, String> NOT_OWNER_SCOPED = Map.ofEntries(
@@ -84,6 +96,8 @@ class CrossOwnerRouteGuardTest extends HttpTestSupport {
                     "withdraws the incident notice, behind AdministratorFilter (Story 10.3)"),
             Map.entry("/api/v1/administration/incident-notice/{noticeId}/mail",
                     "mails the incident notice, behind AdministratorFilter (Story 10.3)"),
+            Map.entry("/api/v1/administration/sample-library",
+                    "sets the sample library up, behind AdministratorFilter (Story 10.4)"),
             Map.entry("/api/v1/version", "the build's version, for anyone"));
 
     @Test

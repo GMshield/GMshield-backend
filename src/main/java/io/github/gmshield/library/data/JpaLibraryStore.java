@@ -700,4 +700,49 @@ class JpaLibraryStore implements LibraryStore {
         }
         return current;
     }
+
+    @Override
+    public Optional<SampleLibraryRow> sampleLibrary() {
+        List<?> found = em().createNativeQuery("select owner_id, system_id from sample_library where id = 1")
+                .getResultList();
+        return found.stream().findFirst().map(row -> {
+            Object[] values = (Object[]) row;
+            return new SampleLibraryRow((UUID) values[0], (UUID) values[1]);
+        });
+    }
+
+    @Override
+    public SampleLibraryRow saveSampleLibrary(SampleLibraryRow row) {
+        em().createNativeQuery("insert into sample_library (id, owner_id, system_id) values (1, :owner, :system)"
+                        + " on conflict do nothing")
+                .setParameter("owner", row.ownerId()).setParameter("system", row.systemId()).executeUpdate();
+        return sampleLibrary().orElseThrow(() -> new IllegalStateException("library.sample_library_missing"));
+    }
+
+    @Override
+    public Optional<UUID> sampleFile(byte[] fingerprint) {
+        List<?> found = em().createNativeQuery("select material_id from sample_library_file"
+                + " where fingerprint = :fingerprint", UUID.class).setParameter("fingerprint", fingerprint).getResultList();
+        return found.stream().findFirst().map(UUID.class::cast);
+    }
+
+    @Override
+    public boolean sampleFileMaterial(UUID materialId) {
+        return !em().createNativeQuery("select material_id from sample_library_file where material_id = :material",
+                UUID.class).setParameter("material", materialId).getResultList().isEmpty();
+    }
+
+    @Override
+    public boolean saveSampleFile(byte[] fingerprint, UUID materialId) {
+        return em().createNativeQuery("insert into sample_library_file (fingerprint, material_id)"
+                        + " values (:fingerprint, :material) on conflict do nothing")
+                .setParameter("fingerprint", fingerprint).setParameter("material", materialId).executeUpdate() == 1;
+    }
+
+    @Override
+    public Optional<CampaignRow> sampleCampaign() {
+        return em().createQuery("select c from LibraryCampaign c where c.sample = true and" + READY_CAMPAIGN
+                        + " order by c.id", CampaignEntity.class)
+                .setMaxResults(1).getResultList().stream().findFirst().map(CampaignEntity::row);
+    }
 }

@@ -21,7 +21,8 @@ import java.util.UUID;
  * {@link #allowedSources}, so no read of a material's passages or records ever reaches one, and only a question's input
  * lists them, among the campaign tier's sources ({@link Scopes#questionInput}). From Story 5.6 part A it holds, apart,
  * the ids of the live artifacts shared into the campaign when its system tier is on ({@link #shared}): the same rules,
- * among the system tier's sources. {@code toString} names ids and counts only.
+ * among the system tier's sources. From Story 10.4 a sample campaign's system tier is the sample library's: its sources
+ * are the reserved owner's ({@link #sampleOwner}). {@code toString} names ids and counts only.
  */
 public final class ResolvedScope {
 
@@ -34,6 +35,7 @@ public final class ResolvedScope {
     private final Set<String> recordTypes;
     private final Set<UUID> artifacts;
     private final Set<UUID> shared;
+    private final UUID sampleOwner;
 
     /**
      * {@code sources} and {@code pending} by tier (a missing tier has none); {@code materialOf} the material of each
@@ -45,6 +47,17 @@ public final class ResolvedScope {
     ResolvedScope(UUID ownerId, UUID campaignId, ScopeSettings settings, Map<Tier, List<UUID>> sources,
                   Map<Tier, List<UUID>> pending, Map<UUID, UUID> materialOf, Set<String> recordTypes,
                   Set<UUID> artifacts, Set<UUID> shared) {
+        this(ownerId, campaignId, settings, sources, pending, materialOf, recordTypes, artifacts, shared, null);
+    }
+
+    /**
+     * As above, with {@code sampleOwner} (Story 10.4): the sample library's reserved owner, whose ready sources are the
+     * system tier's when the campaign is a sample one; null for any other campaign.
+     */
+    ResolvedScope(UUID ownerId, UUID campaignId, ScopeSettings settings, Map<Tier, List<UUID>> sources,
+                  Map<Tier, List<UUID>> pending, Map<UUID, UUID> materialOf, Set<String> recordTypes,
+                  Set<UUID> artifacts, Set<UUID> shared, UUID sampleOwner) {
+        this.sampleOwner = sampleOwner;
         this.ownerId = Objects.requireNonNull(ownerId, "ownerId");
         this.campaignId = Objects.requireNonNull(campaignId, "campaignId");
         this.settings = Objects.requireNonNull(settings, "settings");
@@ -72,7 +85,16 @@ public final class ResolvedScope {
         Set<UUID> sharedLeft = new LinkedHashSet<>(shared);
         sharedLeft.remove(artifactId);
         return new ResolvedScope(ownerId, campaignId, settings, sources, pending, materialOf, recordTypes, ownLeft,
-                sharedLeft);
+                sharedLeft, sampleOwner);
+    }
+
+    /**
+     * This scope as the sample library's reserved owner reads it (Story 10.4): the same sources and record types, with
+     * neither the campaign's artifacts nor those shared into it, which are the asker's alone.
+     */
+    ResolvedScope sampleView() {
+        return new ResolvedScope(ownerId, campaignId, settings, sources, pending, materialOf, recordTypes, Set.of(),
+                Set.of(), sampleOwner);
     }
 
     /**
@@ -106,6 +128,31 @@ public final class ResolvedScope {
      */
     public Set<String> recordTypes() {
         return recordTypes;
+    }
+
+    /**
+     * The sample library's reserved owner (Story 10.4) when the campaign is a sample one: the owner of every source of
+     * the system tier, whose passages, records and pages {@link Scopes} reads under that owner, apart; empty otherwise.
+     */
+    public Optional<UUID> sampleOwner() {
+        return Optional.ofNullable(sampleOwner);
+    }
+
+    /** The owner of a tier's sources (Story 10.4): the reserved owner for a sample campaign's system tier. */
+    public UUID ownerOf(Tier tier) {
+        return tier == Tier.SYSTEM && sampleOwner != null ? sampleOwner : ownerId;
+    }
+
+    /** The allowed sources the reserved owner holds (Story 10.4): a sample campaign's system tier; none otherwise. */
+    public Set<UUID> sampleSources() {
+        return sampleOwner == null ? Set.of() : Set.copyOf(sources.get(Tier.SYSTEM));
+    }
+
+    /** The allowed sources the owner the scope was resolved for holds (every one but {@link #sampleSources}). */
+    public Set<UUID> ownSources() {
+        Set<UUID> own = new LinkedHashSet<>(allowedSources());
+        own.removeAll(sampleSources());
+        return Set.copyOf(own);
     }
 
     /** The owner the scope was resolved for. */
@@ -175,6 +222,6 @@ public final class ResolvedScope {
                 + sources.get(Tier.CAMPAIGN).size() + ", systemSources=" + sources.get(Tier.SYSTEM).size()
                 + ", otherSources=" + sources.get(Tier.OTHER).size() + ", pending=" + pending().size()
                 + ", recordTypes=" + recordTypes.size() + ", artifacts=" + artifacts.size() + ", shared=" + shared.size()
-                + "]";
+                + ", sample=" + (sampleOwner != null) + "]";
     }
 }

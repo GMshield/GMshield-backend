@@ -358,7 +358,8 @@ public class Accounts {
         }
         AccountRow current = found.get();
         Account checked = open(current);
-        if (checked.sealVersion() != expectedSealVersion || !from.equals(checked.state())) {
+        // Story 10.4: the reserved account is never blocked.
+        if (checked.sealVersion() != expectedSealVersion || !from.equals(checked.state()) || checked.reserved()) {
             return Optional.empty();
         }
         int sealVersion = checked.sealVersion() + 1;
@@ -412,6 +413,36 @@ public class Accounts {
                 throw new ApiException(AccountProblems.SIGN_IN_EXPIRED);
             }
         }
+    }
+
+    /**
+     * The sample library's reserved account (Story 10.4), its seal checked; empty while none exists. Never an
+     * administrator, and found by no look-up by address or username.
+     */
+    Optional<Account> reserved() {
+        return store.findByTier(Account.TIER_RESERVED).stream().findFirst().map(this::open);
+    }
+
+    /**
+     * Creates the sample library's reserved account {@code id} (Story 10.4): tier {@value Account#TIER_RESERVED},
+     * {@code active} and confirmed, with no Google id and no password, its username and address the given ones (an
+     * address under {@code .invalid}, which nobody receives). Empty when the insert met a key (another reserved account,
+     * or the username or address taken): the caller reads the reserved account again or tries other names.
+     */
+    Optional<Account> createReserved(UUID id, String username, String email, String termsVersion, Instant now) {
+        byte[] emailFingerprint = emailFingerprint(email);
+        byte[] usernameFingerprint = usernameFingerprint(username);
+        int sealVersion = 1;
+        AccountRow row = new AccountRow(id, Account.TIER_RESERVED, Account.STATE_ACTIVE, true, null, null,
+                encryptEmail(id, email), emailFingerprint, vault.encryptText(binding(FIELD_USERNAME, id), username),
+                usernameFingerprint, null, termsVersion, now, sealVersion,
+                seal(id, Account.TIER_RESERVED, Account.STATE_ACTIVE, null, usernameFingerprint, emailFingerprint, true,
+                        sealVersion, null));
+        if (store.insert(row) != AccountStore.Insert.INSERTED) {
+            return Optional.empty();
+        }
+        log.atInfo().addKeyValue("accountId", id).log("account.reserved_created");
+        return Optional.of(open(row));
     }
 
     /**
@@ -651,7 +682,8 @@ public class Accounts {
         }
         AccountRow current = found.get();
         Account checked = open(current);
-        if (Account.STATE_DELETING.equals(checked.state())
+        // Story 10.4: the reserved account is never deleted.
+        if (Account.STATE_DELETING.equals(checked.state()) || checked.reserved()
                 || (expectedSealVersion.isPresent() && checked.sealVersion() != expectedSealVersion.getAsInt())) {
             return Optional.empty();
         }

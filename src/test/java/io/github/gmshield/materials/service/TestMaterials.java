@@ -43,6 +43,11 @@ public final class TestMaterials {
         }
 
         @Override
+        public List<Listed> ofType(Collection<UUID> versionIds, String type) {
+            return List.of();
+        }
+
+        @Override
         public List<Integer> firstPages(UUID versionId) {
             return List.of();
         }

@@ -32,5 +32,5 @@
  */
 @org.springframework.modulith.ApplicationModule(displayName = "Materials",
         allowedDependencies = {"shared :: service", "vault :: service", "jobs :: service", "library :: service",
-                "limits :: service"})
+                "limits :: service", "administration :: service"})
 package io.github.gmshield.materials;

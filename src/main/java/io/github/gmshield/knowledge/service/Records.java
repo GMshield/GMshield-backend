@@ -12,6 +12,7 @@ import io.github.gmshield.materials.service.ReadyVersions;
 import io.github.gmshield.materials.service.RecordIndexing;
 import io.github.gmshield.materials.service.RecordSources;
 import io.github.gmshield.scope.service.CampaignScopes;
+import io.github.gmshield.scope.service.SampleLibraries;
 import io.github.gmshield.scope.service.Scopes;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.OwnerContext;
@@ -101,13 +102,15 @@ public class Records {
     private final CampaignScopes campaignScopes;
     private final RecordIndexing indexing;
     private final RecordRelations relations;
+    private final SampleLibraries samples;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final Clock clock;
 
     Records(KnowledgeStore types, RecordStore store, Vault vault, Library library, ReadyVersions ready,
             RecordSources sources, Scopes scopes, CampaignScopes campaignScopes, RecordIndexing indexing,
-            RecordRelations relations, ObjectProvider<PlatformTransactionManager> transactions,
+            RecordRelations relations, SampleLibraries samples, ObjectProvider<PlatformTransactionManager> transactions,
             ObjectProvider<Clock> clock) {
+        this.samples = samples;
         this.types = types;
         this.store = store;
         this.vault = vault;
@@ -330,7 +333,10 @@ public class Records {
                     .allowedSources();
             return store.find(recordId).filter(row -> allowed.contains(row.versionId()))
                     .flatMap(row -> typeOf(campaign.system().id(), row.type()).map(type -> detail(row, type, owner)
-                            .withRelated(relations.relatedArtifacts(campaign.id(), row.id()))));
+                            .withRelated(relations.relatedArtifacts(campaign.id(), row.id()))))
+                    // Story 10.4: a record of the sample library, read by scope under its reserved owner, read-only.
+                    .or(() -> samples.recordInCampaign(campaign.id(), recordId).map(record -> sampleDetail(
+                            campaign.system().id(), record)));
         }));
         log.atInfo().addKeyValue("campaignId", campaignId).addKeyValue("recordId", recordId)
                 .addKeyValue("found", found.isPresent())
@@ -543,6 +549,21 @@ public class Records {
         }
         Set<UUID> versions = ready.ofSystem(systemId).orElse(Set.of());
         return store.find(recordId).filter(row -> versions.contains(row.versionId()));
+    }
+
+    /**
+     * A sample library record as a campaign shows it (Story 10.4): its type the campaign's system's type of its key when
+     * there is one (a core type), else the library's type under the nil id; version 0 (it is never corrected), and no
+     * related artifact.
+     */
+    private Detail sampleDetail(UUID systemId, SampleLibraries.SampleRecord record) {
+        SampleLibraries.RecordType sampleType = record.type();
+        TypeOf type = typeOf(systemId, sampleType.key()).orElseGet(() -> new TypeOf(new UUID(0L, 0L),
+                sampleType.core() ? sampleType.key() : null, sampleType.key(), sampleType.name()));
+        return new Detail(record.id(), record.name(), type, record.fields().stream()
+                .map(field -> new Field(field.name(), field.value())).toList(), record.references().stream()
+                .map(reference -> new Reference(reference.versionId(), reference.materialName(),
+                        reference.sectionPath(), reference.page(), reference.passageIds())).toList(), 0L, List.of());
     }
 
     /**

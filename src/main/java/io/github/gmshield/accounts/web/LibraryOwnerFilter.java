@@ -41,7 +41,7 @@ class LibraryOwnerFilter extends OncePerRequestFilter {
             "/api/v1/searches", "/api/v1/saved-answers", "/api/v1/record-types",
             "/api/v1/proposals", "/api/v1/rule-checks", "/api/v1/balance-checks", "/api/v1/account/export",
             "/api/v1/account/exports", "/api/v1/account/deletion", "/api/v1/account/usage",
-            "/api/v1/spending", "/api/v1/incident-notice");
+            "/api/v1/spending", "/api/v1/incident-notice", "/api/v1/sample-library");
 
     private final Sessions sessions;
 

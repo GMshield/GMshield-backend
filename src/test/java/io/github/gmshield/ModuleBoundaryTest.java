@@ -222,6 +222,10 @@ class ModuleBoundaryTest {
         noClasses().that().resideInAPackage(base + ".limits..").should().dependOnClassesThat()
                 .resideInAnyPackage(base + ".materials..", base + ".conversations..")
                 .because("limits learns what is stored through its own StoredBytes (Story 9.3)").check(application);
+        noClasses().that().resideOutsideOfPackages(base + ".scope..", base + ".shared..").should()
+                .callMethod(io.github.gmshield.shared.service.OwnerContext.class, "callAsSampleOwner", java.util.UUID.class,
+                        io.github.gmshield.shared.service.OwnerContext.Work.class)
+                .because("only scope reads the sample library's rows for another owner (Story 10.4)").check(application);
         List<String> handlers = application.get(io.github.gmshield.library.service.SystemDeletionHandler.class)
                 .getAllSubclasses().stream().map(JavaClass::getPackageName).sorted().toList();
         assertThat(handlers).containsExactly(base + ".artifacts.service", base + ".conversations.service",

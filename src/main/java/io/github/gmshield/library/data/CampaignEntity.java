@@ -77,6 +77,10 @@ class CampaignEntity {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    /** Story 10.4: a user's campaign of the sample library; set at creation, never changed. */
+    @Column(name = "sample", nullable = false, updatable = false)
+    private boolean sample;
+
     protected CampaignEntity() {
         // for Hibernate
     }
@@ -93,6 +97,7 @@ class CampaignEntity {
         this.partyLevel = SystemRow.copy(row.partyLevel());
         this.createdAt = row.createdAt();
         this.updatedAt = row.createdAt();
+        this.sample = row.sample();
     }
 
     long version() {
@@ -154,6 +159,6 @@ class CampaignEntity {
 
     CampaignRow row() {
         return new CampaignRow(id, ownerId, systemId, name.clone(), SystemRow.copy(nameFingerprint), archivedAt, chosenAt,
-                version, createdAt, SystemRow.copy(partySize), SystemRow.copy(partyLevel));
+                version, createdAt, SystemRow.copy(partySize), SystemRow.copy(partyLevel), sample);
     }
 }

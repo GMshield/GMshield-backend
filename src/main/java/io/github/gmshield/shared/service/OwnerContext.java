@@ -14,7 +14,8 @@ import java.util.UUID;
  * work that runs as one owner, such as a first sign-in creating the new account's starter library (and, at start, the
  * warm-ups of library, materials and conversations, as a random owner that holds nothing). It never
  * comes from a request parameter or body. Binding it again inside a bound piece of work is refused: one piece
- * of work has one owner: that refusal is a plain {@link IllegalStateException}, never a {@link NoOwnerException}.
+ * of work has one owner: that refusal is a plain {@link IllegalStateException}, never a {@link NoOwnerException}. The one
+ * exception is {@link #callAsSampleOwner} (Story 10.4), the scope module's read of the sample library.
  */
 public final class OwnerContext {
 
@@ -46,6 +47,18 @@ public final class OwnerContext {
         if (OWNER.isBound()) {
             throw new IllegalStateException("owner.already_bound");
         }
+        return ScopedValue.where(OWNER, owner).call(work::run);
+    }
+
+    /**
+     * Story 10.4: runs {@code work} as the sample library's reserved owner {@code owner}, inside work bound to another
+     * owner or none, then binds the outer owner again, also when the work throws. Only {@code scope} calls it
+     * ({@code ModuleBoundaryTest}), each time with a transaction of its own ({@code REQUIRES_NEW}): Hibernate fixes a
+     * session's tenant when it opens, so the outer owner's session never serves the reserved owner's rows.
+     */
+    public static <R, X extends Exception> R callAsSampleOwner(UUID owner, Work<R, X> work) throws X {
+        Objects.requireNonNull(owner, "owner");
+        Objects.requireNonNull(work, "work");
         return ScopedValue.where(OWNER, owner).call(work::run);
     }
 

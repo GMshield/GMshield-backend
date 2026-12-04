@@ -207,6 +207,36 @@ class LibraryIntegrationTest {
         }
 
         @Override
+        public Optional<SampleLibraryRow> sampleLibrary() {
+            return real.sampleLibrary();
+        }
+
+        @Override
+        public SampleLibraryRow saveSampleLibrary(SampleLibraryRow row) {
+            return real.saveSampleLibrary(row);
+        }
+
+        @Override
+        public Optional<UUID> sampleFile(byte[] fingerprint) {
+            return real.sampleFile(fingerprint);
+        }
+
+        @Override
+        public boolean sampleFileMaterial(UUID materialId) {
+            return real.sampleFileMaterial(materialId);
+        }
+
+        @Override
+        public boolean saveSampleFile(byte[] fingerprint, UUID materialId) {
+            return real.saveSampleFile(fingerprint, materialId);
+        }
+
+        @Override
+        public Optional<CampaignRow> sampleCampaign() {
+            return real.sampleCampaign();
+        }
+
+        @Override
         public Optional<CampaignRow> findCampaign(UUID id) {
             return real.findCampaign(id);
         }

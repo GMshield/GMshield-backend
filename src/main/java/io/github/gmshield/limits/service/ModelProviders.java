@@ -49,7 +49,8 @@ public class ModelProviders implements ModelChoices {
 
     private static Optional<String> modelTier(String accountTier) {
         return switch (accountTier) {
-            case Account.TIER_ALLOWLISTED -> Optional.of(ModelSettings.FULL);
+            // Story 10.4: the sample library is read once, by the setup, with the full model.
+            case Account.TIER_ALLOWLISTED, Account.TIER_RESERVED -> Optional.of(ModelSettings.FULL);
             case Account.TIER_ORDINARY -> Optional.of(ModelSettings.LIGHTWEIGHT);
             default -> Optional.empty();
         };
