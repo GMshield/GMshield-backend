@@ -23,7 +23,6 @@ import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
 import io.github.gmshield.vault.data.DataKeyStore;
 import io.github.gmshield.vault.data.InMemoryDataKeyStore;
-import io.github.gmshield.vault.data.WrappedDataKey;
 import io.github.gmshield.vault.service.Binding;
 import io.github.gmshield.vault.service.Vault;
 import java.net.URI;
@@ -51,9 +50,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * The signed-in shell's first campaign (Story 1.11), without a database: the starter library of a first sign-in
- * in both languages, its rollback with the account, the library routes and their owner, and the owner-context
- * guard. Every backend row of the story's I/O matrix; the same rows against PostgreSQL are in the integration
+ * The signed-in shell's first campaign (Story 1.11), without a database: a first sign-in creates no library (Story
+ * 10.5: its system and campaign are the user's own, made as the first-run guidance makes them), the library routes and
+ * their owner, and the owner-context guard. Every backend row of the story's I/O matrix; the same rows against PostgreSQL are in the integration
  * tests.
  *
  * <p>Story 3.1: the list of systems and its pages, a new system, a duplicate by name and edition, the field limits,
@@ -118,9 +117,6 @@ class LibraryFlowTest {
     private InMemoryLibraryStore library;
 
     @Autowired
-    private InMemoryDataKeyStore dataKeys;
-
-    @Autowired
     private InMemoryTransactionManager transactions;
 
     @Autowired
@@ -142,39 +138,36 @@ class LibraryFlowTest {
     }
 
     @Test
-    void aFirstSignInInEnglishCreatesTheAccountWithAnEnglishSystemAndCampaignOfTheSameOwner() throws Exception {
-        Gm gm = signUp("en");
+    void aFirstSignInInEitherLanguageCreatesTheAccountAloneAndItsFirstLibraryIsTheUsersOwn() throws Exception {
+        // Story 10.5: no starter library; the first-run guidance leads the user to create a system and a campaign.
+        for (String language : java.util.Arrays.asList("en", "pt-BR", null)) {
+            String sub = "lib-" + UUID.randomUUID();
+            String attempt = identified(sub);
+            HttpResponse<String> response = complete(attempt, "u" + sub.substring(sub.length() - 12).replace("-", "_"),
+                    language);
+            assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
+            UUID owner = accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub)).orElseThrow()
+                    .id();
+            String session = json(response).path("sessionToken").asString();
 
+            assertThat(library.systems.values()).noneMatch(row -> row.ownerId().equals(owner));
+            assertThat(library.campaigns.values()).noneMatch(row -> row.ownerId().equals(owner));
+            assertThat(current(session, 404).path("code").asString()).isEqualTo("request.not_found");
+        }
+
+        // What the guidance's two first steps create, through the same routes, is the owner's, encrypted.
+        Gm gm = signUp("en");
         SystemRow system = onlySystemOf(gm.id());
         CampaignRow campaign = onlyCampaignOf(gm.id());
-        assertThat(system.ownerId()).isEqualTo(gm.id());
-        assertThat(campaign.ownerId()).isEqualTo(gm.id());
         assertThat(campaign.systemId()).isEqualTo(system.id());
         assertThat(vault.decryptText(new Binding("system", "name", system.id(), gm.id()), system.name()))
                 .isEqualTo("Untitled system");
-        assertThat(vault.decryptText(new Binding("campaign", "name", campaign.id(), gm.id()), campaign.name()))
-                .isEqualTo("First campaign");
-        // Stored only encrypted, and fingerprinted in the unique form.
         assertThat(new String(system.name(), StandardCharsets.ISO_8859_1)).doesNotContain("Untitled");
         assertThat(new String(campaign.name(), StandardCharsets.ISO_8859_1)).doesNotContain("First");
         assertThat(system.nameFingerprint()).isEqualTo(vault.fingerprint("system", "name", "untitled system"));
-
         JsonNode current = current(gm.session(), 200);
         assertThat(current.path("id").asString()).isEqualTo(campaign.id().toString());
-        assertThat(current.path("name").asString()).isEqualTo("First campaign");
-        assertThat(current.path("system").path("id").asString()).isEqualTo(system.id().toString());
         assertThat(current.path("system").path("name").asString()).isEqualTo("Untitled system");
-    }
-
-    @Test
-    void withoutALanguageTheStarterNamesArePortuguese() throws Exception {
-        Gm gm = signUp(null);
-
-        JsonNode current = current(gm.session(), 200);
-        assertThat(current.path("name").asString()).isEqualTo("Primeira campanha");
-        assertThat(current.path("system").path("name").asString()).isEqualTo("Sistema sem nome");
-        JsonNode explicit = current(signUp("pt-BR").session(), 200);
-        assertThat(explicit.path("system").path("name").asString()).isEqualTo("Sistema sem nome");
     }
 
     @Test
@@ -188,38 +181,6 @@ class LibraryFlowTest {
         assertThat(json(refused).path("code").asString()).isEqualTo("request.invalid");
         assertThat(attempts.values).hasSize(1);
         assertThat(complete(attempt, "lang_" + sub.substring(5, 11), "en").statusCode()).isEqualTo(200);
-    }
-
-    @Test
-    void whenTheStarterFailsNeitherTheAccountNorTheSystemExistAndARetryUsesTheSameAccountAndKey() throws Exception {
-        String sub = "fail-" + UUID.randomUUID();
-        String username = "fail_" + sub.substring(5, 11);
-        String attempt = identified(sub);
-        int rollbacks = transactions.rollbacks.get();
-        library.failNextCampaign.set(true);
-
-        HttpResponse<String> failed = complete(attempt, username, "en");
-
-        assertThat(failed.statusCode()).isEqualTo(500);
-        assertThat(json(failed).path("code").asString()).isEqualTo("server.unexpected");
-        assertThat(failed.body()).doesNotContain("campaign insert failed");
-        assertThat(transactions.rollbacks.get()).isEqualTo(rollbacks + 1);
-        assertThat(accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub))).isEmpty();
-        // The attempt and the data key of its account id are kept.
-        assertThat(attempts.values).hasSize(1);
-        UUID accountId = attempts.find(vault.tokenHash("sign-in", attempt)).orElseThrow().accountId();
-        assertThat(library.systems.values()).noneMatch(row -> row.ownerId().equals(accountId));
-        assertThat(library.campaigns.values()).noneMatch(row -> row.ownerId().equals(accountId));
-        WrappedDataKey key = dataKeys.latest(accountId).orElseThrow();
-
-        HttpResponse<String> retried = complete(attempt, username, "en");
-
-        assertThat(retried.statusCode()).as(retried.body()).isEqualTo(200);
-        AccountRow account = accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub)).orElseThrow();
-        assertThat(account.id()).isEqualTo(accountId);
-        assertThat(dataKeys.rows.values().stream().filter(row -> row.ownerId().equals(accountId))).containsExactly(key);
-        assertThat(onlySystemOf(accountId).ownerId()).isEqualTo(accountId);
-        assertThat(onlyCampaignOf(accountId).ownerId()).isEqualTo(accountId);
     }
 
     @Test
@@ -295,16 +256,10 @@ class LibraryFlowTest {
         assertThatThrownBy(() -> libraryService.currentCampaign()).isInstanceOf(OwnerContext.NoOwnerException.class);
         assertThatThrownBy(() -> libraryService.system(UUID.randomUUID())).isInstanceOf(OwnerContext.NoOwnerException.class);
         assertThatThrownBy(() -> libraryService.campaign(UUID.randomUUID())).isInstanceOf(OwnerContext.NoOwnerException.class);
-        // A starter outside a transaction is refused by the library itself, before anything is encrypted.
-        UUID owner = UUID.randomUUID();
-        assertThatThrownBy(() -> OwnerContext.runAs(owner, () -> libraryService.createStarter(Language.EN)))
-                .isExactlyInstanceOf(IllegalStateException.class).hasMessage("library.transaction_required");
-        assertThat(library.systems.values()).noneMatch(row -> row.ownerId().equals(owner));
-        assertThat(dataKeys.rows.values()).noneMatch(key -> key.ownerId().equals(owner));
-        // Inside a transaction but without an owner, it is refused too.
+        // A creation without an owner is refused, inside a transaction too, before anything is stored.
         int systems = library.systems.size();
-        assertThatThrownBy(() -> new TransactionTemplate(transactions)
-                .executeWithoutResult(status -> libraryService.createStarter(Language.EN)))
+        assertThatThrownBy(() -> new TransactionTemplate(transactions).executeWithoutResult(status -> libraryService
+                .createSystem(new Library.SystemFields("Sem dono", null, null))))
                 .isInstanceOf(OwnerContext.NoOwnerException.class).hasMessage("owner.missing");
         assertThat(library.systems).hasSize(systems);
 
@@ -945,6 +900,7 @@ class LibraryFlowTest {
         Gm b = signUp("pt-BR");
         UUID aSystem = onlySystemOf(a.id()).id();
         UUID aCampaign = onlyCampaignOf(a.id()).id();
+        java.time.Instant aChosen = library.campaigns.get(aCampaign).chosenAt();
         int campaigns = library.campaigns.size();
 
         JsonNode expected = notFound(get("/api/v1/campaigns/" + UUID.randomUUID(), b.session()));
@@ -966,7 +922,7 @@ class LibraryFlowTest {
         }
         assertThat(library.campaigns).hasSize(campaigns);
         assertThat(library.campaigns.get(aCampaign).version()).isZero();
-        assertThat(library.campaigns.get(aCampaign).chosenAt()).isNull();
+        assertThat(library.campaigns.get(aCampaign).chosenAt()).isEqualTo(aChosen);
         assertThat(library.deletingCampaigns).doesNotContain(aCampaign);
         // B's list and current campaign are B's.
         assertThat(ok(get("/api/v1/campaigns", b.session())).path("items")).extracting(item -> item.path("name").asString())
@@ -1003,7 +959,10 @@ class LibraryFlowTest {
         HttpResponse<String> response = complete(attempt, "u" + sub.substring(sub.length() - 12).replace("-", "_"), language);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         AccountRow row = accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub)).orElseThrow();
-        return new Gm(row.id(), json(response).path("sessionToken").asString());
+        String session = json(response).path("sessionToken").asString();
+        // Story 10.5: the system and campaign a first sign-in created until then, as the first-run guidance creates them.
+        StarterLibrary.create(URI.create("http://127.0.0.1:" + port), CREDENTIAL, session, language == null ? "pt-BR" : language);
+        return new Gm(row.id(), session);
     }
 
     /** An attempt whose callback identified a new Google identity: the username step comes next. */

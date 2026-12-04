@@ -39,6 +39,7 @@ import io.github.gmshield.library.data.InMemoryLibraryStore;
 import io.github.gmshield.knowledge.data.InMemoryRecordStore;
 import io.github.gmshield.library.data.LibraryTestStores;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.library.web.StarterLibrary;
 import io.github.gmshield.limits.data.InMemoryUsageStore;
 import io.github.gmshield.limits.data.UsageRow;
 import io.github.gmshield.materials.data.IndexChangeRow;
@@ -4545,6 +4546,8 @@ class ConversationFlowTest {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         AccountRow row = accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub)).orElseThrow();
         String session = json(response).path("sessionToken").asString();
+        // Story 10.5: a first sign-in creates no library; this is what the first-run guidance creates.
+        StarterLibrary.create(uri(""), CREDENTIAL, session);
         HttpResponse<String> campaign = client.send(HttpRequest.newBuilder(uri("/api/v1/campaigns/current"))
                 .header("Authorization", "Bearer " + CREDENTIAL).header("X-Session-Token", session).GET().build(),
                 HttpResponse.BodyHandlers.ofString());

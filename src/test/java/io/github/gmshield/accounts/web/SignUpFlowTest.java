@@ -284,9 +284,10 @@ class SignUpFlowTest {
         for (byte[] stored : new byte[][] {row.email(), row.username()}) {
             assertThat(new String(stored, StandardCharsets.ISO_8859_1)).doesNotContain(email).doesNotContain(username);
         }
-        // Its starter library exists already.
-        assertThat(library.systems.values()).filteredOn(system -> system.ownerId().equals(row.id())).hasSize(1);
-        assertThat(library.campaigns.values()).filteredOn(campaign -> campaign.ownerId().equals(row.id())).hasSize(1);
+        // Story 10.5: no starter library; its first-run guidance is open.
+        assertThat(row.firstRun()).isEqualTo(AccountRow.FIRST_RUN_OPEN);
+        assertThat(library.systems.values()).filteredOn(system -> system.ownerId().equals(row.id())).isEmpty();
+        assertThat(library.campaigns.values()).filteredOn(campaign -> campaign.ownerId().equals(row.id())).isEmpty();
 
         JsonNode mail = latestMail(email);
         assertThat(mail.path("kind").asString()).isEqualTo("confirmation");

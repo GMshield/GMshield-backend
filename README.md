@@ -159,13 +159,13 @@ and nothing else).
     `request.password_too_short` (`min` 12) or `request.password_too_long` (`max` 128), both counted in code points
     after NFC, `request.password_breached`, `request.terms_required`, `request.terms_outdated` (409, Story 10.2), then `request.username_taken` (409) whatever the
     address, unless the username is held by the unconfirmed account at the typed address. Otherwise it answers the
-    same 202 whatever the address, with the body `{pending}` (part B, below): a new address gets an `unconfirmed` account, its starter library and
+    same 202 whatever the address, with the body `{pending}` (part B, below): a new address gets an `unconfirmed` account (until Story 10.5 also its starter library) and
     a confirmation mail; the address of an unconfirmed account makes that account take the typed username and
     password (sealed again at the next seal version) and the terms just accepted, its old link stops working and a fresh link is mailed, so the
     owner of the address, not whoever signed up first, chooses what the link confirms, and the same form sent again
     after a failed mail lands here; the address of any other account gets a mail that says the account exists and
     whether it signs in with Google or a password, and nothing is created. The answer is the same, but its time is
-    not: a new address also runs a transaction and creates the starter library, and sending the mail after the
+    not: a new address also runs a transaction and creates the account, and sending the mail after the
     answer (Mail, below) does not make the timing equal; equal answer times are not promised. A mail that cannot be
     sent changes nothing in the answer: still 202 with `pending`, and `mail.failed` is the record. A sign-up whose
     address's accounts keep changing under it (the same form sent at once twice over) is `server.unavailable` (503,
@@ -279,7 +279,7 @@ and nothing else).
     (`{sealVersion}`) is audited. The account keeps its password, username and library; its other sessions must renew
     (`session.renewal_required`), as after an address change.
   - `unconfirmed`, hosted (Q1: Google wins): the same transaction also makes it `active` and confirmed, removes its
-    password hash and its confirmation link, and audits `account.confirmed` as well. It keeps its username and starter
+    password hash and its confirmation link, and audits `account.confirmed` as well. It keeps its username and
     library; the earlier signer's password and link stop working.
   - Another change first (a stale seal version) or the Google id taken meanwhile (`GOOGLE_ID_TAKEN`, also on the
     unique index's violation): `request.sign_in_expired` (400), nothing written; a new attempt then finds the account.
@@ -343,7 +343,7 @@ and nothing else).
   `session.renewal_required`, 401). Not behind the sign-up switch.
   - `GET /api/v1/account` answers `AccountDetails{username, email, hasPassword, hasGoogle, tier, language, theme}`;
     `language` and `theme` are null until the account chooses them.
-  - `PATCH /api/v1/account/preferences` (`{language?, theme?}`) answers 204. Languages `pt-BR` and `en`, themes
+  - `PATCH /api/v1/account/preferences` (`{language?, theme?}`; from Story 10.5 also `firstRun?`) answers 204. Languages `pt-BR` and `en`, themes
     `illustrated`, `dark` and `light`; any other value, or a body that names neither, is `request.preference_invalid`
     (400) and nothing is stored. An absent field keeps what is stored (`coalesce`), so two changes at once both land.
     `V61__account_preferences.sql` adds the nullable columns `account.language` and `account.theme` with checks on
@@ -636,10 +636,10 @@ and nothing else).
   - Names are `bytea`, encrypted with `Binding("system"|"campaign", "name", id, owner)`. A system's
     `name_fingerprint` (NFC lower-case, trimmed) is unique per owner; a campaign names its system by
     `(owner_id, system_id)`, so it can never point at another owner's system.
-  - `POST /api/v1/sign-in/complete` takes an optional `language` (`pt-BR` | `en`, default `pt-BR`) and
-    creates the account, one system and one campaign in one transaction, run as the new account: "Sistema
-    sem nome" / "Primeira campanha", or "Untitled system" / "First campaign". A failure leaves neither and
-    keeps the attempt for a retry with the same account id. The vault's data-key insert commits in its own
+  - Until Story 10.5, `POST /api/v1/sign-in/complete` (optional `language`, `pt-BR` | `en`) created the account, one
+    system and one campaign in one transaction, run as the new account: "Sistema sem nome" / "Primeira campanha", or
+    "Untitled system" / "First campaign". From Story 10.5 it creates the account alone (the `language` field is still
+    checked, and no longer used); the first-run guidance offers those names (below). The vault's data-key insert commits in its own
     transaction (`REQUIRES_NEW`, on its own connection), because a stored key is cached at once.
   - `GET /api/v1/campaigns/current` (the owner's current campaign, with its system: Story 3.2, below), `GET
     /api/v1/campaigns/{id}` and `GET /api/v1/systems/{id}`: another owner's id, an unknown id and a
@@ -1700,7 +1700,7 @@ and nothing else).
     of its `Library.uniqueForm`. A core type is identified by its plaintext `core`; its stored name is the key in
     English (`character_sheet` → "character sheet", `service.CoreRecordTypes`), so a type approved later (Story 4.4)
     can never take a core type's name. The frontend shows its own translation of `core`, never the stored name.
-  - Seeding: both paths that create a system (`Library.createStarter`, `Library.createSystem`) publish
+  - Seeding: every path that creates a system (`Library.createSystem`; until Story 10.5 also `Library.createStarter`) publishes
     `library.service.SystemCreated(ownerId, systemId)` inside their transaction; `Ontology.systemCreated`, a synchronous
     `@EventListener`, inserts the eight core types in that transaction, so they exist with the system or not at all
     (`knowledge.core_types_seeded`). `library` depends on nothing of `knowledge` (`ModuleBoundaryTest`).
@@ -2511,7 +2511,7 @@ and nothing else).
     Shield (`uuidv7()`) per existing campaign. The migration's header has the way back (drop the table before running
     the previous release, whose campaign deletion would fail on the key). Warning: that drop deletes every Shield of
     every account for good, the typed names with them; back the table up first if they must come back.
-  - **Every campaign has one.** `Library.createStarter` and `createCampaign` insert the campaign's first Shield, unnamed,
+  - **Every campaign has one.** `createCampaign` (until Story 10.5 also `Library.createStarter`) inserts the campaign's first Shield, unnamed,
     in the campaign's transaction. A campaign the previous release created after V53 gets it when its Shields are
     listed (`Shields.shields`): the insert runs in its own transaction, and when another list won the race the partial
     index refuses it (`LibraryConflict.UNNAMED_SHIELD_TAKEN`) and the list reads again. The frontend shows an unnamed
@@ -3199,6 +3199,26 @@ and nothing else).
     list the reserved account and mail it the incident notice. Before rolling the backend back, run
     `delete from sample_library_file; delete from sample_library; delete from account where tier = 'reserved';` (the
     setup creates them again on this release).
+- **The first-run guidance (`accounts`, `library`, Story 10.5, V72, public contract 1.90.0).** A new account no longer
+  gets a starter library: `SignIn.complete` (Google) and `SignUp` (password) create the account alone, with no system
+  and no campaign. `Library.STARTER_NAMES` and `Library.createStarter` are gone; the frontend's guidance suggests the
+  same names ("Sistema sem nome" / "Primeira campanha", "Untitled system" / "First campaign") and creates them through
+  `POST /api/v1/systems` and `POST /api/v1/campaigns`. The `language` of `CompleteSignIn` and `SignUpRequest` stays
+  (checked as before, the sign-up's still chooses its mails), but names nothing.
+  - `V72__first_run.sql` adds `account.first_run text not null default 'done'`, checked to `open`, `skipped` or `done`.
+    Every account that exists when it runs, the reserved account included, is `done`; the backend writes `open` for an
+    account it creates at a first Google sign-in or a password sign-up (`Accounts.create`, `createPassword`). A second
+    sign-in changes nothing.
+  - `GET /api/v1/me` answers the required `firstRun`. `PATCH /api/v1/account/preferences` takes `firstRun` beside
+    `language` and `theme` (each optional, an absent one kept by `coalesce`); a value other than the three, or a body
+    that names none, is `request.preference_invalid` (400) and nothing is stored. Like the language and the theme it is
+    a preference: not sealed, no seal version raised, no session ended, not audited.
+  - Tests that need a library create it as a user would: `StarterLibrary.create` (flow tests, over HTTP) and
+    `TestLibraries.starter` (service tests).
+  - Deploy order: the backend, then the frontend (it requires contract 1.90.0; an earlier frontend ignores `firstRun`,
+    and its new users start with no campaign, the screens' "no campaign" state). Rolling back: the frontend first, then
+    the backend; the earlier backend ignores `first_run`, but creates the starter library again at a first sign-in.
+    With the backend stopped, V72's header has the `alter table` that removes the column.
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.
@@ -3370,7 +3390,7 @@ docker run --rm -u "$(id -u):$(id -g)" -e HOME=/tmp -e GRADLE_USER_HOME=/tmp/gra
 
 The integration tests (`src/integrationTest`, `./gradlew integrationTest`) run against a real
 PostgreSQL and Redis at the test-mode hosts `postgres:5432` and `redis:6379` (`GMSHIELD_MODE=test`):
-the cross-owner tests of every kind of library item, the starter library's rollback and the owner of
+the cross-owner tests of every kind of library item, a first sign-in that stores the account alone and the owner of
 every query, and the jobs (create and rollback, offer, claims, grants, lapses and attempts, a deleted message,
 a flushed Redis, trimming and the ingestion round robin), and the uploads (the stored rows, a multi-part upload
 read back and decrypted, the lease, completion, a refused format and the sweep resumed after each step), and the

@@ -11,6 +11,7 @@ import io.github.gmshield.library.data.CampaignRow;
 import io.github.gmshield.library.data.LibraryStore;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.MaterialSystemRow;
@@ -117,7 +118,7 @@ class SampleLibraryIntegrationTest {
         // An ordinary owner with a library of their own, and their sample campaign.
         UUID asker = Ids.newId();
         Library.Campaign starter = as(asker, () -> {
-            library.createStarter(Language.EN);
+            TestLibraries.starter(library, Language.EN);
             return library.currentCampaign().orElseThrow();
         });
         UUID ownVersion = material(asker, starter.id(), null, "Notas");
@@ -255,7 +256,7 @@ class SampleLibraryIntegrationTest {
         // The sample campaign's scope view lists the SRD on the system tier.
         UUID asker = Ids.newId();
         as(asker, () -> {
-            library.createStarter(Language.EN);
+            TestLibraries.starter(library, Language.EN);
             return null;
         });
         Library.Campaign sample = as(asker, () -> samples.open(Language.PT_BR));

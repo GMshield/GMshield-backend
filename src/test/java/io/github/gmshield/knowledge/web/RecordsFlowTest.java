@@ -40,6 +40,7 @@ import io.github.gmshield.knowledge.data.TermRow;
 import io.github.gmshield.library.data.LibraryTestStores;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.service.SystemDeletion;
+import io.github.gmshield.library.web.StarterLibrary;
 import io.github.gmshield.materials.data.IndexChangeRow;
 import io.github.gmshield.materials.data.InMemoryIndexStore;
 import io.github.gmshield.materials.data.InMemoryMaterialStore;
@@ -5640,6 +5641,8 @@ class RecordsFlowTest {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         AccountRow row = accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub)).orElseThrow();
         String session = json(response).path("sessionToken").asString();
+        // Story 10.5: a first sign-in creates no library; this is what the first-run guidance creates.
+        StarterLibrary.create(uri(""), CREDENTIAL, session);
         JsonNode current = ok(get("/api/v1/campaigns/current", session));
         return new Gm(row.id(), session, UUID.fromString(current.path("system").path("id").asString()),
                 UUID.fromString(current.path("id").asString()));

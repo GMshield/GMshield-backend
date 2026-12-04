@@ -62,8 +62,9 @@ class SignUpController {
                     + " that is no longer the current one, this example, is request.terms_outdated (409) and nothing is"
                     + " created. Absent: the draft from before contract 1.87.0", example = SignIn.TERMS_VERSION)
             String termsVersion,
-            @Schema(description = "The interface's language: the mail and the new account's first system and campaign"
-                    + " are in it. Optional, pt-BR when absent", allowableValues = {"pt-BR", "en"}, defaultValue = "pt-BR",
+            @Schema(description = "The interface's language: the mail is in it. Since contract 1.90.0 it names nothing"
+                    + " else (a new account starts with no system and no campaign, its first-run guidance open)."
+                    + " Optional, pt-BR when absent", allowableValues = {"pt-BR", "en"}, defaultValue = "pt-BR",
                     example = "pt-BR") String language) {
 
         @Override

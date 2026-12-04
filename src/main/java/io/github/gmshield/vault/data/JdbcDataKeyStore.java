@@ -17,7 +17,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>Reads join the caller's transaction, if any. An insert commits in its own transaction
  * ({@code REQUIRES_NEW}, Story 1.11): {@code DataKeys} caches a key as soon as it is stored, so a key
- * written inside a transaction that later rolls back (a first sign-in whose starter library failed) must
+ * written inside a transaction that later rolls back (a first sign-in that failed) must
  * still be there, or the cache would hold a key whose row is gone. That transaction runs on its own
  * connection: its manager works on a wrapper of the pool, which Spring keys apart from the pool itself,
  * so it never takes over the connection of the caller's JPA transaction.

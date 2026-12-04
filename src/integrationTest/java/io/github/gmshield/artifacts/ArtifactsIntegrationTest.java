@@ -35,6 +35,7 @@ import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.service.Shields;
 import io.github.gmshield.library.service.SystemDeletion;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.scope.service.CampaignArtifacts;
 import io.github.gmshield.scope.service.ScopeSettings;
 import io.github.gmshield.scope.service.Scopes;
@@ -2153,7 +2154,7 @@ class ArtifactsIntegrationTest {
     private Owner owner() throws Exception {
         UUID id = TestAccounts.ordinary(accounts);
         return as(id, () -> {
-            new TransactionTemplate(transactions).executeWithoutResult(status -> library.createStarter(Language.PT_BR));
+            new TransactionTemplate(transactions).executeWithoutResult(status -> TestLibraries.starter(library, Language.PT_BR));
             Library.Campaign campaign = library.currentCampaign().orElseThrow();
             return new Owner(id, campaign.system().id(), campaign.id());
         });

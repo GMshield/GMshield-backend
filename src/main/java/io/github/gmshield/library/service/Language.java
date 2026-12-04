@@ -3,7 +3,10 @@ package io.github.gmshield.library.service;
 import java.util.Arrays;
 import java.util.Optional;
 
-/** The languages of the interface, by their tag: a first sign-in's starter library is named in one of them. */
+/**
+ * The languages of the interface, by their tag: mails and the sample library are named in one of them (a first sign-in's
+ * starter library was, until Story 10.5).
+ */
 public enum Language {
 
     PT_BR("pt-BR"),

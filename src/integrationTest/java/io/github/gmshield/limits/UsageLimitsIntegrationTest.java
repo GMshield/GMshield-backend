@@ -7,6 +7,7 @@ import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.conversations.service.Conversations;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.limits.service.UsageLimits;
 import io.github.gmshield.materials.service.ImageSets;
 import io.github.gmshield.materials.service.Uploads;
@@ -248,7 +249,7 @@ class UsageLimitsIntegrationTest {
 
     private UUID campaign(UUID owner) {
         return as(owner, () -> new TransactionTemplate(transactions).execute(status -> {
-            library.createStarter(Language.PT_BR);
+            TestLibraries.starter(library, Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
         }));
     }

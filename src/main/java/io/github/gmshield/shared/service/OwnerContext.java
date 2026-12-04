@@ -11,7 +11,7 @@ import java.util.UUID;
  * <p>It is bound for the length of one piece of work and gone afterwards, whatever happens: a
  * {@link ScopedValue}, never a field a later request could find. Two places bind it, both through
  * {@link #callAs}: the request edge of the library routes ({@code accounts.web}), from the session, and
- * work that runs as one owner, such as a first sign-in creating the new account's starter library (and, at start, the
+ * work that runs as one owner, such as a first sign-in creating the new account (and, at start, the
  * warm-ups of library, materials and conversations, as a random owner that holds nothing). It never
  * comes from a request parameter or body. Binding it again inside a bound piece of work is refused: one piece
  * of work has one owner: that refusal is a plain {@link IllegalStateException}, never a {@link NoOwnerException}. The one

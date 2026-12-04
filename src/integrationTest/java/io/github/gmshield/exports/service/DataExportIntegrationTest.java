@@ -15,6 +15,7 @@ import io.github.gmshield.knowledge.data.RecordTypeRow;
 import io.github.gmshield.knowledge.service.Records;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.MaterialSystemRow;
@@ -112,7 +113,7 @@ class DataExportIntegrationTest {
     void aPassForAnOwnerWithNoAccountFailsAndKeepsNoFile() throws Exception {
         UUID orphan = Ids.newId();
         as(orphan, () -> {
-            new TransactionTemplate(transactions).executeWithoutResult(status -> library.createStarter(Language.PT_BR));
+            new TransactionTemplate(transactions).executeWithoutResult(status -> TestLibraries.starter(library, Language.PT_BR));
             return null;
         });
         DataExports.View asked = as(orphan, () -> exports.request(Language.PT_BR));
@@ -445,8 +446,9 @@ class DataExportIntegrationTest {
     // --- helpers
 
     /**
-     * An account made by a first Google sign-in through test mode's stand-in, with its starter system and campaign: the
-     * export's {@code account.json} reads it (Story 8.6 part C), and a pass for an owner with no account fails.
+     * An account made by a first Google sign-in through test mode's stand-in, with a system and a campaign named as the
+     * first-run guidance suggests (Story 10.5: the sign-in creates none): the export's {@code account.json} reads it
+     * (Story 8.6 part C), and a pass for an owner with no account fails.
      */
     private UUID owner() throws Exception {
         String tag = UUID.randomUUID().toString().replace("-", "").substring(0, 12);
@@ -456,8 +458,10 @@ class DataExportIntegrationTest {
         assertThat(signIn.callback(started.attemptToken(), URLDecoder.decode(state.group(1), StandardCharsets.UTF_8),
                 "stand-in.export-" + tag + ".export-" + tag + "@example.test", null, Language.PT_BR).session())
                 .isEmpty();
-        Sessions.Grant grant = signIn.complete(started.attemptToken(), "exp_" + tag, true, SignIn.TERMS_VERSION, Language.PT_BR);
-        return sessions.account(grant.token()).id();
+        Sessions.Grant grant = signIn.complete(started.attemptToken(), "exp_" + tag, true, SignIn.TERMS_VERSION);
+        UUID owner = sessions.account(grant.token()).id();
+        as(owner, () -> TestLibraries.starter(library, Language.PT_BR));
+        return owner;
     }
 
     private static Map<String, byte[]> unzip(byte[] archive) throws Exception {

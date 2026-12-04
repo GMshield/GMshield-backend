@@ -24,7 +24,7 @@ class JdbcAccountStore implements AccountStore {
 
     private static final String FIELDS = "select id, tier, state, confirmed, google_id, google_id_fingerprint, email,"
             + " email_fingerprint, username, username_fingerprint, password_hash, terms_version, terms_accepted_at, seal_version,"
-            + " seal, language, theme";
+            + " seal, language, theme, first_run";
     private static final String COLUMNS = FIELDS + " from account ";
     /** Story 10.4: the sample library's reserved account, which no list, look-up by address or mailing reaches. */
     private static final String NOT_RESERVED = "tier <> 'reserved'";
@@ -51,9 +51,10 @@ class JdbcAccountStore implements AccountStore {
     public Insert insert(AccountRow row) {
         int inserted = jdbc.getObject().sql("insert into account (id, tier, state, confirmed, google_id,"
                         + " google_id_fingerprint, email, email_fingerprint, username, username_fingerprint, password_hash,"
-                        + " terms_version, terms_accepted_at, seal_version, seal) values (:id, :tier, :state, :confirmed,"
-                        + " :googleId, :googleIdFingerprint, :email, :emailFingerprint, :username, :usernameFingerprint,"
-                        + " :passwordHash, :termsVersion, :termsAcceptedAt, :sealVersion, :seal) on conflict do nothing")
+                        + " terms_version, terms_accepted_at, seal_version, seal, first_run) values (:id, :tier, :state,"
+                        + " :confirmed, :googleId, :googleIdFingerprint, :email, :emailFingerprint, :username,"
+                        + " :usernameFingerprint, :passwordHash, :termsVersion, :termsAcceptedAt, :sealVersion, :seal,"
+                        + " :firstRun) on conflict do nothing")
                 .param("id", row.id())
                 .param("tier", row.tier())
                 .param("state", row.state())
@@ -69,6 +70,7 @@ class JdbcAccountStore implements AccountStore {
                 .param("termsAcceptedAt", OffsetDateTime.ofInstant(row.termsAcceptedAt(), ZoneOffset.UTC))
                 .param("sealVersion", row.sealVersion())
                 .param("seal", row.seal())
+                .param("firstRun", row.firstRun())
                 .update();
         if (inserted == 1) {
             return Insert.INSERTED;
@@ -252,12 +254,13 @@ class JdbcAccountStore implements AccountStore {
     }
 
     @Override
-    public boolean updatePreferences(UUID id, String language, String theme) {
+    public boolean updatePreferences(UUID id, String language, String theme, String firstRun) {
         return jdbc.getObject().sql("update account set language = coalesce(:language, language),"
-                        + " theme = coalesce(:theme, theme), updated_at = now()"
+                        + " theme = coalesce(:theme, theme), first_run = coalesce(:firstRun, first_run), updated_at = now()"
                         + " where id = :id")
                 .param("language", language, java.sql.Types.VARCHAR)
                 .param("theme", theme, java.sql.Types.VARCHAR)
+                .param("firstRun", firstRun, java.sql.Types.VARCHAR)
                 .param("id", id)
                 .update() == 1;
     }
@@ -382,6 +385,6 @@ class JdbcAccountStore implements AccountStore {
                 rs.getBytes("email"), rs.getBytes("email_fingerprint"), rs.getBytes("username"),
                 rs.getBytes("username_fingerprint"), rs.getString("password_hash"), rs.getString("terms_version"),
                 rs.getObject("terms_accepted_at", OffsetDateTime.class).toInstant(), rs.getInt("seal_version"),
-                rs.getBytes("seal"), rs.getString("language"), rs.getString("theme"));
+                rs.getBytes("seal"), rs.getString("language"), rs.getString("theme"), rs.getString("first_run"));
     }
 }

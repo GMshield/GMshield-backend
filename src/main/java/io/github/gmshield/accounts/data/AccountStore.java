@@ -76,11 +76,16 @@ public interface AccountStore {
     GoogleUpdate updateGoogle(AccountRow row, int expectedSealVersion);
 
     /**
-     * Replaces the language and the theme of the row {@code id} (Story 8.4), by id only: they are not sealed, so no
-     * seal version is compared or raised. A null keeps the stored value, so two changes at once (one of each) both
-     * land. False when the row is gone.
+     * Replaces the language, the theme and the first-run state of the row {@code id} (Stories 8.4 and 10.5), by id only:
+     * they are not sealed, so no seal version is compared or raised. A null keeps the stored value, so two changes at
+     * once (one of each) both land. False when the row is gone.
      */
-    boolean updatePreferences(UUID id, String language, String theme);
+    boolean updatePreferences(UUID id, String language, String theme, String firstRun);
+
+    /** {@link #updatePreferences(UUID, String, String, String)} that keeps the first-run state. */
+    default boolean updatePreferences(UUID id, String language, String theme) {
+        return updatePreferences(id, language, theme, null);
+    }
 
     /**
      * Records the accepted terms and when, by id only: they are not sealed. False when the row has this version already,

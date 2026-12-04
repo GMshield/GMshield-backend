@@ -21,6 +21,7 @@ import io.github.gmshield.knowledge.data.TermRow;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.data.InMemoryLibraryStore;
 import io.github.gmshield.library.data.RollRow;
+import io.github.gmshield.library.web.StarterLibrary;
 import io.github.gmshield.materials.data.InMemoryMaterialStore;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialSystemRow;
@@ -841,6 +842,8 @@ class DataExportFlowTest {
                 email.toLowerCase(Locale.ROOT))).getFirst();
         assertThat(row.googleIdFingerprint()).isNotNull();
         assertThat(row.passwordHash()).isNotNull();
+        // Story 10.5: a sign-up creates no library; this is what the first-run guidance creates.
+        StarterLibrary.create(uri(""), CREDENTIAL, session);
         HttpResponse<String> current = client.send(HttpRequest.newBuilder(uri("/api/v1/campaigns/current"))
                 .header("Authorization", "Bearer " + CREDENTIAL).header("X-Session-Token", session).GET().build(),
                 HttpResponse.BodyHandlers.ofString());
@@ -1047,6 +1050,8 @@ class DataExportFlowTest {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         AccountRow row = accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub)).orElseThrow();
         String session = json(response).path("sessionToken").asString();
+        // Story 10.5: a first sign-in creates no library; this is what the first-run guidance creates.
+        StarterLibrary.create(uri(""), CREDENTIAL, session);
         HttpResponse<String> current = client.send(HttpRequest.newBuilder(uri("/api/v1/campaigns/current"))
                 .header("Authorization", "Bearer " + CREDENTIAL).header("X-Session-Token", session).GET().build(),
                 HttpResponse.BodyHandlers.ofString());

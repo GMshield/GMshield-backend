@@ -6,9 +6,11 @@ import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
 import io.github.gmshield.accounts.service.ReservedAccount;
 import io.github.gmshield.conversations.data.InMemoryConversationStore;
+import io.github.gmshield.jobs.data.MutableClock;
 import io.github.gmshield.knowledge.data.InMemoryOntologyStore;
 import io.github.gmshield.knowledge.data.ProposalRow;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.library.web.StarterLibrary;
 import io.github.gmshield.materials.data.InMemoryMaterialStore;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialSystemRow;
@@ -98,6 +100,8 @@ class SampleLibraryAskFlowTest {
     private ReservedAccount reservedAccount;
     @Autowired
     private Library library;
+    @Autowired
+    private MutableClock clock;
     @Autowired
     private Vault vault;
     @Autowired
@@ -489,6 +493,10 @@ class SampleLibraryAskFlowTest {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         AccountRow row = accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub)).orElseThrow();
         String session = json(response).path("sessionToken").asString();
+        // Story 10.5: a first sign-in creates no library; this is what the first-run guidance creates.
+        StarterLibrary.create(uri(""), CREDENTIAL, session);
+        // The clock stands still: a campaign chosen later (the sample one) must be chosen at a later instant.
+        clock.advance(java.time.Duration.ofSeconds(1));
         HttpResponse<String> campaign = client.send(HttpRequest.newBuilder(uri("/api/v1/campaigns/current"))
                 .header("Authorization", "Bearer " + CREDENTIAL).header("X-Session-Token", session).GET().build(),
                 HttpResponse.BodyHandlers.ofString());

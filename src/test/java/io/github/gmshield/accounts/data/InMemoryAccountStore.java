@@ -180,13 +180,13 @@ public class InMemoryAccountStore implements AccountStore {
     }
 
     @Override
-    public synchronized boolean updatePreferences(UUID id, String language, String theme) {
+    public synchronized boolean updatePreferences(UUID id, String language, String theme, String firstRun) {
         AccountRow current = rows.get(id);
         if (current == null) {
             return false;
         }
         rows.put(id, current.withPreferences(language == null ? current.language() : language,
-                theme == null ? current.theme() : theme));
+                theme == null ? current.theme() : theme).withFirstRun(firstRun == null ? current.firstRun() : firstRun));
         RollbackUndo.onRollback(() -> rows.put(id, current));
         return true;
     }

@@ -19,6 +19,7 @@ import io.github.gmshield.library.data.InMemoryLibraryStore;
 import io.github.gmshield.library.data.LibraryTestStores;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.service.SystemDeletion;
+import io.github.gmshield.library.web.StarterLibrary;
 import io.github.gmshield.materials.data.MaterialTestStores;
 import io.github.gmshield.shared.data.InMemoryTransactionManager;
 import io.github.gmshield.shared.service.Ids;
@@ -191,25 +192,6 @@ class OntologyFlowTest {
         // The name is free: the next try creates it, with its core types.
         UUID system = createSystem(gm, "Perdido");
         assertThat(knowledge.recordTypes.values()).filteredOn(row -> row.systemId().equals(system)).hasSize(8);
-    }
-
-    @Test
-    void whenTheStarterLibraryRollsBackItsCoreTypesGoWithIt() throws Exception {
-        String sub = "kn-" + UUID.randomUUID();
-        String attempt = identified(sub);
-        int recordTypes = knowledge.recordTypes.size();
-        int systems = library.systems.size();
-        int rollbacks = transactions.rollbacks.get();
-        library.failNextCampaign.set(true);
-
-        HttpResponse<String> failed = complete(attempt, "k" + sub.substring(sub.length() - 12).replace("-", "_"));
-
-        assertThat(failed.statusCode()).isEqualTo(500);
-        assertThat(transactions.rollbacks.get()).isEqualTo(rollbacks + 1);
-        assertThat(accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub))).isEmpty();
-        assertThat(library.systems).hasSize(systems);
-        // The eight seeded in the failed transaction went with it.
-        assertThat(knowledge.recordTypes).hasSize(recordTypes);
     }
 
     // --- list
@@ -422,6 +404,8 @@ class OntologyFlowTest {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         AccountRow row = accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub)).orElseThrow();
         String session = json(response).path("sessionToken").asString();
+        // Story 10.5: a first sign-in creates no library; this is what the first-run guidance creates.
+        StarterLibrary.create(URI.create("http://127.0.0.1:" + port), CREDENTIAL, session);
         UUID system = UUID.fromString(ok(get("/api/v1/campaigns/current", session)).path("system").path("id").asString());
         return new Gm(row.id(), session, system);
     }

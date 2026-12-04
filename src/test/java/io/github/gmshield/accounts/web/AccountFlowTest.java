@@ -283,9 +283,12 @@ class AccountFlowTest {
         Active active = activeAccount(username("ruim"), address("ruim"));
         Map<String, Object> neither = new LinkedHashMap<>();
         neither.put("theme", null);
+        neither.put("firstRun", null);
 
         for (Map<String, Object> body : List.<Map<String, Object>>of(Map.of("theme", "pink"), Map.of("language", "fr"),
-                Map.of("language", "en", "theme", "pink"), Map.of(), neither, Map.of("theme", "Dark"))) {
+                Map.of("language", "en", "theme", "pink"), Map.of(), neither, Map.of("theme", "Dark"),
+                Map.of("firstRun", "x"), Map.of("firstRun", "Open"), Map.of("firstRun", ""),
+                Map.of("firstRun", "skipped", "theme", "pink"))) {
             assertProblem(call("PATCH", AccountController.PREFERENCES, active.session(), body), 400,
                     "request.preference_invalid");
         }
@@ -293,6 +296,74 @@ class AccountFlowTest {
         AccountRow row = accounts.findById(active.id()).orElseThrow();
         assertThat(row.language()).isNull();
         assertThat(row.theme()).isNull();
+        assertThat(row.firstRun()).isEqualTo(AccountRow.FIRST_RUN_OPEN);
+    }
+
+    // --- Story 10.5: the first-run guidance
+
+    @Test
+    void aNewAccountOfEitherSignInHasItsFirstRunOpenAndNoLibraryAndASecondSignInKeepsIt() throws Exception {
+        String username = username("novo");
+        String email = address("novo");
+        Active password = activeAccount(username, email);
+        String google = googleAccount("first-" + UUID.randomUUID(), address("novog"), username("novog"));
+
+        for (String session : List.of(password.session(), google)) {
+            JsonNode me = me(session);
+            assertThat(me.path("firstRun").asString()).isEqualTo("open");
+            assertProblem(call("GET", "/api/v1/campaigns/current", session, null), 404, "request.not_found");
+            JsonNode systems = json(call("GET", "/api/v1/systems", session, null));
+            assertThat(systems.path("items")).isEmpty();
+            assertThat(systems.path("total").asLong()).isZero();
+        }
+        // Signing in again changes nothing of it.
+        JsonNode again = json(signIn(username, PHRASE)).path("session");
+        secrets.add(again.path("sessionToken").asString());
+        assertThat(me(again.path("sessionToken").asString()).path("firstRun").asString()).isEqualTo("open");
+    }
+
+    @Test
+    void eachFirstRunStateIsStoredUnsealedUnauditedAndKeepsTheOtherPreferences() throws Exception {
+        String username = username("guia");
+        Active active = activeAccount(username, address("guia"));
+        assertThat(call("PATCH", AccountController.PREFERENCES, active.session(), Map.of("theme", "dark")).statusCode())
+                .isEqualTo(204);
+        AccountRow before = accounts.findById(active.id()).orElseThrow();
+        int auditRows = audit.rows.size();
+
+        for (String state : List.of("skipped", "done", "open", "done")) {
+            HttpResponse<String> stored = call("PATCH", AccountController.PREFERENCES, active.session(),
+                    Map.of("firstRun", state));
+
+            assertThat(stored.statusCode()).as(stored.body()).isEqualTo(204);
+            assertThat(stored.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+            assertThat(me(active.session()).path("firstRun").asString()).isEqualTo(state);
+            AccountRow after = accounts.findById(active.id()).orElseThrow();
+            assertThat(after.firstRun()).isEqualTo(state);
+            assertThat(after.theme()).isEqualTo("dark");
+            assertThat(after.language()).isNull();
+            assertThat(after.sealVersion()).isEqualTo(before.sealVersion());
+            assertThat(after.seal()).isEqualTo(before.seal());
+        }
+        assertThat(audit.rows).hasSize(auditRows);
+        // A finished guidance stays finished at the next sign-in.
+        JsonNode again = json(signIn(username, PHRASE)).path("session");
+        secrets.add(again.path("sessionToken").asString());
+        assertThat(me(again.path("sessionToken").asString()).path("firstRun").asString()).isEqualTo("done");
+        // A theme change keeps it.
+        assertThat(call("PATCH", AccountController.PREFERENCES, active.session(), Map.of("theme", "light")).statusCode())
+                .isEqualTo(204);
+        assertThat(accounts.findById(active.id()).orElseThrow().firstRun()).isEqualTo("done");
+    }
+
+    @Test
+    void anAccountFromBeforeTheGuidanceReadsAsDone() throws Exception {
+        Active active = activeAccount(username("antigo"), address("antigo"));
+        AccountRow row = accounts.findById(active.id()).orElseThrow();
+        // As V72 stores every account that existed before it.
+        accounts.put(row.withFirstRun(AccountRow.FIRST_RUN_DONE));
+
+        assertThat(me(active.session()).path("firstRun").asString()).isEqualTo("done");
     }
 
     @Test

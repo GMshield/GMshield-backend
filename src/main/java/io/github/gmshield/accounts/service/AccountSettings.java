@@ -24,9 +24,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  * What a signed-in user changes on the Account page (Story 8.4 part A): the stored language and theme, and the password;
  * and the terms accepted again when their version changes (Story 10.2).
  *
- * <p>Preferences: languages {@code pt-BR} and {@code en}, themes {@code illustrated}, {@code dark} and {@code light}; any
- * other value, or a change that names neither, is {@code request.preference_invalid}. They are stored by id, not
- * sealed, with no seal-version rise and no audit entry, and every later sign-in hands them to the frontend.
+ * <p>Preferences: languages {@code pt-BR} and {@code en}, themes {@code illustrated}, {@code dark} and {@code light},
+ * and the first-run guidance's state {@code open}, {@code skipped} or {@code done} (Story 10.5); any other value, or a
+ * change that names none, is {@code request.preference_invalid}. They are stored by id, not sealed, with no seal-version
+ * rise and no audit entry; every later sign-in hands the language and theme to the frontend, and {@code /api/v1/me}
+ * answers the first-run state.
  *
  * <p>A password change: an account without a password (Google only) is {@code request.password_not_set}; then the 8.1
  * rules on the new password; then the current one ({@code request.current_password_wrong}, one Argon2 verify whatever
@@ -77,17 +79,18 @@ public class AccountSettings {
     }
 
     /**
-     * Stores the language and/or the theme the account chose; a null leaves that one as stored. Neither, or a value not
-     * offered: {@code request.preference_invalid}, and nothing is stored.
+     * Stores the language, the theme and/or the first-run state the account chose; a null leaves that one as stored.
+     * None, or a value not offered: {@code request.preference_invalid}, and nothing is stored.
      */
-    public void storePreferences(Account account, String language, String theme) {
-        if ((language == null && theme == null)
+    public void storePreferences(Account account, String language, String theme, String firstRun) {
+        if ((language == null && theme == null && firstRun == null)
                 || (language != null && Language.fromTag(language).isEmpty())
-                || (theme != null && !THEMES.contains(theme))) {
+                || (theme != null && !THEMES.contains(theme))
+                || (firstRun != null && !Account.FIRST_RUN_STATES.contains(firstRun))) {
             log.atInfo().addKeyValue("accountId", account.id()).log("account.preferences_refused");
             throw new ApiException(AccountProblems.PREFERENCE_INVALID);
         }
-        accounts.storePreferences(account.id(), language, theme);
+        accounts.storePreferences(account.id(), language, theme, firstRun);
     }
 
     /**

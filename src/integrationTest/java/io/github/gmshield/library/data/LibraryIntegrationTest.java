@@ -6,12 +6,12 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
-import io.github.gmshield.accounts.data.SignInAttemptStore;
 import io.github.gmshield.conversations.data.ConversationRow;
 import io.github.gmshield.conversations.data.ConversationStore;
 import io.github.gmshield.library.service.CampaignFingerprints;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.service.SystemDeletion;
+import io.github.gmshield.library.web.StarterLibrary;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.MaterialSystemRow;
@@ -64,8 +64,9 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Story 1.11 against a real PostgreSQL and Redis (test mode: postgres:5432, redis:6379): the starter library of
- * a first sign-in and its rollback with the account, the vault's data key that survives it, the owner of every
+ * Story 1.11 against a real PostgreSQL and Redis (test mode: postgres:5432, redis:6379): a first sign-in stores the
+ * account alone, its first-run guidance open (Story 10.5 removed the starter library), the vault's data key that
+ * survives a rollback, the owner of every
  * library query, and the cross-owner tests of a system and a campaign through HTTP. Story 3.1: systems by name and
  * edition, stored only encrypted, edited by version (the store's conflicts on PostgreSQL's key and version), and
  * another owner's system on every new route and on {@code ?system=}. Story 3.2: campaigns created, renamed by version,
@@ -396,9 +397,6 @@ class LibraryIntegrationTest {
     private ApplicationContext context;
 
     @Autowired
-    private SignInAttemptStore attempts;
-
-    @Autowired
     private Vault vault;
 
     @Autowired
@@ -426,7 +424,7 @@ class LibraryIntegrationTest {
         store.failNextCampaign.set(false);
     }
 
-    /** A signed-up account: its id and session, and its starter system and campaign. */
+    /** A signed-up account: its id and session, and the system and campaign it created as the first-run guidance does. */
     record Gm(UUID id, String session, UUID systemId, UUID campaignId) {
     }
 
@@ -468,7 +466,18 @@ class LibraryIntegrationTest {
     }
 
     @Test
-    void theStarterAndTheAccountAreStoredTogetherWithTheSameOwnerAndOnlyEncrypted() throws Exception {
+    void aFirstSignInStoresTheAccountAloneItsFirstRunOpenAndWhatTheGuidanceCreatesOnlyEncrypted() throws Exception {
+        String sub = "it-alone-" + UUID.randomUUID();
+        HttpResponse<String> signedIn = complete(identified(sub), "ita_" + sub.substring(sub.length() - 12), "en");
+        assertThat(signedIn.statusCode()).as(signedIn.body()).isEqualTo(200);
+        String session = json(signedIn).path("sessionToken").asString();
+        UUID alone = UUID.fromString(ok(get("/api/v1/me", session)).path("id").asString());
+        assertThat(jdbc.sql("select first_run from account where id = ?").param(alone).query(String.class).single())
+                .isEqualTo("open");
+        assertThat(count("select count(*) from system where owner_id = ?", alone)).isZero();
+        assertThat(count("select count(*) from campaign where owner_id = ?", alone)).isZero();
+        assertThat(get("/api/v1/campaigns/current", session).statusCode()).isEqualTo(404);
+
         Gm gm = signUp("en");
 
         assertThat(count("select count(*) from account where id = ?", gm.id())).isEqualTo(1);
@@ -483,34 +492,6 @@ class LibraryIntegrationTest {
         assertThat(vault.decryptText(new Binding("system", "name", gm.systemId(), gm.id()), systemName)).isEqualTo("Untitled system");
         assertThat(vault.decryptText(new Binding("campaign", "name", gm.campaignId(), gm.id()), campaignName))
                 .isEqualTo("First campaign");
-    }
-
-    @Test
-    void whenTheStarterFailsNoAccountOrSystemIsLeftAndTheRetryKeepsTheAccountIdAndKey() throws Exception {
-        String sub = "it-fail-" + UUID.randomUUID();
-        String username = "itf_" + sub.substring(sub.length() - 12);
-        String attempt = identified(sub);
-        store.failNextCampaign.set(true);
-
-        HttpResponse<String> failed = complete(attempt, username, "en");
-
-        assertThat(failed.statusCode()).isEqualTo(500);
-        assertThat(json(failed).path("code").asString()).isEqualTo("server.unexpected");
-        // The attempt keeps its account id, whose data key the callback created; nothing else was stored.
-        UUID owner = attempts.find(vault.tokenHash("sign-in", attempt)).orElseThrow().accountId();
-        assertThat(count("select count(*) from account where id = ?", owner)).isZero();
-        assertThat(count("select count(*) from system where owner_id = ?", owner)).isZero();
-        assertThat(count("select count(*) from campaign where owner_id = ?", owner)).isZero();
-        byte[] key = jdbc.sql("select wrapped from vault_data_key where owner_id = ?").param(owner).query(byte[].class).single();
-
-        HttpResponse<String> retried = complete(attempt, username, "en");
-
-        assertThat(retried.statusCode()).as(retried.body()).isEqualTo(200);
-        assertThat(count("select count(*) from account where id = ?", owner)).isEqualTo(1);
-        assertThat(count("select count(*) from system where owner_id = ?", owner)).isEqualTo(1);
-        assertThat(count("select count(*) from campaign where owner_id = ?", owner)).isEqualTo(1);
-        assertThat(jdbc.sql("select wrapped from vault_data_key where owner_id = ?").param(owner).query(byte[].class).list())
-                .containsExactly(key);
     }
 
     @Test
@@ -948,7 +929,10 @@ class LibraryIntegrationTest {
                 .isInstanceOfSatisfying(LibraryConflict.class,
                         conflict -> assertThat(conflict.reason()).isEqualTo(LibraryConflict.Reason.STALE_VERSION));
         assertThat(version(gm.campaignId())).isZero();
-        // Another owner's campaign is not there to change or to choose.
+        // Another owner's campaign is not there to change or to choose. (Created as the first-run guidance does, through
+        // POST /api/v1/campaigns, it is already chosen: the foreign choice must leave that moment as it is.)
+        String chosenBefore = jdbc.sql("select chosen_at::text from campaign where id = ?").param(gm.campaignId())
+                .query(String.class).single();
         UUID b = Ids.newId();
         Optional<CampaignRow> foreign = OwnerContext.callAs(b, () -> new TransactionTemplate(transactions).execute(status ->
                 store.updateCampaign(new CampaignChange(gm.campaignId(), 0, new byte[] {1}, taken, true, now))));
@@ -956,8 +940,10 @@ class LibraryIntegrationTest {
         Boolean chosen = OwnerContext.callAs(b, () -> new TransactionTemplate(transactions).execute(status ->
                 store.chooseCampaign(gm.campaignId(), now)));
         assertThat(chosen).isFalse();
-        assertThat(jdbc.sql("select chosen_at is null and archived_at is null from campaign where id = ?")
+        assertThat(jdbc.sql("select archived_at is null from campaign where id = ?")
                 .param(gm.campaignId()).query(Boolean.class).single()).isTrue();
+        assertThat(jdbc.sql("select chosen_at::text from campaign where id = ?").param(gm.campaignId())
+                .query(String.class).single()).isEqualTo(chosenBefore);
     }
 
     @Test
@@ -1448,6 +1434,8 @@ class LibraryIntegrationTest {
         HttpResponse<String> response = complete(attempt, "it_" + sub.substring(sub.length() - 12), language);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         String session = json(response).path("sessionToken").asString();
+        // Story 10.5: a first sign-in creates no library; this is what the first-run guidance creates.
+        StarterLibrary.create(URI.create("http://127.0.0.1:" + port), CREDENTIAL, session, language == null ? "pt-BR" : language);
         JsonNode current = ok(get("/api/v1/campaigns/current", session));
         UUID campaignId = UUID.fromString(current.path("id").asString());
         UUID owner = jdbc.sql("select owner_id from campaign where id = ?").param(campaignId).query(UUID.class).single();

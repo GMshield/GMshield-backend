@@ -8,6 +8,7 @@ import io.github.gmshield.conversations.service.Area;
 import io.github.gmshield.conversations.service.Conversations;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.shared.service.OwnerContext;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
@@ -68,7 +69,7 @@ class ConversationStateIntegrationTest {
     void aRenameLoadedBeforeADeleteCommittedKeepsTheRowDeletingAndItsLastQuestionTime() {
         UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = OwnerContext.callAs(owner, () -> new TransactionTemplate(transactions).execute(status -> {
-            library.createStarter(Language.PT_BR);
+            TestLibraries.starter(library, Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
         }));
         UUID conversation = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Quanto dano?", null,
@@ -105,7 +106,7 @@ class ConversationStateIntegrationTest {
     void aStopLoadedBeforeADismissalCommittedKeepsTheDismissalAndTheStop() {
         UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = OwnerContext.callAs(owner, () -> new TransactionTemplate(transactions).execute(status -> {
-            library.createStarter(Language.PT_BR);
+            TestLibraries.starter(library, Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
         }));
         UUID turn = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Quanto dano?", null,
@@ -142,7 +143,7 @@ class ConversationStateIntegrationTest {
     void aStopLoadedBeforeABookmarkCommittedKeepsTheBookmarkAndTheStop() {
         UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = OwnerContext.callAs(owner, () -> new TransactionTemplate(transactions).execute(status -> {
-            library.createStarter(Language.PT_BR);
+            TestLibraries.starter(library, Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
         }));
         UUID turn = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Quanto dano?", null,

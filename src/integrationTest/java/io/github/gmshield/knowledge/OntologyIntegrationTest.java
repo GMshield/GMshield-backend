@@ -17,6 +17,7 @@ import io.github.gmshield.knowledge.service.Records;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.service.SystemDeletion;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.MaterialSystemRow;
@@ -151,7 +152,7 @@ class OntologyIntegrationTest {
 
         assertThatThrownBy(() -> as(owner, () -> {
             new TransactionTemplate(transactions).executeWithoutResult(status -> {
-                library.createStarter(Language.EN);
+                TestLibraries.starter(library, Language.EN);
                 // Inside the transaction the eight are there, beside the system.
                 assertThat(count("record_type", "owner_id = ?", owner)).isEqualTo(8);
                 throw new IllegalStateException("the account failed");
@@ -792,7 +793,7 @@ class OntologyIntegrationTest {
     private Owner owner() throws Exception {
         UUID id = Ids.newId();
         return as(id, () -> {
-            new TransactionTemplate(transactions).executeWithoutResult(status -> library.createStarter(Language.PT_BR));
+            new TransactionTemplate(transactions).executeWithoutResult(status -> TestLibraries.starter(library, Language.PT_BR));
             return new Owner(id, library.currentCampaign().orElseThrow().system().id());
         });
     }

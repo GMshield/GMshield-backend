@@ -5,7 +5,6 @@ import io.github.gmshield.accounts.data.SignInAttempt;
 import io.github.gmshield.accounts.data.SignInAttemptStore;
 import io.github.gmshield.audit.service.AuditLog;
 import io.github.gmshield.library.service.Language;
-import io.github.gmshield.library.service.Library;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.ApiProblem;
 import io.github.gmshield.shared.service.Ids;
@@ -36,9 +35,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * Google identity gets a session; an unknown one is kept, encrypted for a newly minted account id, in the
  * attempt until the visitor chooses a username and accepts the terms.
  *
- * <p>The username step creates the account and its starter library (one system and one campaign, named in
- * the visitor's language; Story 1.11) in one transaction, run as the new account: both exist or neither does.
- * A failure leaves the attempt, and its account id, for another try.
+ * <p>The username step creates the account in one transaction, run as the new account, with its first-run guidance
+ * {@code open} and nothing in its library (Story 10.5: the guidance leads the user to create a system and a campaign;
+ * until then a first sign-in created a starter system and campaign, Story 1.11). A failure leaves the attempt, and its
+ * account id, for another try.
  *
  * <p>An unknown Google id whose verified address belongs to a password account (Story 8.2 part B) reaches that
  * account instead, so one person has one account, when Google hosts the address (Gmail, or Workspace's {@code hd}):
@@ -72,7 +72,6 @@ public class SignIn {
     private final Sessions sessions;
     private final GoogleSignIn google;
     private final Vault vault;
-    private final Library library;
     private final AccountConfirmationStore confirmations;
     private final AuditLog audit;
     private final AccountMails mails;
@@ -84,7 +83,7 @@ public class SignIn {
 
     @SuppressWarnings("java:S107") // the collaborators of one flow, each used by it
     SignIn(SignInAttemptStore attempts, Accounts accounts, Sessions sessions, GoogleSignIn google, Vault vault,
-           Library library, AccountConfirmationStore confirmations, AuditLog audit, AccountMails mails, Mailer mailer,
+           AccountConfirmationStore confirmations, AuditLog audit, AccountMails mails, Mailer mailer,
            ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock,
            FirstAdministrator firstAdministrator, AccountBlocks blocks) {
         this.blocks = blocks;
@@ -93,7 +92,6 @@ public class SignIn {
         this.sessions = sessions;
         this.google = google;
         this.vault = vault;
-        this.library = library;
         this.confirmations = confirmations;
         this.audit = audit;
         this.mails = mails;
@@ -184,14 +182,13 @@ public class SignIn {
     }
 
     /**
-     * The username step of a first sign-in: creates the account and its starter library named in
-     * {@code language}, ends the attempt and starts a session. The attempt stays when the username is taken
+     * The username step of a first sign-in: creates the account, its first-run guidance open and its library empty
+     * (Story 10.5), ends the attempt and starts a session. The attempt stays when the username is taken
      * or invalid, the terms are not accepted or the creation fails, so the visitor can try again within the
      * attempt's 10 minutes, with the same account id. {@code termsVersion} is the version the visitor was shown, null
      * from a frontend that names none.
      */
-    public Sessions.Grant complete(String attemptToken, String username, boolean termsAccepted, String termsVersion,
-                                   Language language) {
+    public Sessions.Grant complete(String attemptToken, String username, boolean termsAccepted, String termsVersion) {
         if (!Tokens.wellFormed(attemptToken)) {
             throw expired("no_attempt");
         }
@@ -208,12 +205,8 @@ public class SignIn {
         Account account;
         try {
             account = OwnerContext.callAs(attempt.accountId(), () -> new TransactionTemplate(transactions.getObject())
-                    .execute(status -> {
-                        Account created = accounts.create(attempt.accountId(), attempt.googleId(), attempt.email(),
-                                username, accepted, now);
-                        library.createStarter(language);
-                        return created;
-                    }));
+                    .execute(status -> accounts.create(attempt.accountId(), attempt.googleId(), attempt.email(), username,
+                            accepted, now)));
         } catch (ApiException failed) {
             if (failed.problem().equals(AccountProblems.SIGN_IN_EXPIRED)) {
                 // The identity has an account already (another attempt finished first): this one is over.

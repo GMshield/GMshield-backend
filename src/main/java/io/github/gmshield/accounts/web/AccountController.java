@@ -112,7 +112,10 @@ class AccountController {
             @Schema(description = "The interface language to store; absent leaves it as stored",
                     allowableValues = {"pt-BR", "en"}, example = "en") String language,
             @Schema(description = "The theme to store; absent leaves it as stored",
-                    allowableValues = {"illustrated", "dark", "light"}, example = "dark") String theme) {
+                    allowableValues = {"illustrated", "dark", "light"}, example = "dark") String theme,
+            @Schema(description = "The first-run guidance's state to store (contract 1.90.0): open shows it again,"
+                    + " skipped or done ends it; absent leaves it as stored",
+                    allowableValues = {"open", "skipped", "done"}, example = "skipped") String firstRun) {
     }
 
     @Schema(name = "AcceptTerms", requiredProperties = {"termsVersion", "termsAccepted"})
@@ -219,15 +222,16 @@ class AccountController {
     }
 
     @PatchMapping(path = PREFERENCES, consumes = MediaType.APPLICATION_JSON_VALUE)
-    @Operation(operationId = "storeAccountPreferences", summary = "Store the language and/or theme the account chose;"
-            + " every later sign-in hands them to the frontend. request.preference_invalid (400) for a value not"
-            + " offered or a body that names neither; nothing is stored then",
+    @Operation(operationId = "storeAccountPreferences", summary = "Store the language, theme and/or first-run state"
+            + " the account chose; every later sign-in hands the language and theme to the frontend, and GET /api/v1/me"
+            + " answers the first-run state (contract 1.90.0). Not audited. request.preference_invalid (400) for a value"
+            + " not offered or a body that names none; nothing is stored then",
             responses = @ApiResponse(responseCode = "204", description = "Stored"))
     ResponseEntity<Void> preferences(@RequestHeader(name = SessionController.HEADER, required = false) String sessionToken,
                                      @RequestBody(required = false) AccountPreferences request) {
         Account account = sessions.account(sessionToken);
         settings.storePreferences(account, request == null ? null : request.language(),
-                request == null ? null : request.theme());
+                request == null ? null : request.theme(), request == null ? null : request.firstRun());
         return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
     }
 

@@ -38,7 +38,7 @@ import org.springframework.test.context.ActiveProfiles;
 /**
  * Story 8.1 part A against a real PostgreSQL and Redis (test mode): V60's columns, check and partial unique index, and
  * a sign-up and its confirmation through {@link SignUp}: the unconfirmed row with only an Argon2id hash and ciphertexts,
- * its starter library, the link stored only as its keyed hash, then in one transaction the account active and confirmed
+ * no library and its first-run guidance open (Story 10.5), the link stored only as its keyed hash, then in one transaction the account active and confirmed
  * at seal version 2, the link gone and {@code account.confirmed} audited, and a session in Redis; the link works once.
  * Part B: the pending sign-up in Redis (only the account id, for one hour) and its resend. Story 8.2: password sign-in
  * by username and by address, found through their fingerprints in PostgreSQL, with its session in Redis; part B: a
@@ -206,17 +206,19 @@ class SignUpIntegrationTest {
         AccountRow row = store.findByEmailFingerprint(vault.fingerprint("account", "email", email.toLowerCase(Locale.ROOT)))
                 .getFirst();
         Map<String, Object> stored = jdbc.sql("select state, confirmed, google_id, google_id_fingerprint, password_hash,"
-                + " seal_version from account where id = ?").param(row.id()).query().singleRow();
+                + " seal_version, first_run from account where id = ?").param(row.id()).query().singleRow();
         assertThat(stored.get("state")).isEqualTo("unconfirmed");
         assertThat(stored.get("confirmed")).isEqualTo(false);
         assertThat(stored.get("google_id")).isNull();
         assertThat(stored.get("google_id_fingerprint")).isNull();
         assertThat((String) stored.get("password_hash")).startsWith("$argon2id$v=19$m=19456,t=2,p=1$");
         assertThat(vault.passwordMatches(PASSWORD, (String) stored.get("password_hash"))).isTrue();
+        // Story 10.5: no starter library; the first-run guidance is open.
+        assertThat(stored.get("first_run")).isEqualTo("open");
         assertThat(jdbc.sql("select count(*) from system where owner_id = ?").param(row.id()).query(Long.class).single())
-                .isEqualTo(1);
+                .isZero();
         assertThat(jdbc.sql("select count(*) from campaign where owner_id = ?").param(row.id()).query(Long.class).single())
-                .isEqualTo(1);
+                .isZero();
         OutgoingMail mail = outbox.latest(email).orElseThrow();
         assertThat(mail.subject()).isEqualTo("Confirm your address on GMshield");
         Matcher link = LINK.matcher(mail.text());
