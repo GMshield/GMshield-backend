@@ -122,4 +122,29 @@ class GmshieldApplicationTest {
         assertThat(GmshieldApplication.restoreCheck(failing, java.nio.file.Path.of("/none.json"), new String[0]))
                 .isEqualTo(RestoreCheck.EXIT_START_FAILED).isEqualTo(70);
     }
+
+    @Test
+    void anErrorOrAThrowAfterTheStartAlsoAnswersTheStartFailedStatus() {
+        SpringApplication erring = new SpringApplication(GmshieldApplication.class) {
+            @Override
+            public org.springframework.context.ConfigurableApplicationContext run(String... args) {
+                throw new OutOfMemoryError("heap");
+            }
+        };
+        org.springframework.context.support.GenericApplicationContext empty =
+                new org.springframework.context.support.GenericApplicationContext();
+        empty.refresh();
+        SpringApplication noCheck = new SpringApplication(GmshieldApplication.class) {
+            @Override
+            public org.springframework.context.ConfigurableApplicationContext run(String... args) {
+                return empty;           // no RestoreCheck bean: getBean throws after the start
+            }
+        };
+
+        assertThat(GmshieldApplication.restoreCheck(erring, java.nio.file.Path.of("/none.json"), new String[0]))
+                .isEqualTo(RestoreCheck.EXIT_START_FAILED);
+        assertThat(GmshieldApplication.restoreCheck(noCheck, java.nio.file.Path.of("/none.json"), new String[0]))
+                .isEqualTo(RestoreCheck.EXIT_START_FAILED);
+        assertThat(empty.isActive()).isFalse();
+    }
 }

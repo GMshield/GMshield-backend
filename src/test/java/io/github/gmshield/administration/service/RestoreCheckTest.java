@@ -77,6 +77,17 @@ class RestoreCheckTest {
     }
 
     @Test
+    void aSampleLibrarySetUpButEmptyProvesNothingAndFailsSampleMissing() throws Exception {
+        found(0, 0, 0, 0);
+        ledger(0);
+
+        RestoreCheck.Outcome outcome = check.run(manifest(0, 0));
+
+        assertThat(outcome.failures()).containsExactly(RestoreCheck.Failure.SAMPLE);
+        assertThat(outcome.exitStatus()).isEqualTo(72);
+    }
+
+    @Test
     void aPassageOrPieceThatDoesNotDecryptFailsDecryptFailed() throws Exception {
         ledger(0);
         found(1200, 64, 1, 0);

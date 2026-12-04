@@ -62,21 +62,18 @@ public class GmshieldApplication {
     /**
      * The restore check (Story 10.6 part B): a start as any other (Flyway, then the ledger's replay at ready), without
      * an HTTP listener or a schedule, then {@link RestoreCheck#run} once, then the end. Answers the exit status:
-     * {@link RestoreCheck#EXIT_START_FAILED} when the application does not start (a Flyway error among others), with
-     * one {@code restore_check.failed} line naming the error's type only.
+     * {@link RestoreCheck#EXIT_START_FAILED} when the application does not start (a Flyway error among others), or when
+     * anything else throws on the way (the check itself, the context's close), with one {@code restore_check.failed}
+     * line naming the error's type only.
      */
     static int restoreCheck(SpringApplication application, Path manifest, String[] args) {
-        ConfigurableApplicationContext context;
-        try {
-            context = application.run(args);
-        } catch (RuntimeException failure) {
+        try (ConfigurableApplicationContext context = application.run(args)) {
+            return context.getBean(RestoreCheck.class).run(manifest).exitStatus();
+        } catch (RuntimeException | Error failure) {
             LoggerFactory.getLogger(GmshieldApplication.class).atError()
                     .addKeyValue("code", RestoreCheck.START_FAILED)
                     .addKeyValue("errorType", failure.getClass().getName()).log("restore_check.failed");
             return RestoreCheck.EXIT_START_FAILED;
-        }
-        try (context) {
-            return context.getBean(RestoreCheck.class).run(manifest).exitStatus();
         }
     }
 }

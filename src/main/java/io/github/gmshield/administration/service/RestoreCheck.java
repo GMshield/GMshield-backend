@@ -25,15 +25,19 @@ import tools.jackson.databind.json.JsonMapper;
  *
  * <ol>
  *   <li>the backup's manifest, written by GMshield-pipeline's backup, can be read: {@value #MANIFEST_INVALID} otherwise;</li>
- *   <li>the sample library is there, in the manifest and in the copy: {@value #SAMPLE_MISSING} otherwise;</li>
+ *   <li>the sample library is there, in the manifest and in the copy, and not empty (the manifest counts at least one
+ *       passage or file piece): {@value #SAMPLE_MISSING} otherwise;</li>
  *   <li>as the reserved owner every passage and every file piece of it decrypts ({@link SampleLibraryReadBack}):
- *       {@value #DECRYPT_FAILED} otherwise;</li>
+ *       {@value #DECRYPT_FAILED} otherwise, also when the library cannot be read at all (a database error);</li>
  *   <li>their counts and the reserved owner are the manifest's: {@value #COUNT_MISMATCH} otherwise;</li>
  *   <li>every account the deletion ledger confirms is {@code deleting} or gone ({@link AccountDeletion#ledgerApplied}):
  *       {@value #REPLAY_MISSING} otherwise.</li>
  * </ol>
  *
- * Every check runs; the first failing one, in that order, gives the exit status. One line, {@code restore_check.passed}
+ * The checks run in that order and do not stop at the first failure; the first failing one gives the exit status. Two
+ * are skipped when what they need is missing: with an unreadable manifest, the sample and count checks (nothing to
+ * compare with; the read-back and its decryption still run); when the read-back throws, the sample and count checks
+ * (only {@value #DECRYPT_FAILED} is reported for it). The ledger check always runs. One line, {@code restore_check.passed}
  * or {@code restore_check.failed}, carries the codes, ids and counts, never any content. A start that fails (a Flyway
  * error among others) never reaches this class: {@code GmshieldApplication} logs {@value #START_FAILED} itself.
  */
@@ -129,7 +133,7 @@ public class RestoreCheck {
         SampleLibraryReadBack.ReadBack found = null;
         try {
             found = sample.readBack().orElse(null);
-            if (read.isPresent() && (expected == null || found == null)) {
+            if (read.isPresent() && (expected == null || found == null || isEmpty(expected))) {
                 failures.add(Failure.SAMPLE);
             }
         } catch (RuntimeException failure) {
@@ -174,6 +178,9 @@ public class RestoreCheck {
         if (expected != null) {
             line.addKeyValue("expectedOwnerId", expected.ownerId()).addKeyValue("expectedPassages", expected.passages())
                     .addKeyValue("expectedFilePieces", expected.filePieces());
+            if (expected.systemId() != null) {
+                line.addKeyValue("expectedSystemId", expected.systemId());
+            }
         }
         if (found != null) {
             line.addKeyValue("ownerId", found.ownerId()).addKeyValue("systemId", found.systemId())
@@ -196,6 +203,11 @@ public class RestoreCheck {
             line.addKeyValue("errorTypes", String.join(",", errors));
         }
         line.addKeyValue("seconds", seconds).log(outcome.passed() ? "restore_check.passed" : "restore_check.failed");
+    }
+
+    /** A library set up without any passage or piece: nothing of it could be proved. */
+    private static boolean isEmpty(ManifestSample expected) {
+        return expected.passages() == 0 && expected.filePieces() == 0;
     }
 
     private static boolean matches(ManifestSample expected, SampleLibraryReadBack.ReadBack found) {

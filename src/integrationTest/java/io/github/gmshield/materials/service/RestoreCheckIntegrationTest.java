@@ -39,7 +39,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * the restore-check mode starts): the context starts with no HTTP server and no schedule; the sample library (its
  * passages, a version file of two pieces and a complete upload of one) is read back whole as the reserved owner and
  * matches a manifest of the same counts; a changed passage, a missing piece and other counts fail; and a library that is
- * not set up fails {@code sample_missing}. The ledger is this context's own, empty folder: the replay's check passes
+ * not set up fails {@code sample_missing}. The passages are read page by page (a page of 2 over 5 passages), and the
+ * pipeline's own count query ({@link #PIPELINE_SAMPLE_SQL}) gives the read-back's counts. The ledger is this
+ * context's own, empty folder: the replay's check passes
  * (the accounts side is {@code AccountDeletionIntegrationTest}'s).
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.NONE, properties = {"GMSHIELD_MODE=test",
@@ -48,6 +50,20 @@ import org.springframework.transaction.support.TransactionTemplate;
 @ActiveProfiles({"test-mode", "restore-check"})
 class RestoreCheckIntegrationTest {
 
+    /**
+     * GMshield-pipeline {@code gmshield_ci/backups.py} {@code SAMPLE_SQL}, character for character: the manifest's
+     * counts come from it. The pipeline's {@code tests/test_backups.py} holds the same string and fails when it
+     * changes: change all three together.
+     */
+    static final String PIPELINE_SAMPLE_SQL = "select s.owner_id, s.system_id,"
+            + " (select count(*) from passage p where p.owner_id = s.owner_id),"
+            + " (select coalesce(sum(f.piece_count), 0) from version_file f where f.owner_id = s.owner_id)"
+            + " + (select coalesce(sum(u.piece_count), 0) from upload u where u.owner_id = s.owner_id"
+            + " and u.state = 'complete')"
+            + " from sample_library s";
+
+    @Autowired
+    private SampleLibraryDecryption decryption;
     @Autowired
     private ApplicationContext context;
     @Autowired
@@ -85,6 +101,9 @@ class RestoreCheckIntegrationTest {
     private record Reserved(UUID owner, UUID system, UUID passage, UUID versionFile, UUID upload) {
     }
 
+    private record PipelineCounts(UUID owner, UUID system, long passages, long filePieces) {
+    }
+
     @Test
     void theRestoreCheckProfileStartsNoWebServerAndNoSchedule() {
         assertThat(context).isNotInstanceOf(org.springframework.web.context.WebApplicationContext.class);
@@ -100,9 +119,33 @@ class RestoreCheckIntegrationTest {
         assertThat(back).isEqualTo(new SampleLibraryReadBack.ReadBack(reserved.owner(), reserved.system(), 3, 3, 0, 0,
                 null));
 
+        // The pipeline's query, on the same rows, counts what the read-back read: the manifest it writes matches.
+        List<PipelineCounts> counted = jdbc.sql(PIPELINE_SAMPLE_SQL).query((row, n) -> new PipelineCounts(
+                row.getObject(1, UUID.class), row.getObject(2, UUID.class), row.getLong(3), row.getLong(4))).list();
+        assertThat(counted).containsExactly(new PipelineCounts(back.ownerId(), back.systemId(), back.passages(),
+                back.filePieces()));
+
         RestoreCheck.Outcome outcome = check.run(manifest(reserved, 3, 3));
         assertThat(outcome.passed()).isTrue();
         assertThat(check.run(manifest(reserved, 4, 3)).failures()).containsExactly(RestoreCheck.Failure.COUNTS);
+    }
+
+    @Test
+    void thePassagesAreReadPageByPageAndAChangedOneOnALaterPageIsNamed() throws Exception {
+        Reserved reserved = setUpReserved(5);
+        assertThat(decryption.readBack(2).orElseThrow().passages()).isEqualTo(5);
+
+        // The third passage by id is on the second page of 2.
+        List<UUID> byId = jdbc.sql("select id from passage where owner_id = ? order by id").param(reserved.owner())
+                .query(UUID.class).list();
+        UUID changed = byId.get(2);
+        jdbc.sql("update passage set text = (select text from passage p where p.id = ?) where id = ?")
+                .params(byId.get(0), changed).update();
+
+        SampleLibraryReadBack.ReadBack back = decryption.readBack(2).orElseThrow();
+        assertThat(back.passages()).isEqualTo(5);
+        assertThat(back.passageFailures()).isOne();
+        assertThat(back.firstFailedId()).isEqualTo(changed);
     }
 
     @Test
@@ -143,6 +186,11 @@ class RestoreCheckIntegrationTest {
 
     /** The reserved library: one ready version with three passages, a file of two pieces and a complete upload of one. */
     private Reserved setUpReserved() {
+        return setUpReserved(3);
+    }
+
+    /** As {@link #setUpReserved()}, with {@code passageCount} passages. */
+    private Reserved setUpReserved(int passageCount) {
         UUID owner = reservedAccount.ensure();
         UUID system = as(owner, () -> library.setUpSampleSystem("D&D SRD 5.2.1", "5.2.1").systemId());
         UUID materialId = Ids.newId();
@@ -158,7 +206,7 @@ class RestoreCheckIntegrationTest {
             files.writePiece(owner, fileId, 1, "piece one".getBytes(StandardCharsets.UTF_8));
             store.insertVersionFile(new VersionFileRow(Ids.newId(), owner, versionId, fileId, VersionFileRow.ORIGINAL,
                     1, 3, 19, 2, next()));
-            List<UUID> ids = List.of(Ids.newId(), Ids.newId(), Ids.newId());
+            List<UUID> ids = java.util.stream.Stream.generate(Ids::newId).limit(passageCount).toList();
             for (int i = 0; i < ids.size(); i++) {
                 store.insertPassages(List.of(TestMaterials.passage(vault, ids.get(i), owner, versionId, i, i + 1,
                         "Fire Bolt " + i, List.of("Magias"), null, List.of(0, 11), next())));

@@ -3378,16 +3378,19 @@ URL, the two credentials). One setting selects the mode:
   copy of production's ledger file), but with no HTTP listener (`GmshieldApplication` sets no web server) and with
   every schedule and fill at start off (`application-restore-check.yaml`; `RestoreCheckProfileTest` fails when a new
   `gmshield.*.enabled` switch is missing there). Test mode refuses it: its vault keys are random.
-- Then `administration.service.RestoreCheck` runs once and the process exits. Every check runs; the first failing
-  one, in this order, gives the exit status:
+- Then `administration.service.RestoreCheck` runs once and the process exits. The checks do not stop at the first
+  failure, and the first failing one, in this order, gives the exit status. Two are skipped when what they need is
+  missing: with an unreadable manifest (71), the sample and count checks (the read-back and its decryption still run);
+  when the read-back throws (73), the sample and count checks. The ledger check always runs. An exception or error
+  anywhere after the start (the check itself, the context's close) also ends in 70 with its line:
 
 | Exit | Code | Fails when |
 |---|---|---|
 | 0 | | every check passed: line `restore_check.passed` |
-| 70 | `start_failed` | the application did not start (a Flyway error among others); `errorType` names the exception's class |
+| 70 | `start_failed` | the application did not start (a Flyway error among others), or anything threw after the start; `errorType` names the exception's or error's class |
 | 71 | `manifest_invalid` | the manifest is missing, larger than 64 KiB, or not `{"version": 1, "sample": ...}` |
-| 72 | `sample_missing` | the manifest's `sample` is null (the backup was taken before the sample library was set up) or the copy has no sample library |
-| 73 | `decrypt_failed` | a passage (text or place) or a piece of a stored file of the sample library does not decrypt, or is missing |
+| 72 | `sample_missing` | the manifest's `sample` is null (the backup was taken before the sample library was set up), the manifest counts no passage and no file piece (an empty library proves nothing), or the copy has no sample library |
+| 73 | `decrypt_failed` | a passage (text or place) or a piece of a stored file of the sample library does not decrypt, or is missing; also when the library cannot be read at all (a database or query error: `errorTypes` names its class) |
 | 74 | `count_mismatch` | the passages, the file pieces or the reserved owner (and system, when given) differ from the manifest's |
 | 75 | `replay_missing` | an account the ledger confirms is neither `deleting` nor gone after the replay, or the ledger cannot be read |
 | 78 | | the settings refused the start, as any start (`startup.refused`) |
@@ -3398,7 +3401,8 @@ URL, the two credentials). One setting selects the mode:
   `upload` of the owner (`OwnerContents`), read and decrypted by `FileStore.readPiece`. Each plaintext is dropped at
   once; a failure is counted, never thrown. GMshield-pipeline's backup writes the manifest's counts with the same
   definitions: `count(*)` of `passage` and the sum of `piece_count` over those two tables, for the owner of
-  `sample_library`.
+  `sample_library` (`RestoreCheckIntegrationTest.PIPELINE_SAMPLE_SQL` holds the pipeline's exact query and checks it
+  against the read-back's counts).
 - **The manifest** (written by the backup, restored with the files): `{"version": 1, "createdAt": ..., "backendImage":
   ..., "sample": {"ownerId", "systemId", "passages", "filePieces"} | null}`; other keys are ignored.
 - **The line**: one `restore_check.passed` (info) or `restore_check.failed` (error) with `code` and `codes`, the
@@ -3408,8 +3412,8 @@ URL, the two credentials). One setting selects the mode:
   `vault.integrity_failed` with ids.
 - Tests: `RestoreCheckTest` (every row with stand-ins, the manifest's forms), `StartupSettingsTest` and
   `GmshieldApplicationTest` (the setting, its profile, no web server, the start-failed status), and on PostgreSQL
-  `RestoreCheckIntegrationTest` (the profile without web server or schedule, the read-back that matches, a moved
-  passage text and a missing piece, no sample library) and `AccountDeletionIntegrationTest` (the ledger check before and
+  `RestoreCheckIntegrationTest` (the profile without web server or schedule, the read-back that matches the
+  pipeline's count query, pages of 2 passages, a moved passage text and a missing piece, no sample library) and `AccountDeletionIntegrationTest` (the ledger check before and
   after the replay).
 
 ## Build and start

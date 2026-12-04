@@ -306,6 +306,12 @@ class AccountDeletionIntegrationTest {
                 .single()).isZero();
         // Gone: a later replay finds nothing to do.
         assertThat(accountDeletion.replay()).isZero();
+        // The restore check counts the confirmed line of an account gone from the copy, and finds it applied.
+        AccountDeletion.LedgerCheck goneCheck = accountDeletion.ledgerApplied();
+        assertThat(goneCheck.notApplied()).doesNotContain(restored.id());
+        assertThat(ledger.entries()).contains(new DeletionLedger.Entry(restored.id(), true));
+        assertThat(goneCheck.confirmed()).isEqualTo((int) ledger.entries().stream()
+                .filter(DeletionLedger.Entry::confirmed).count());
 
         // A pending line alone whose account is gone (its confirmation committed, the confirmed line was lost): the
         // replay adds the confirmed line.

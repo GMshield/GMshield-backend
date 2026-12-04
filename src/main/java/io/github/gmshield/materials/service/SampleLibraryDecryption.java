@@ -38,23 +38,28 @@ class SampleLibraryDecryption implements SampleLibraryReadBack {
 
     @Override
     public Optional<ReadBack> readBack() {
+        return readBack(BATCH);
+    }
+
+    /** {@link #readBack()} with {@code pageSize} passages a page (tests: several pages on a few passages). */
+    Optional<ReadBack> readBack(int pageSize) {
         // The sample library's row names no owner's library: read as a random owner that holds nothing, as the warm-ups.
         Optional<Library.SampleSource> source = OwnerContext.callAs(Ids.newId(), library::sampleSource);
         if (source.isEmpty()) {
             return Optional.empty();
         }
         UUID owner = source.get().ownerId();
-        return Optional.of(OwnerContext.callAs(owner, () -> read(owner, source.get().systemId())));
+        return Optional.of(OwnerContext.callAs(owner, () -> read(owner, source.get().systemId(), pageSize)));
     }
 
-    private ReadBack read(UUID owner, UUID systemId) {
+    private ReadBack read(UUID owner, UUID systemId, int pageSize) {
         long passages = 0;
         long passageFailures = 0;
         UUID firstFailed = null;
         UUID after = null;
         List<OwnerContents.SealedPassage> batch;
         do {
-            batch = contents.passagesAfter(owner, after, BATCH);
+            batch = contents.passagesAfter(owner, after, pageSize);
             for (OwnerContents.SealedPassage passage : batch) {
                 passages++;
                 if (!decrypts(passage, owner)) {
@@ -63,7 +68,7 @@ class SampleLibraryDecryption implements SampleLibraryReadBack {
                 }
                 after = passage.id();
             }
-        } while (batch.size() == BATCH);
+        } while (batch.size() == pageSize);
         long pieces = 0;
         long pieceFailures = 0;
         for (OwnerContents.StoredFile file : contents.storedFiles(owner)) {
