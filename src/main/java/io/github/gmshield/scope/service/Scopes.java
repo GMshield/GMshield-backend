@@ -750,11 +750,13 @@ public class Scopes {
         List<String> ontologyNames = new ArrayList<>(own.ontology().names());
         Set<String> types = new java.util.TreeSet<>(own.ontology().recordTypes());
         List<ScopedRecord> named = new ArrayList<>(own.records());
-        if (own.sampleSystem().isPresent() && scope.sampleOwner().isPresent()) {
+        Optional<UUID> sampleSystem = own.sampleSystem();
+        Optional<UUID> sampleOwner = scope.sampleOwner();
+        if (sampleSystem.isPresent() && sampleOwner.isPresent()) {
+            UUID system = sampleSystem.get();
             ResolvedScope view = scope.sampleView();
-            TermsRead ofSample = sampleReading(scope.sampleOwner().get(), () -> new TermsRead(
-                    termMatches.ontology(own.sampleSystem().get(), spans), termRecordsOf(view, keys, spans),
-                    own.sampleSystem()));
+            TermsRead ofSample = sampleReading(sampleOwner.get(), () -> new TermsRead(
+                    termMatches.ontology(system, spans), termRecordsOf(view, keys, spans), sampleSystem));
             ontologyNames.addAll(ofSample.ontology().names());
             types.addAll(ofSample.ontology().recordTypes());
             named.addAll(ofSample.records());
