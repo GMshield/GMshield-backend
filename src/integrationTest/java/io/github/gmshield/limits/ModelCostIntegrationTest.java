@@ -41,7 +41,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  * and V65 over stored calls and its refusals. Those run as a plain role that migrated its own schema: test mode's
  * superuser ignores revokes.
  */
-@SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false"})
+@SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
+    "gmshield.materials.index-count.enabled=false"})
 @ActiveProfiles("test-mode")
 class ModelCostIntegrationTest {
 

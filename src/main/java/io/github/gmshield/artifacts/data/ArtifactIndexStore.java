@@ -49,6 +49,12 @@ public interface ArtifactIndexStore {
      */
     List<VersionKey> notIndexedUnder(String recipe);
 
+    /**
+     * The current owner's newest artifact versions that a row reports as indexed under {@code recipe} (Story 10.6 part
+     * A: the artifacts an index count may list), by artifact id.
+     */
+    List<VersionKey> indexedUnder(String recipe);
+
     /** Records the input of a new {@code index.artifact_removal} job of the current owner. */
     void insertRemoval(ArtifactIndexRemovalRow row);
 

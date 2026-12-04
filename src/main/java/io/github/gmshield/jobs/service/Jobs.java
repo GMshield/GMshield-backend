@@ -140,6 +140,18 @@ public class Jobs {
     }
 
     /**
+     * Whether one of {@code jobIds} is a job of the bound owner that ended ({@code done}, {@code failed} or
+     * {@code cancelled}) after {@code since} (Story 10.6 part A: an index change that ended after an index count was
+     * created), in one read joined to the caller's transaction: another owner's job, an unknown one or one that has not
+     * ended counts as none.
+     */
+    public boolean endedSince(Collection<UUID> jobIds, Instant since) {
+        Objects.requireNonNull(since, "since");
+        UUID owner = OwnerContext.require();
+        return !jobIds.isEmpty() && storage.joined().endedSince(Set.copyOf(jobIds), owner, since);
+    }
+
+    /**
      * Those of {@code jobIds} that are jobs of the bound owner that ended {@code failed} (indexing at worker start), in
      * one read joined to the caller's transaction: another owner's job, an unknown one or one in any other state is
      * left out.

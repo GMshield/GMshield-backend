@@ -93,6 +93,7 @@ import tools.jackson.databind.json.JsonMapper;
     "gmshield.materials.version-removal-sweep.enabled=false",
     "gmshield.library.deletion-sweep.enabled=false", "gmshield.exports.sweep.enabled=false",
     "gmshield.materials.index-retry-sweep.enabled=false",
+    "gmshield.materials.index-count.enabled=false",
     "gmshield.files.dir=${java.io.tmpdir}/gmshield-ingestion-it"})
 @ActiveProfiles("test-mode")
 class IngestionIntegrationTest {
@@ -1404,6 +1405,151 @@ class IngestionIntegrationTest {
     private static ExtractedRecords.Extracted record(String name, int page, UUID passageId) {
         return new ExtractedRecords.Extracted("spell", name, List.of(new ExtractedRecords.Field("Nível", "1")),
                 List.of(passageId), page);
+    }
+
+    // --- Story 10.6 part A: the index count on Postgres
+
+    @Autowired
+    private io.github.gmshield.jobs.service.IndexCount indexCount;
+    @Autowired
+    private io.github.gmshield.artifacts.service.ArtifactIndexReconcile artifactReconcile;
+
+    @Test
+    void anIndexCountLocksAndRechecksTheVersionAndIndexesItAgainOnlyOnceNoChangeEndedSinceOnPostgres()
+            throws Exception {
+        Chain chain = reviewed(4, List.of());
+        as(chain.owner(), () -> actions.act(chain.materialId(), "accept"));
+        String recipe = "it-c-" + Ids.newId().toString().substring(0, 8);
+        for (Map<String, Object> change : indexChanges(chain)) {
+            JobClaims.Claim claim = claims.claim((UUID) change.get("job_id"));
+            claims.report(claim.jobId(), claim.claimId(), claim.grant(), "done", null, null,
+                    JSON.readTree("{\"indexRecipe\":\"" + recipe + "\"}"));
+        }
+        assertThat(versionRecipe(chain)).isEqualTo(recipe);
+        // The worker states the recipe (every other owner's ready version is reconciled under it, off the lane here).
+        claims.stateRecipe(recipe);
+        reconcile.settled().get(60, java.util.concurrent.TimeUnit.SECONDS);
+        artifactReconcile.settled().get(60, java.util.concurrent.TimeUnit.SECONDS);
+        freeTheIngestionLane();
+        assertThat(staleIndexes.indexedOwners()).contains(chain.owner());
+        List<Map<String, Object>> before = indexChanges(chain);
+
+        // The run lists the version in one job, as a row of index_count_source.
+        UUID first = countJob(chain);
+        assertThat(jdbc.sql("select kind, source_id from index_count_source where job_id = ? and owner_id = ?")
+                .params(first, chain.owner()).query().listOfRows()).containsExactly(
+                        Map.of("kind", "version", "source_id", chain.versionId()));
+        assertThatThrownBy(() -> jdbc.sql("insert into index_count_source (job_id, owner_id, position, kind,"
+                + " source_id) values (?, ?, 500, 'version', ?)").params(first, chain.owner(), Ids.newId()).update())
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbc.sql("insert into index_count_source (job_id, owner_id, position, kind,"
+                + " source_id) values (?, ?, 1, 'material', ?)").params(first, chain.owner(), Ids.newId()).update())
+                .isInstanceOf(DataIntegrityViolationException.class);
+        // Matrix row "Changed meanwhile": an index change of the version ends after the count was created.
+        UUID changeJob = (UUID) before.getFirst().get("job_id");
+        jdbc.sql("update job set updated_at = (select created_at from job where id = ?) + interval '1 millisecond'"
+                + " where id = ?").params(first, changeJob).update();
+        JobClaims.Claim claim = claims.claim(first);
+        assertThat(claim.input().path("sources").toString()).isEqualTo("[\"" + chain.versionId() + "\"]");
+        claims.report(first, claim.claimId(), claim.grant(), "done", null, null, zeros(chain));
+
+        assertThat(indexChanges(chain)).isEqualTo(before);
+        assertThat(versionRecipe(chain)).isEqualTo(recipe);
+        assertThat(countSources(first)).isZero();
+
+        // Matrix row "Qdrant emptied": the next run's count, with nothing ended since, gives the version a new set
+        // under its lock.
+        UUID second = countJob(chain);
+        JobClaims.Claim again = claims.claim(second);
+        claims.report(second, again.claimId(), again.grant(), "done", null, null, zeros(chain));
+
+        List<Map<String, Object>> after = indexChanges(chain);
+        assertThat(after).hasSameSizeAs(before).allSatisfy(change -> {
+            assertThat(change.get("recipe")).isNull();
+            assertThat(change).containsEntry("kind", "index.change");
+        });
+        assertThat(after).extracting(change -> change.get("job_id"))
+                .doesNotContainAnyElementsOf(before.stream().map(change -> change.get("job_id")).toList());
+        assertThat(versionRecipe(chain)).isNull();
+        assertThat(countSources(second)).isZero();
+        // A job's rows go with it.
+        UUID third = Ids.newId();
+        jdbc.sql("insert into job (id, owner_id, kind, lane, state, attempt, trace_id, created_at, updated_at)"
+                + " values (?, ?, 'index.count', 'ingestion', 'cancelled', 0, '0af7651916cd43dd8448eb211c80319c',"
+                + " now(), now())").params(third, chain.owner()).update();
+        jdbc.sql("insert into index_count_source (job_id, owner_id, position, kind, source_id)"
+                + " values (?, ?, 0, 'version', ?)").params(third, chain.owner(), chain.versionId()).update();
+        jdbc.sql("delete from job where id = ?").param(third).update();
+        assertThat(countSources(third)).isZero();
+        freeTheIngestionLane();
+    }
+
+    @Test
+    void anIndexCountListsASupersededVersionBesideItsReplacementAndNoVersionWithoutARecipeOnPostgres()
+            throws Exception {
+        Chain first = reviewed(4, List.of());
+        as(first.owner(), () -> actions.act(first.materialId(), "accept"));
+        String recipe = "it-s-" + Ids.newId().toString().substring(0, 8);
+        indexUnder(first, recipe);
+        freeTheIngestionLane();
+        Chain second = reviewed(completed(first.owner(), pdf(MIB + 3),
+                Uploads.Details.replacing(first.materialId().toString())), 4, List.of());
+        as(first.owner(), () -> actions.act(first.materialId(), "accept"));
+        indexUnder(second, recipe);
+        assertThat(state(first.versionId())).isEqualTo("superseded");
+        assertThat(versionRecipe(first)).isEqualTo(recipe);
+        assertThat(versionRecipe(second)).isEqualTo(recipe);
+        claims.stateRecipe(recipe);
+        reconcile.settled().get(60, java.util.concurrent.TimeUnit.SECONDS);
+        artifactReconcile.settled().get(60, java.util.concurrent.TimeUnit.SECONDS);
+        freeTheIngestionLane();
+
+        // The owners' read and the versions' read on Postgres: the superseded version is listed beside the ready one.
+        assertThat(staleIndexes.indexedOwners()).contains(first.owner());
+        UUID listed = countJob(first);
+        assertThat(jdbc.sql("select source_id from index_count_source where job_id = ? order by position")
+                .param(listed).query(UUID.class).list()).containsExactlyInAnyOrder(first.versionId(),
+                        second.versionId());
+        jdbc.sql("update job set state = 'cancelled' where id = ?").param(listed).update();
+
+        // A version that records no recipe is not listed.
+        jdbc.sql("update material_version set index_recipe = null where id = ?").param(second.versionId()).update();
+        UUID next = countJob(first);
+        assertThat(jdbc.sql("select source_id from index_count_source where job_id = ?").param(next).query(UUID.class)
+                .list()).containsExactly(first.versionId());
+        jdbc.sql("update job set state = 'cancelled' where id = ?").param(next).update();
+        freeTheIngestionLane();
+    }
+
+    /** Each index change of the chain's version claimed and reported done under {@code recipe}, in order. */
+    private void indexUnder(Chain chain, String recipe) throws Exception {
+        for (Map<String, Object> change : indexChanges(chain)) {
+            JobClaims.Claim claim = claims.claim((UUID) change.get("job_id"));
+            claims.report(claim.jobId(), claim.claimId(), claim.grant(), "done", null, null,
+                    JSON.readTree("{\"indexRecipe\":\"" + recipe + "\"}"));
+        }
+    }
+
+    /** A run of the index count, then the chain's owner's one count job, offered. */
+    private UUID countJob(Chain chain) {
+        indexCount.count();
+        UUID job = jdbc.sql("select id from job where owner_id = ? and kind = 'index.count'"
+                + " and state in ('waiting', 'offered', 'running')").param(chain.owner()).query(UUID.class).single();
+        // The other owners' count jobs would hold the shared ingestion lane.
+        jdbc.sql("update job set state = 'cancelled' where kind = 'index.count' and owner_id <> ?"
+                + " and state in ('waiting', 'offered', 'running')").param(chain.owner()).update();
+        jdbc.sql("update job set state = 'offered', offered_at = now() where id = ?").param(job).update();
+        return job;
+    }
+
+    /** The worker's count of the chain's version: no point at all. */
+    private JsonNode zeros(Chain chain) {
+        return JSON.readTree("{\"counts\":[{\"source\":\"" + chain.versionId() + "\",\"passages\":0,\"records\":0}]}");
+    }
+
+    private long countSources(UUID jobId) {
+        return jdbc.sql("select count(*) from index_count_source where job_id = ?").param(jobId).query(Long.class)
+                .single();
     }
 
     private List<Map<String, Object>> indexChanges(Chain chain) {
