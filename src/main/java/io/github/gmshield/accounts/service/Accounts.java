@@ -228,6 +228,37 @@ public class Accounts {
         return store.findByUsernameFingerprint(usernameFingerprint(username)).map(AccountRow::id);
     }
 
+    /** The highest account id now (Story 10.3: the last recipient of an incident notice); empty without accounts. */
+    Optional<UUID> highestId() {
+        return store.highestId();
+    }
+
+    /** How many accounts up to {@code upTo} are confirmed and active or blocked, as stored (Story 10.3). */
+    long countRecipients(UUID upTo) {
+        return store.countRecipients(upTo);
+    }
+
+    /** The rows of the next recipients after {@code after}, up to {@code upTo}, by id, as stored (Story 10.3). */
+    List<AccountRow> recipientsAfter(UUID after, UUID upTo, int limit) {
+        return store.recipientsAfter(after, upTo, limit);
+    }
+
+    /**
+     * The account of a recipient's row (Story 10.3), its seal checked: empty unless it is confirmed and active or
+     * blocked. A row whose seal fails is logged and left out.
+     */
+    Optional<Account> recipient(AccountRow row) {
+        try {
+            Account account = open(row);
+            boolean reached = account.confirmed()
+                    && (account.active() || Account.STATE_BLOCKED.equals(account.state()));
+            return reached ? Optional.of(account) : Optional.empty();
+        } catch (IntegrityException unreadable) {
+            log.atWarn().addKeyValue("accountId", row.id()).log("account.recipient_unreadable");
+            return Optional.empty();
+        }
+    }
+
     /** Holds back every other change of who is on the allowlist until the transaction ends (Story 9.1). */
     void lockAllowlist() {
         store.lockTiers();

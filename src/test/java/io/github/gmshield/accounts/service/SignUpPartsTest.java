@@ -242,6 +242,17 @@ class SignUpPartsTest {
     }
 
     @Test
+    void anIncidentMailFillsEachTextOnceEvenWhenATextHoldsTheOtherPlaceholder() {
+        OutgoingMail mail = new AccountMails("").incident("ana@example.test", "ana", null, "Veja {notice:en} $1 \\",
+                "See {notice:pt-BR}");
+        assertThat(mail.text()).contains("Veja {notice:en} $1 \\").contains("See {notice:pt-BR}")
+                .doesNotContain("Veja See");
+        assertThat(mail.html()).contains("Veja {notice:en} $1 \\").contains("See {notice:pt-BR}");
+        assertThat(AccountMails.filledNotices("{notice:pt-BR}|{notice:en}|{notice:fr}", "<a>", "b", true))
+                .isEqualTo("&lt;a&gt;|b|{notice:fr}");
+    }
+
+    @Test
     void aMailsToStringShowsItsKindOnly() {
         OutgoingMail mail = new AccountMails("").confirmation("ana@example.test", "ana", "T".repeat(43), Language.EN);
         assertThat(mail.toString()).isEqualTo("OutgoingMail[kind=confirmation]");

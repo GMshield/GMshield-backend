@@ -94,6 +94,20 @@ class RedisGuardStore implements GuardStore {
             return 0
             """, Long.class);
 
+    /** Answers -1 when the mail was added, else the send time of the mail whose leaving makes room. */
+    private static final RedisScript<Long> RESERVE_MAIL_BELOW = RedisScript.of("""
+            redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', ARGV[2])
+            local count = redis.call('ZCARD', KEYS[1])
+            local total = tonumber(ARGV[3])
+            if count < total then
+                redis.call('ZADD', KEYS[1], ARGV[1], ARGV[5])
+                redis.call('PEXPIRE', KEYS[1], ARGV[4])
+                return -1
+            end
+            local leaving = redis.call('ZRANGE', KEYS[1], count - total, count - total, 'WITHSCORES')
+            return tonumber(leaving[2])
+            """, Long.class);
+
     private final ObjectProvider<StringRedisTemplate> redis;
 
     RedisGuardStore(ObjectProvider<StringRedisTemplate> redis) {
@@ -145,6 +159,24 @@ class RedisGuardStore implements GuardStore {
                 Long.toString(now.minus(DAY).toEpochMilli()), Integer.toString(perDay), Integer.toString(perHour),
                 Long.toString(HOUR.toMillis()), Long.toString(DAY.toMillis()), millis + ":" + UUID.randomUUID());
         return verdict == null ? MailVerdict.DAY_FULL : MailVerdict.values()[verdict.intValue()];
+    }
+
+    @Override
+    public Reservation reserveMailBelow(Instant now, int total) {
+        long millis = now.toEpochMilli();
+        String member = millis + ":" + UUID.randomUUID();
+        Long answer = redis.getObject().execute(RESERVE_MAIL_BELOW, List.of(RedisKeys.guard(MAIL_DAY)),
+                Long.toString(millis), Long.toString(now.minus(DAY).toEpochMilli()), Integer.toString(total),
+                Long.toString(DAY.toMillis()), member);
+        if (answer != null && answer < 0) {
+            return Reservation.reserved(member);
+        }
+        return Reservation.waitUntil(answer == null ? now.plus(DAY) : Instant.ofEpochMilli(answer).plus(DAY));
+    }
+
+    @Override
+    public void releaseMail(String member) {
+        redis.getObject().opsForZSet().remove(RedisKeys.guard(MAIL_DAY), member);
     }
 
     /** A counter as stored; one this version cannot read counts as absent. */

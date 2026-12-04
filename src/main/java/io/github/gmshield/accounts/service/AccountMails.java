@@ -9,15 +9,19 @@ import java.io.StringReader;
 import java.io.UncheckedIOException;
 import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Properties;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
 /**
  * The mails of sign-up (Story 8.1), the Google-link notices (Story 8.2), password recovery (Story 8.3) and the
- * password-change notice and the email change (Story 8.4), in the visitor's language: emails are the
+ * password-change notice and the email change (Story 8.4) and the security-incident notices (Story 10.3), in the visitor's language: emails are the
  * only place where the backend sends translated text. Each template is {@code accounts/mail/<name>.<language tag>.txt}: its first line is the subject,
  * the rest after a blank line the text, with {@code {username}} and {@code {link}} filled in. Every mail also has an
  * HTML version of the same words in one shared layout ({@link #html}). Links start at the
@@ -33,6 +37,8 @@ class AccountMails {
 
     private static final String LINK = "{link}";
     private static final String SIGNATURE = "GMshield";
+    private static final String INCIDENT = "incident";
+    private static final String NOTICE = "{notice}";
 
     private final String origin;
     private final Map<String, String> templates = new ConcurrentHashMap<>();
@@ -105,6 +111,53 @@ class AccountMails {
      */
     OutgoingMail emailChanged(String to, String username, Language language) {
         return mail(OutgoingMail.EMAIL_CHANGED, "email-changed", to, language, username, "");
+    }
+
+    /**
+     * A security-incident notice (Story 10.3) in the account's language; an account without one ({@code language} null)
+     * gets pt-BR followed by en in the same mail, both subjects joined. The notice's text is plain text: it is put in
+     * after every other value, so nothing in it is read as a placeholder, and the HTML version escapes it. No link.
+     */
+    OutgoingMail incident(String to, String username, Language language, String textPtBr, String textEn) {
+        List<Language> languages = language == null ? List.of(Language.PT_BR, Language.EN) : List.of(language);
+        List<String> subjects = new ArrayList<>();
+        List<String> bodies = new ArrayList<>();
+        for (Language each : languages) {
+            String source = templates.computeIfAbsent(INCIDENT + "." + each.tag() + ".txt", AccountMails::read);
+            int split = source.indexOf("\n\n");
+            subjects.add(source.substring(0, split).strip());
+            String body = source.substring(split + 2).strip();
+            if (body.endsWith(SIGNATURE)) {
+                body = body.substring(0, body.length() - SIGNATURE.length()).strip();
+            }
+            bodies.add(body.replace(NOTICE, notice(each)));
+        }
+        String subject = String.join(" / ", subjects);
+        String body = String.join("\n\n", bodies) + "\n\n" + SIGNATURE + "\n";
+        String text = filledNotices(body.replace("{username}", username).replace(LINK, ""), textPtBr, textEn, false);
+        String html = filledNotices(html(INCIDENT, languages.getFirst(), subject, body, username, ""), textPtBr, textEn,
+                true);
+        return new OutgoingMail(OutgoingMail.INCIDENT, to, subject, text, html);
+    }
+
+    /** The two placeholders of an incident notice's text. */
+    private static final Pattern NOTICES = Pattern.compile("\\{notice:(" + Pattern.quote(Language.PT_BR.tag()) + "|"
+            + Pattern.quote(Language.EN.tag()) + ")}");
+
+    /** The placeholder of the notice's text in one language, inside a body built from several templates. */
+    private static String notice(Language language) {
+        return "{notice:" + language.tag() + "}";
+    }
+
+    /**
+     * Fills both placeholders in one pass, so a text that holds the other one's placeholder ({@code {notice:en}} in the
+     * pt-BR text) stays as written and never takes the other text in.
+     */
+    static String filledNotices(String filled, String textPtBr, String textEn, boolean escaped) {
+        return NOTICES.matcher(filled).replaceAll(found -> {
+            String text = Language.EN.tag().equals(found.group(1)) ? textEn : textPtBr;
+            return Matcher.quoteReplacement(escaped ? escape(text) : text);
+        });
     }
 
     private OutgoingMail mail(String kind, String template, String to, Language language, String username, String link) {

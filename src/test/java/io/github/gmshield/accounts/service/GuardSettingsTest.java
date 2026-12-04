@@ -15,7 +15,7 @@ import org.springframework.test.context.ActiveProfiles;
  */
 @SpringBootTest(properties = {"GMSHIELD_MODE=test", "GMSHIELD_GUARD_FAILURES_BEFORE_WAIT=7",
         "GMSHIELD_GUARD_FIRST_WAIT=90s", "GMSHIELD_GUARD_FORGET_AFTER=12h", "GMSHIELD_GUARD_MAILS_PER_ADDRESS_PER_HOUR=2",
-        "GMSHIELD_GUARD_MAILS_PER_DAY=250"})
+        "GMSHIELD_GUARD_MAILS_PER_DAY=250", "GMSHIELD_GUARD_INCIDENT_MAILS_PER_DAY=200"})
 @ActiveProfiles({"test-mode", "unit"})
 @DirtiesContext
 class GuardSettingsTest {
@@ -30,5 +30,6 @@ class GuardSettingsTest {
         assertThat(settings.forgetAfter()).isEqualTo(Duration.ofHours(12));
         assertThat(settings.mailsPerAddressPerHour()).isEqualTo(2);
         assertThat(settings.mailsPerDay()).isEqualTo(250);
+        assertThat(settings.incidentMailsPerDay()).isEqualTo(200);
     }
 }

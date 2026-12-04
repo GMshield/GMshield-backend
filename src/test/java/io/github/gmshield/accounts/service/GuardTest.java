@@ -7,6 +7,7 @@ import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
 
 import io.github.gmshield.accounts.data.AccountRow;
+import io.github.gmshield.accounts.data.GuardStore;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
 import io.github.gmshield.accounts.data.InMemoryGuardStore;
 import io.github.gmshield.shared.service.ApiException;
@@ -46,7 +47,7 @@ class GuardTest {
     private final InMemoryAccountStore accounts = new InMemoryAccountStore();
     private final Accounts accountService = new Accounts(accounts, vault);
     private final InMemoryGuardStore store = new InMemoryGuardStore(clock);
-    private final GuardSettings settings = new GuardSettings(5, Duration.ofMinutes(1), Duration.ofHours(24), 3, 400);
+    private final GuardSettings settings = new GuardSettings(5, Duration.ofMinutes(1), Duration.ofHours(24), 3, 400, 300);
     private final Guard guard = guard(settings);
     private final PasswordSignIn signIn = signIn();
 
@@ -295,7 +296,7 @@ class GuardTest {
 
     @Test
     void atTheDayTotalRequestsWaitForTheOldestMailToLeaveAndOnlyNoticesGoOut() {
-        Guard small = guard(new GuardSettings(5, Duration.ofMinutes(1), Duration.ofHours(24), 3, 4));
+        Guard small = guard(new GuardSettings(5, Duration.ofMinutes(1), Duration.ofHours(24), 3, 4, 4));
         Instant first = clock.instant();
         assertThat(small.mayMail("a@example.test", OutgoingMail.RECOVERY)).isTrue();
         clock.advance(Duration.ofHours(3));
@@ -354,21 +355,63 @@ class GuardTest {
     }
 
     @Test
+    void incidentMailsUseTheirShareOfTheDayTotalAndLeaveTheRestToTheMailsOfAccounts() {
+        Guard small = guard(new GuardSettings(5, Duration.ofMinutes(1), Duration.ofHours(24), 3, 6, 3));
+        Instant first = clock.instant();
+        assertThat(small.mayMail("a@example.test", OutgoingMail.RECOVERY)).isTrue();
+        clock.advance(Duration.ofHours(2));
+        Instant second = clock.instant();
+        // No limit per address: the same share whoever the mail goes to.
+        assertThat(small.mayMailIncident().isReserved()).isTrue();
+        clock.advance(Duration.ofHours(1));
+        assertThat(small.mayMailIncident().isReserved()).isTrue();
+
+        // Three mails in the window: the share is used, until the oldest leaves.
+        assertThat(small.mayMailIncident().room()).isEqualTo(first.plus(Duration.ofHours(24)));
+        assertThat(store.day).hasSize(3);
+        // The mails of accounts still have the rest of the day.
+        assertThat(small.mayMail("b@example.test", OutgoingMail.RECOVERY)).isTrue();
+        assertThat(small.mayMailIncident().room()).isEqualTo(second.plus(Duration.ofHours(24)));
+
+        clock.set(second.plus(Duration.ofHours(24)));
+        assertThat(small.mayMailIncident().isReserved()).isTrue();
+    }
+
+    @Test
+    void anIncidentMailWhoseDeliveryFailedGivesItsPlaceBack() {
+        Guard small = guard(new GuardSettings(5, Duration.ofMinutes(1), Duration.ofHours(24), 3, 6, 2));
+        GuardStore.Reservation kept = small.mayMailIncident();
+        GuardStore.Reservation failed = small.mayMailIncident();
+        assertThat(small.mayMailIncident().isReserved()).isFalse();
+
+        small.releaseIncidentMail(failed.member());
+        assertThat(store.day).hasSize(1);
+        // Given back twice, or one never reserved, it changes nothing.
+        small.releaseIncidentMail(failed.member());
+        small.releaseIncidentMail("0:unknown");
+        assertThat(store.day).hasSize(1);
+        assertThat(small.mayMailIncident().isReserved()).isTrue();
+        assertThat(kept.member()).isNotEqualTo(failed.member());
+    }
+
+    @Test
     void settingsOutOfRangeAreRefusedByNameOnly() {
         for (Runnable bad : new Runnable[] {
-            () -> new GuardSettings(0, Duration.ofMinutes(1), Duration.ofHours(24), 3, 400),
-            () -> new GuardSettings(5, Duration.ZERO, Duration.ofHours(24), 3, 400),
-            () -> new GuardSettings(5, Duration.ofHours(2), Duration.ofHours(1), 3, 400),
-            () -> new GuardSettings(5, Duration.ofMinutes(1), Duration.ofHours(24), 0, 400),
-            () -> new GuardSettings(5, Duration.ofMinutes(1), Duration.ofHours(24), 3, 2),
-            () -> new GuardSettings(5, Duration.ofMinutes(1), Duration.ofHours(24), 3, 5000),
-            () -> new GuardSettings(5, Duration.ofNanos(999_999), Duration.ofHours(24), 3, 400),
-            () -> new GuardSettings(5, Duration.ofNanos(1), Duration.ofNanos(999_999), 3, 400),
-            () -> new GuardSettings(5, Duration.ofMinutes(1), Duration.ofDays(30).plusMillis(1), 3, 400)}) {
+            () -> new GuardSettings(0, Duration.ofMinutes(1), Duration.ofHours(24), 3, 400, 300),
+            () -> new GuardSettings(5, Duration.ZERO, Duration.ofHours(24), 3, 400, 300),
+            () -> new GuardSettings(5, Duration.ofHours(2), Duration.ofHours(1), 3, 400, 300),
+            () -> new GuardSettings(5, Duration.ofMinutes(1), Duration.ofHours(24), 0, 400, 300),
+            () -> new GuardSettings(5, Duration.ofMinutes(1), Duration.ofHours(24), 3, 2, 2),
+            () -> new GuardSettings(5, Duration.ofMinutes(1), Duration.ofHours(24), 3, 5000, 300),
+            () -> new GuardSettings(5, Duration.ofNanos(999_999), Duration.ofHours(24), 3, 400, 300),
+            () -> new GuardSettings(5, Duration.ofNanos(1), Duration.ofNanos(999_999), 3, 400, 300),
+            () -> new GuardSettings(5, Duration.ofMinutes(1), Duration.ofDays(30).plusMillis(1), 3, 400, 300),
+            () -> new GuardSettings(5, Duration.ofMinutes(1), Duration.ofHours(24), 3, 400, 0),
+            () -> new GuardSettings(5, Duration.ofMinutes(1), Duration.ofHours(24), 3, 400, 401)}) {
             assertThatThrownBy(bad::run).isInstanceOf(IllegalStateException.class)
                     .hasMessageStartingWith("setting.invalid: GMSHIELD_GUARD_");
         }
-        assertThat(new GuardSettings(5, Duration.ofMillis(1), Duration.ofDays(30), 3, 400).forgetAfter())
+        assertThat(new GuardSettings(5, Duration.ofMillis(1), Duration.ofDays(30), 3, 400, 300).forgetAfter())
                 .isEqualTo(Duration.ofDays(30));
         assertThat(Guard.seconds(Duration.ofMillis(1))).isEqualTo(1);
         assertThat(Guard.seconds(Duration.ofMillis(60_001))).isEqualTo(61);

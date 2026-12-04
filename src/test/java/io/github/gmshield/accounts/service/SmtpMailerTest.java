@@ -74,8 +74,9 @@ class SmtpMailerTest {
         try (ServerSocket socket = new ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress())) {
             port = socket.getLocalPort();
         }
-        Mailer mailer = new MailConfiguration().mailer("127.0.0.1", port, "resenhasecretarpg@gmail.com", "GMshield",
-                "abcd efgh ijkl mnop");
+        MailConfiguration configuration = new MailConfiguration();
+        Mailer mailer = configuration.mailer(configuration.smtpTransport("127.0.0.1", port, "resenhasecretarpg@gmail.com",
+                "GMshield", "abcd efgh ijkl mnop"));
         Logger logger = (Logger) LoggerFactory.getLogger(QueuedMailer.class);
         ListAppender<ILoggingEvent> logged = new ListAppender<>();
         logged.list = new java.util.concurrent.CopyOnWriteArrayList<>();
