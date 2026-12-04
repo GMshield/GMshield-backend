@@ -14,6 +14,7 @@ import io.github.gmshield.accounts.data.InMemorySessionStore;
 import io.github.gmshield.accounts.data.InMemorySignInAttemptStore;
 import io.github.gmshield.accounts.data.SessionStore;
 import io.github.gmshield.accounts.data.SignInAttemptStore;
+import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.audit.data.AuditStore;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.library.data.LibraryTestStores;
@@ -244,7 +245,8 @@ class SignInFlowTest {
         assertThat(row.state()).isEqualTo("active");
         assertThat(row.confirmed()).isTrue();
         assertThat(row.sealVersion()).isEqualTo(1);
-        assertThat(row.termsVersion()).isEqualTo("2026-11-16-draft");
+        assertThat(row.termsVersion()).isEqualTo("2026-12-03");
+        assertThat(me.path("termsAccepted").asBoolean()).isTrue();
         for (byte[] stored : new byte[][] {row.googleId(), row.email(), row.username()}) {
             assertThat(new String(stored, StandardCharsets.ISO_8859_1)).doesNotContain(sub)
                     .doesNotContain("nova@example.test").doesNotContain(username);
@@ -326,6 +328,36 @@ class SignInFlowTest {
                 .statusCode()).isEqualTo(400);
         assertThat(attempts.values).hasSize(1);
         assertThat(complete(attempt.token(), "Ab3", true, 200).path("sessionToken").asString()).isNotBlank();
+    }
+
+    @Test
+    void anOlderTermsVersionCreatesNothingAndNoVersionIsTheDraft() throws Exception {
+        String sub = "versions-" + UUID.randomUUID();
+        String username = "v" + sub.substring(9, 20);
+        Attempt attempt = start();
+        callback(attempt, code(sub, "versions@example.test"), 200);
+        int before = accounts.rows.size();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("attemptToken", attempt.token());
+        body.put("username", username);
+        body.put("termsAccepted", false);
+        for (String older : new String[] {SignIn.DRAFT_TERMS_VERSION, "2999-01-01", ""}) {
+            body.put("termsVersion", older);
+            body.put("termsAccepted", false);
+            assertThat(json(post(SignInController.COMPLETE, body)).path("code").asString()).isEqualTo("request.terms_required");
+            body.put("termsAccepted", true);
+            HttpResponse<String> refused = post(SignInController.COMPLETE, body);
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(409);
+            assertThat(json(refused).path("code").asString()).isEqualTo("request.terms_outdated");
+        }
+        assertThat(accounts.rows).hasSize(before);
+
+        // A frontend from before contract 1.87.0, in the same attempt: the draft, the text it showed.
+        body.remove("termsVersion");
+        HttpResponse<String> created = post(SignInController.COMPLETE, body);
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(200);
+        assertThat(onlyAccountOf(sub).termsVersion()).isEqualTo("2026-11-16-draft");
+        assertThat(me(json(created).path("sessionToken").asString()).path("termsAccepted").asBoolean(true)).isFalse();
     }
 
     @Test
@@ -578,6 +610,7 @@ class SignInFlowTest {
         body.put("attemptToken", token);
         body.put("username", username);
         body.put("termsAccepted", terms);
+        body.put("termsVersion", SignIn.TERMS_VERSION);
         return post(SignInController.COMPLETE, body);
     }
 

@@ -2,6 +2,7 @@ package io.github.gmshield.accounts.data;
 
 import java.sql.ResultSet;
 import java.sql.SQLException;
+import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.util.Collection;
@@ -158,12 +159,15 @@ class JdbcAccountStore implements AccountStore {
         try {
             updated = jdbc.getObject().sql("update account set username = :username,"
                             + " username_fingerprint = :usernameFingerprint, password_hash = :passwordHash,"
+                            + " terms_version = :termsVersion, terms_accepted_at = :termsAcceptedAt,"
                             + " seal_version = :sealVersion, seal = :seal, updated_at = now()"
                             + " where id = :id and seal_version = :expected and not exists (select 1 from account other"
                             + " where other.username_fingerprint = :usernameFingerprint and other.id <> :id)")
                     .param("username", row.username())
                     .param("usernameFingerprint", row.usernameFingerprint())
                     .param("passwordHash", row.passwordHash(), java.sql.Types.VARCHAR)
+                    .param("termsVersion", row.termsVersion())
+                    .param("termsAcceptedAt", OffsetDateTime.ofInstant(row.termsAcceptedAt(), ZoneOffset.UTC))
                     .param("sealVersion", row.sealVersion())
                     .param("seal", row.seal())
                     .param("id", row.id())
@@ -245,6 +249,17 @@ class JdbcAccountStore implements AccountStore {
                         + " where id = :id")
                 .param("language", language, java.sql.Types.VARCHAR)
                 .param("theme", theme, java.sql.Types.VARCHAR)
+                .param("id", id)
+                .update() == 1;
+    }
+
+    @Override
+    public boolean updateTerms(UUID id, String termsVersion, Instant acceptedAt) {
+        return jdbc.getObject().sql("update account set terms_version = :termsVersion,"
+                        + " terms_accepted_at = :acceptedAt, updated_at = now()"
+                        + " where id = :id and terms_version <> :termsVersion")
+                .param("termsVersion", termsVersion)
+                .param("acceptedAt", OffsetDateTime.ofInstant(acceptedAt, ZoneOffset.UTC))
                 .param("id", id)
                 .update() == 1;
     }

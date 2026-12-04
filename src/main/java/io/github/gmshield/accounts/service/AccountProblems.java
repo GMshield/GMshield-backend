@@ -29,6 +29,9 @@ public final class AccountProblems {
                     .withParams(Map.<String, Object>of("min", Usernames.MIN_LENGTH, "max", Usernames.MAX_LENGTH));
     public static final ApiProblem TERMS_REQUIRED =
             ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "terms_required", "Terms not accepted");
+    /** The version of the terms that was shown (Story 10.2) is no longer the current one: nothing is created or recorded. */
+    public static final ApiProblem TERMS_OUTDATED =
+            ApiProblem.of(409, ApiProblem.CATEGORY_REQUEST, "terms_outdated", "Terms outdated");
     /** Password sign-up is not open (the switch is off): the sign-up and confirmation routes do not exist yet. */
     public static final ApiProblem SIGN_UP_CLOSED =
             ApiProblem.of(404, ApiProblem.CATEGORY_REQUEST, "sign_up_closed", "Sign-up closed");

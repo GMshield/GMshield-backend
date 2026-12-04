@@ -309,7 +309,7 @@ class FirstAdministratorIntegrationTest {
 
     private Account confirmed(String username) {
         String email = username + "@example.test";
-        signUp.signUp(username, email, PHRASE, true, Language.PT_BR, null);
+        signUp.signUp(username, email, PHRASE, true, SignIn.TERMS_VERSION, Language.PT_BR, null);
         Matcher link = LINK.matcher(outbox.latest(email).orElseThrow().text());
         assertThat(link.find()).isTrue();
         return sessions.account(signUp.confirm(link.group(1), PHRASE).token());

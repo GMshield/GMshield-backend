@@ -10,6 +10,7 @@ import io.github.gmshield.accounts.service.AccountSettings;
 import io.github.gmshield.accounts.service.MailStandIn;
 import io.github.gmshield.accounts.service.PasswordSignIn;
 import io.github.gmshield.accounts.service.Sessions;
+import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.accounts.service.SignUp;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
@@ -101,6 +102,23 @@ class AccountSettingsIntegrationTest {
     }
 
     @Test
+    void theTermsAreRecordedOncePerVersionAndLeaveTheSealAlone() {
+        AccountRow row = passwordRow();
+        assertThat(store.insert(row)).isEqualTo(AccountStore.Insert.INSERTED);
+        Instant first = Instant.parse("2026-12-03T12:00:00Z");
+
+        assertThat(store.updateTerms(row.id(), "2027-01-01", first)).isTrue();
+        assertThat(store.updateTerms(row.id(), "2027-01-01", first.plusSeconds(60))).isFalse();
+
+        AccountRow stored = store.findById(row.id()).orElseThrow();
+        assertThat(stored.termsVersion()).isEqualTo("2027-01-01");
+        assertThat(stored.termsAcceptedAt()).isEqualTo(first);
+        assertThat(stored.sealVersion()).isEqualTo(row.sealVersion());
+        assertThat(stored.seal()).isEqualTo(row.seal());
+        assertThat(store.updateTerms(Ids.newId(), "2027-01-01", first)).isFalse();
+    }
+
+    @Test
     void aPasswordChangesOnlyAtTheExpectedSealVersionAndKeepsThePreferences() {
         AccountRow row = passwordRow();
         assertThat(store.insert(row)).isEqualTo(AccountStore.Insert.INSERTED);
@@ -123,7 +141,7 @@ class AccountSettingsIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "it-chg-" + suffix + "@example.test";
         String username = "chg_" + suffix;
-        Account answered = signUp.signUp(username, email, PHRASE, true, Language.PT_BR, null);
+        Account answered = signUp.signUp(username, email, PHRASE, true, SignIn.TERMS_VERSION, Language.PT_BR, null);
         Sessions.Grant confirmed = signUp.confirm(link(email), PHRASE);
         Sessions.Grant other = passwordSignIn.signIn(username, PHRASE, null).session().orElseThrow();
         Account account = sessions.account(confirmed.token());

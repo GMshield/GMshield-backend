@@ -64,11 +64,12 @@ public record AccountRow(
                 language, theme);
     }
 
-    /** A copy with another username, its fingerprint, password hash, seal version and seal. */
+    /** A copy with another username, its fingerprint, password hash, accepted terms, seal version and seal. */
     public AccountRow withCredentials(byte[] newUsername, byte[] newUsernameFingerprint, String newPasswordHash,
-                                      int newSealVersion, byte[] newSeal) {
+                                      String newTermsVersion, Instant newTermsAcceptedAt, int newSealVersion,
+                                      byte[] newSeal) {
         return new AccountRow(id, tier, state, confirmed, googleId, googleIdFingerprint, email, emailFingerprint,
-                newUsername, newUsernameFingerprint, newPasswordHash, termsVersion, termsAcceptedAt, newSealVersion,
+                newUsername, newUsernameFingerprint, newPasswordHash, newTermsVersion, newTermsAcceptedAt, newSealVersion,
                 newSeal, language, theme);
     }
 
@@ -120,6 +121,13 @@ public record AccountRow(
         return new AccountRow(id, tier, state, confirmed, googleId, googleIdFingerprint, email, emailFingerprint,
                 username, usernameFingerprint, passwordHash, termsVersion, termsAcceptedAt, sealVersion, seal, newLanguage,
                 newTheme);
+    }
+
+    /** A copy with other accepted terms (Story 10.2): not sealed, so the seal and its version stay. */
+    public AccountRow withTerms(String newTermsVersion, Instant newTermsAcceptedAt) {
+        return new AccountRow(id, tier, state, confirmed, googleId, googleIdFingerprint, email, emailFingerprint,
+                username, usernameFingerprint, passwordHash, newTermsVersion, newTermsAcceptedAt, sealVersion, seal,
+                language, theme);
     }
 
     private static int length(byte[] bytes) {

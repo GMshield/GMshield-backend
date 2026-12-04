@@ -158,27 +158,32 @@ class SignUpIntegrationTest {
         assertThat(store.insert(row(random(), random(), random(), heldByOther, null))).isEqualTo(AccountStore.Insert.INSERTED);
         AccountRow mine = row(null, null, random(), random(), "$argon2id$a");
         assertThat(store.insert(mine)).isEqualTo(AccountStore.Insert.INSERTED);
+        Instant renewed = Instant.parse("2026-12-03T12:00:00Z");
 
-        assertThat(store.updateCredentials(mine.withCredentials(random(), heldByOther, "$argon2id$b", 2, random()), 1))
+        assertThat(store.updateCredentials(mine.withCredentials(random(), heldByOther, "$argon2id$b", "2026-12-03", renewed, 2, random()), 1))
                 .isEqualTo(AccountStore.Update.USERNAME_TAKEN);
-        assertThat(store.updateCredentials(mine.withCredentials(random(), random(), "$argon2id$b", 3, random()), 2))
+        assertThat(store.updateCredentials(mine.withCredentials(random(), random(), "$argon2id$b", "2026-12-03", renewed, 3, random()), 2))
                 .isEqualTo(AccountStore.Update.STALE);
         // Its own username again is no conflict.
-        AccountRow changed = mine.withCredentials(random(), mine.usernameFingerprint(), "$argon2id$b", 2, random());
+        AccountRow changed = mine.withCredentials(random(), mine.usernameFingerprint(), "$argon2id$b", "2026-12-03", renewed, 2,
+                random());
         assertThat(store.updateCredentials(changed, 1)).isEqualTo(AccountStore.Update.UPDATED);
-        assertThat(store.findById(mine.id()).orElseThrow().passwordHash()).isEqualTo("$argon2id$b");
-        assertThat(store.findById(mine.id()).orElseThrow().sealVersion()).isEqualTo(2);
+        AccountRow stored = store.findById(mine.id()).orElseThrow();
+        assertThat(stored.passwordHash()).isEqualTo("$argon2id$b");
+        assertThat(stored.sealVersion()).isEqualTo(2);
+        assertThat(stored.termsVersion()).isEqualTo("2026-12-03");
+        assertThat(stored.termsAcceptedAt()).isEqualTo(renewed);
     }
 
     @Test
     void aLaterSignUpOfAnUnconfirmedAddressTakesItAndOnlyTheLaterPasswordConfirms() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "it-take-" + suffix + "@example.test";
-        signUp.signUp("first_" + suffix, email, INTRUDER_PHRASE, true, Language.EN, null);
+        signUp.signUp("first_" + suffix, email, INTRUDER_PHRASE, true, SignIn.TERMS_VERSION, Language.EN, null);
         String firstToken = token(email);
         String owner = "owner_" + suffix;
 
-        signUp.signUp(owner, email, PASSWORD, true, Language.EN, null);
+        signUp.signUp(owner, email, PASSWORD, true, SignIn.TERMS_VERSION, Language.EN, null);
 
         String token = token(email);
         assertCode(() -> signUp.confirm(firstToken, INTRUDER_PHRASE), "request.confirmation_invalid");
@@ -196,7 +201,7 @@ class SignUpIntegrationTest {
         String email = "it-" + suffix + "@example.test";
         String username = "it_" + suffix;
 
-        signUp.signUp(username, email, PASSWORD, true, Language.EN, null);
+        signUp.signUp(username, email, PASSWORD, true, SignIn.TERMS_VERSION, Language.EN, null);
 
         AccountRow row = store.findByEmailFingerprint(vault.fingerprint("account", "email", email.toLowerCase(Locale.ROOT)))
                 .getFirst();
@@ -245,7 +250,7 @@ class SignUpIntegrationTest {
 
         assertCode(() -> signUp.confirm(token, PASSWORD), "request.confirmation_invalid");
         // A sign-up of the address now gets the "account exists" mail and changes nothing.
-        signUp.signUp("other_" + suffix, email.toUpperCase(Locale.ROOT), "Outra-Senha-Longa-3", true, Language.PT_BR, null);
+        signUp.signUp("other_" + suffix, email.toUpperCase(Locale.ROOT), "Outra-Senha-Longa-3", true, SignIn.TERMS_VERSION, Language.PT_BR, null);
         assertThat(outbox.latest(email).orElseThrow().kind()).isEqualTo("account_exists");
         assertThat(jdbc.sql("select count(*) from account where email_fingerprint = ?").param(row.emailFingerprint())
                 .query(Long.class).single()).isEqualTo(1);
@@ -256,7 +261,7 @@ class SignUpIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "it-resend-" + suffix + "@example.test";
         String username = "resend_" + suffix;
-        Account answered = signUp.signUp(username, email, PASSWORD, true, Language.PT_BR, null);
+        Account answered = signUp.signUp(username, email, PASSWORD, true, SignIn.TERMS_VERSION, Language.PT_BR, null);
         UUID accountId = answered.id();
         String firstToken = token(email);
 
@@ -295,7 +300,7 @@ class SignUpIntegrationTest {
         String username = "Entra_" + suffix;
         // A low-entropy phrase, so Gitleaks reads no secret.
         String phrase = "aaaa bbbb cccc";
-        Account answered = signUp.signUp(username, email, phrase, true, Language.PT_BR, null);
+        Account answered = signUp.signUp(username, email, phrase, true, SignIn.TERMS_VERSION, Language.PT_BR, null);
         String firstToken = token(email);
 
         // Unconfirmed: the right password gets a pending, kept in Redis, that sends the link again.
@@ -348,7 +353,7 @@ class SignUpIntegrationTest {
         String username = "link_" + suffix;
         // A low-entropy phrase, so Gitleaks reads no secret.
         String phrase = "aaaa bbbb cccc";
-        Account answered = signUp.signUp(username, email, phrase, true, Language.PT_BR, null);
+        Account answered = signUp.signUp(username, email, phrase, true, SignIn.TERMS_VERSION, Language.PT_BR, null);
         Sessions.Grant confirmed = signUp.confirm(token(email), phrase);
         String sub = "it-link-" + suffix;
 
@@ -357,13 +362,14 @@ class SignUpIntegrationTest {
         Sessions.Grant grant = outcome.session().orElseThrow();
         assertThat(sessions.account(grant.token()).id()).isEqualTo(answered.id());
         // Linked at seal version 3, then Google's spelling of the address at 4; the confirmation's session must renew.
-        Map<String, Object> stored = jdbc.sql("select state, confirmed, google_id_fingerprint, password_hash, seal_version"
-                + " from account where id = ?").param(answered.id()).query().singleRow();
+        Map<String, Object> stored = jdbc.sql("select state, confirmed, google_id_fingerprint, password_hash, seal_version,"
+                + " terms_version from account where id = ?").param(answered.id()).query().singleRow();
         assertThat(stored.get("state")).isEqualTo("active");
         assertThat(stored.get("confirmed")).isEqualTo(true);
         assertThat((byte[]) stored.get("google_id_fingerprint")).isEqualTo(vault.fingerprint("account", "google_id", sub));
         assertThat((String) stored.get("password_hash")).startsWith("$argon2id$");
         assertThat(stored.get("seal_version")).isEqualTo(4);
+        assertThat(stored.get("terms_version")).isEqualTo(SignIn.TERMS_VERSION);
         assertCode(() -> sessions.account(confirmed.token()), "session.renewal_required");
         // The linked row's seal verifies, with both the Google id and the password hash.
         Account linked = accounts.byId(answered.id()).orElseThrow();
@@ -385,14 +391,16 @@ class SignUpIntegrationTest {
     void aGoogleSignInAtAnUnconfirmedAddressTakesTheAccountAndRemovesItsPasswordAndLink() {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String email = "it-squat-" + suffix + "@gmail.com";
-        Account answered = signUp.signUp("squat_" + suffix, email, INTRUDER_PHRASE, true, Language.PT_BR, null);
+        Account answered = signUp.signUp("squat_" + suffix, email, INTRUDER_PHRASE, true, SignIn.TERMS_VERSION, Language.PT_BR, null);
         String link = token(email);
 
         Sessions.Grant grant = googleCallback("it-squat-" + suffix, email, Language.PT_BR).session().orElseThrow();
 
         assertThat(sessions.account(grant.token()).id()).isEqualTo(answered.id());
-        Map<String, Object> stored = jdbc.sql("select state, confirmed, password_hash, seal_version from account where id = ?")
-                .param(answered.id()).query().singleRow();
+        Map<String, Object> stored = jdbc.sql("select state, confirmed, password_hash, seal_version, terms_version"
+                + " from account where id = ?").param(answered.id()).query().singleRow();
+        assertThat(stored.get("terms_version")).isEqualTo(SignIn.NO_TERMS_VERSION);
+        assertThat(sessions.account(grant.token()).termsAccepted()).isFalse();
         assertThat(stored.get("state")).isEqualTo("active");
         assertThat(stored.get("confirmed")).isEqualTo(true);
         assertThat(stored.get("password_hash")).isNull();

@@ -113,21 +113,21 @@ public class SignUp {
     }
 
     /**
-     * A sign-up: refused inline for an invalid username, address or password, unticked terms or a username held by
-     * another account; otherwise the one answer, whatever the address (see the class). The mail is sent after the
+     * A sign-up: refused inline for an invalid username, address or password, unticked or outdated terms or a username
+     * held by another account; otherwise the one answer, whatever the address (see the class). The mail is sent after the
      * answer ({@link Mailer}): whether it is sent or not, the answer is the same; "Enviar de novo" sends a fresh link.
      *
      * @return the account the answer concerned (created, retaken, or the one the address has), as it was once
      *     answered, for {@link #pending}; never sent to anyone
      */
-    public Account signUp(String username, String email, String password, boolean termsAccepted, Language language,
-                          ClientAddress client) {
+    public Account signUp(String username, String email, String password, boolean termsAccepted, String termsVersion,
+                          Language language, ClientAddress client) {
         requireOpen();
         // The guard (Story 8.5) before anything about the username or the address is read.
         guard.checkMailDay();
         Instant counted = guard.checkRequest(Guard.SIGN_UP, client);
         try {
-            return answer(username, email, password, termsAccepted, language);
+            return answer(username, email, password, termsAccepted, termsVersion, language);
         } catch (ApiException refused) {
             // Refused for its input (or a race): the request gives its unit back.
             guard.requestRefused(Guard.SIGN_UP, client, counted);
@@ -135,7 +135,8 @@ public class SignUp {
         }
     }
 
-    private Account answer(String username, String email, String password, boolean termsAccepted, Language language) {
+    private Account answer(String username, String email, String password, boolean termsAccepted, String termsVersion,
+                           Language language) {
         if (!Usernames.valid(username)) {
             throw new ApiException(AccountProblems.USERNAME_INVALID);
         }
@@ -145,9 +146,7 @@ public class SignUp {
             throw new ApiException(AccountProblems.EMAIL_INVALID);
         }
         String checked = passwords.checked(password);
-        if (!termsAccepted) {
-            throw new ApiException(AccountProblems.TERMS_REQUIRED);
-        }
+        String accepted = SignIn.acceptedTerms(termsAccepted, termsVersion);
         List<Account> known = accounts.byEmail(address);
         Optional<Account> unconfirmed = known.stream().filter(SignUp::unconfirmed).findFirst();
         boolean ownUsername = unconfirmed.isPresent() && Accounts.sameUsername(unconfirmed.get().username(), username);
@@ -157,7 +156,7 @@ public class SignUp {
         }
         // Hashed after the username check, so a refusal never pays the Argon2 cost, and before every address path.
         String passwordHash = vault.hashPassword(checked);
-        Optional<Account> knownAnswer = toKnownAddress(known, address, username, passwordHash, language);
+        Optional<Account> knownAnswer = toKnownAddress(known, address, username, passwordHash, accepted, language);
         if (knownAnswer.isPresent()) {
             return knownAnswer.get();
         }
@@ -167,7 +166,7 @@ public class SignUp {
         Optional<Account> created = OwnerContext.callAs(accountId, () -> new TransactionTemplate(transactions.getObject())
                 .execute(status -> {
                     Optional<Account> account = accounts.createPassword(accountId, address, username, passwordHash,
-                            SignIn.TERMS_VERSION, now);
+                            accepted, now);
                     if (account.isPresent()) {
                         library.createStarter(language);
                         confirmations.replace(new AccountConfirmation(accountId, linkHash(token), now.plus(LINK_LIFETIME)));
@@ -176,7 +175,7 @@ public class SignUp {
                 }));
         if (created.isEmpty()) {
             // Another sign-up of this address came first: answer as for a known address.
-            return toKnownAddress(accounts.byEmail(address), address, username, passwordHash, language)
+            return toKnownAddress(accounts.byEmail(address), address, username, passwordHash, accepted, language)
                     .orElseThrow(() -> new IllegalStateException("a password account's address was taken, then not found"));
         }
         // A new account's link is written with it, before its mail is reserved (Story 8.5): when the mail is held back,
@@ -328,12 +327,13 @@ public class SignUp {
 
     /**
      * The answer for an address that has an account: the "account exists" mail when one is not unconfirmed;
-     * otherwise the unconfirmed account takes the typed username and password and a fresh link is mailed. False when
+     * otherwise the unconfirmed account takes the typed username and password and the terms accepted now, and a fresh
+     * link is mailed. False when
      * the address has no account. Present: the id of the account answered. When the account changes between the read and the write (the same form sent twice
      * at once, or a confirmation), the address is read once more and answered as it is then.
      */
     private Optional<Account> toKnownAddress(List<Account> known, String address, String username, String passwordHash,
-                                          Language language) {
+                                          String termsVersion, Language language) {
         List<Account> current = known;
         for (int attempt = 0; attempt < 2; attempt++) {
             if (current.isEmpty()) {
@@ -357,7 +357,8 @@ public class SignUp {
             Instant now = clock.instant();
             Optional<Account> retaken = OwnerContext.callAs(unconfirmed.id(), () -> new TransactionTemplate(
                     transactions.getObject()).execute(status -> {
-                        Optional<Account> account = accounts.retake(unconfirmed, username, passwordHash);
+                        Optional<Account> account = accounts.retake(unconfirmed, username, passwordHash,
+                                termsVersion, now);
                         account.ifPresent(taken -> confirmations.replace(new AccountConfirmation(taken.id(),
                                 linkHash(token), now.plus(LINK_LIFETIME))));
                         return account;

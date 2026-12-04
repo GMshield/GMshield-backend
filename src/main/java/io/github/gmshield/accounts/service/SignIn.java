@@ -55,8 +55,15 @@ import org.springframework.transaction.support.TransactionTemplate;
 public class SignIn {
 
     public static final Duration ATTEMPT_LIFETIME = Duration.ofMinutes(10);
-    /** The version of the draft terms of use and privacy notice the visitor accepts (Epic 10 replaces them). */
-    public static final String TERMS_VERSION = "2026-11-16-draft";
+    /**
+     * The version of the published terms of use and privacy notice (Story 10.2): one date for both, because one tick
+     * accepts both. A change of either text is a new date, here and in the frontend.
+     */
+    public static final String TERMS_VERSION = "2026-12-03";
+    /** The text a frontend from before Story 10.2 shows: it names no version. */
+    public static final String DRAFT_TERMS_VERSION = "2026-11-16-draft";
+    /** Nobody's acceptance: the owner took over an unconfirmed account that another person may have signed up. */
+    public static final String NO_TERMS_VERSION = "none";
     static final String AUDIT_GOOGLE_LINKED = "account.google_linked";
     private static final Logger log = LoggerFactory.getLogger(SignIn.class);
 
@@ -180,9 +187,11 @@ public class SignIn {
      * The username step of a first sign-in: creates the account and its starter library named in
      * {@code language}, ends the attempt and starts a session. The attempt stays when the username is taken
      * or invalid, the terms are not accepted or the creation fails, so the visitor can try again within the
-     * attempt's 10 minutes, with the same account id.
+     * attempt's 10 minutes, with the same account id. {@code termsVersion} is the version the visitor was shown, null
+     * from a frontend that names none.
      */
-    public Sessions.Grant complete(String attemptToken, String username, boolean termsAccepted, Language language) {
+    public Sessions.Grant complete(String attemptToken, String username, boolean termsAccepted, String termsVersion,
+                                   Language language) {
         if (!Tokens.wellFormed(attemptToken)) {
             throw expired("no_attempt");
         }
@@ -195,15 +204,13 @@ public class SignIn {
         if (!Usernames.valid(username)) {
             throw new ApiException(AccountProblems.USERNAME_INVALID);
         }
-        if (!termsAccepted) {
-            throw new ApiException(AccountProblems.TERMS_REQUIRED);
-        }
+        String accepted = acceptedTerms(termsAccepted, termsVersion);
         Account account;
         try {
             account = OwnerContext.callAs(attempt.accountId(), () -> new TransactionTemplate(transactions.getObject())
                     .execute(status -> {
                         Account created = accounts.create(attempt.accountId(), attempt.googleId(), attempt.email(),
-                                username, TERMS_VERSION, now);
+                                username, accepted, now);
                         library.createStarter(language);
                         return created;
                     }));
@@ -216,6 +223,23 @@ public class SignIn {
         }
         attempts.delete(key);
         return sessions.start(firstAdministrator.considered(account));
+    }
+
+    /**
+     * The version a new account records: the one its visitor was shown, never another. Unticked terms are
+     * {@code request.terms_required}; a version that is no longer the current one is {@code request.terms_outdated}.
+     */
+    static String acceptedTerms(boolean termsAccepted, String termsVersion) {
+        if (!termsAccepted) {
+            throw new ApiException(AccountProblems.TERMS_REQUIRED);
+        }
+        if (termsVersion == null) {
+            return DRAFT_TERMS_VERSION;
+        }
+        if (!TERMS_VERSION.equals(termsVersion)) {
+            throw new ApiException(AccountProblems.TERMS_OUTDATED);
+        }
+        return termsVersion;
     }
 
     /**

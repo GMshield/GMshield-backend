@@ -1,5 +1,6 @@
 package io.github.gmshield.accounts.data;
 
+import java.time.Instant;
 import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
@@ -46,8 +47,8 @@ public interface AccountStore {
     boolean updateState(AccountRow row, int expectedSealVersion);
 
     /**
-     * Replaces the username, its fingerprint, the password hash and the seal of the row whose seal version is still
-     * {@code expectedSealVersion} (Story 8.1). {@code USERNAME_TAKEN} when another row holds the username fingerprint:
+     * Replaces the username, its fingerprint, the password hash, the accepted terms and the seal of the row whose seal
+     * version is still {@code expectedSealVersion} (Story 8.1). {@code USERNAME_TAKEN} when another row holds the username fingerprint:
      * on PostgreSQL a unique violation met at the same time leaves the transaction failed, so the caller ends it.
      */
     Update updateCredentials(AccountRow row, int expectedSealVersion);
@@ -80,6 +81,12 @@ public interface AccountStore {
      * land. False when the row is gone.
      */
     boolean updatePreferences(UUID id, String language, String theme);
+
+    /**
+     * Records the accepted terms and when, by id only: they are not sealed. False when the row has this version already,
+     * whose time stays, or is gone.
+     */
+    boolean updateTerms(UUID id, String termsVersion, Instant acceptedAt);
 
     /**
      * Replaces the state, the Google-id, username and email fingerprints, the seal version and the seal of the row whose

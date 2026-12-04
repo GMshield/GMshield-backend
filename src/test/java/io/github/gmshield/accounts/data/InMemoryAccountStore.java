@@ -125,7 +125,7 @@ public class InMemoryAccountStore implements AccountStore {
             return Update.STALE;
         }
         rows.put(row.id(), current.withCredentials(row.username(), row.usernameFingerprint(), row.passwordHash(),
-                row.sealVersion(), row.seal()));
+                row.termsVersion(), row.termsAcceptedAt(), row.sealVersion(), row.seal()));
         RollbackUndo.onRollback(() -> rows.put(row.id(), current));
         return Update.UPDATED;
     }
@@ -182,6 +182,17 @@ public class InMemoryAccountStore implements AccountStore {
         }
         rows.put(id, current.withPreferences(language == null ? current.language() : language,
                 theme == null ? current.theme() : theme));
+        RollbackUndo.onRollback(() -> rows.put(id, current));
+        return true;
+    }
+
+    @Override
+    public synchronized boolean updateTerms(UUID id, String termsVersion, Instant acceptedAt) {
+        AccountRow current = rows.get(id);
+        if (current == null || current.termsVersion().equals(termsVersion)) {
+            return false;
+        }
+        rows.put(id, current.withTerms(termsVersion, acceptedAt));
         RollbackUndo.onRollback(() -> rows.put(id, current));
         return true;
     }

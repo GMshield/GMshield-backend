@@ -9,6 +9,7 @@ import io.github.gmshield.accounts.service.MailStandIn;
 import io.github.gmshield.accounts.service.OutgoingMail;
 import io.github.gmshield.accounts.service.PasswordRecovery;
 import io.github.gmshield.accounts.service.PasswordSignIn;
+import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.accounts.service.SignUp;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
@@ -162,7 +163,7 @@ class GuardIntegrationTest {
         String suffix = UUID.randomUUID().toString().substring(0, 8);
         String username = "guard_" + suffix;
         String email = "it-guard-" + suffix + "@example.test";
-        signUp.signUp(username, email, PHRASE, true, Language.PT_BR, null);
+        signUp.signUp(username, email, PHRASE, true, SignIn.TERMS_VERSION, Language.PT_BR, null);
         ClientAddress client = ClientAddress.of("192.0.2.77");
         for (int i = 0; i < 5; i++) {
             assertCode(() -> passwordSignIn.signIn(username, WRONG, client), "request.credentials_wrong");
