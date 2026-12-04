@@ -107,6 +107,16 @@ public class ExtractedRecordStore implements ExtractedRecords {
     }
 
     @Override
+    public List<Listed> ofType(Collection<UUID> versionIds, String type) {
+        UUID owner = OwnerContext.require();
+        if (versionIds.isEmpty() || type == null) {
+            return List.of();
+        }
+        return store.ofTypeIn(Set.copyOf(versionIds), type).stream().map(row -> new Listed(row.id(), row.versionId(),
+                row.type(), row.firstPage(), vault.decryptText(name(row.id(), owner), row.name()))).toList();
+    }
+
+    @Override
     public List<Integer> firstPages(UUID versionId) {
         OwnerContext.require();
         return store.ofVersion(versionId).stream().map(RecordRow::firstPage).toList();

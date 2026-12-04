@@ -16,6 +16,12 @@ public record Account(UUID id, String tier, String state, boolean confirmed, Str
     public static final String TIER_ORDINARY = "ordinary";
     /** On the allowlist (Story 9.1): an administrator. */
     public static final String TIER_ALLOWLISTED = "allowlisted";
+    /**
+     * The sample library's reserved account (Story 10.4): no Google id, no password and never an administrator; no
+     * sign-in, recovery, sign-up or Google link reaches it, no list or mailing names it, and it is never blocked or
+     * deleted. Setup alone creates it.
+     */
+    public static final String TIER_RESERVED = "reserved";
     public static final String STATE_ACTIVE = "active";
     /** A password account whose address is not confirmed yet (Story 8.1): it cannot sign in. */
     public static final String STATE_UNCONFIRMED = "unconfirmed";
@@ -39,6 +45,11 @@ public record Account(UUID id, String tier, String state, boolean confirmed, Str
     /** Whether the account administers the installation: on the allowlist and active (Story 9.1). */
     public boolean administrator() {
         return TIER_ALLOWLISTED.equals(tier) && active();
+    }
+
+    /** Whether it is the sample library's reserved account (Story 10.4). */
+    public boolean reserved() {
+        return TIER_RESERVED.equals(tier);
     }
 
     public boolean active() {

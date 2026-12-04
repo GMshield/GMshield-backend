@@ -57,6 +57,10 @@ class SystemEntity {
     @Column(name = "updated_at", nullable = false)
     private Instant updatedAt;
 
+    /** Story 10.4: a user's stand-in system of the sample library; set at creation, never changed. */
+    @Column(name = "sample", nullable = false, updatable = false)
+    private boolean sample;
+
     protected SystemEntity() {
         // for Hibernate
     }
@@ -70,6 +74,7 @@ class SystemEntity {
         this.description = SystemRow.copy(row.description());
         this.createdAt = row.createdAt();
         this.updatedAt = row.createdAt();
+        this.sample = row.sample();
     }
 
     long version() {
@@ -99,6 +104,6 @@ class SystemEntity {
 
     SystemRow row() {
         return new SystemRow(id, ownerId, name.clone(), nameFingerprint.clone(), SystemRow.copy(edition),
-                SystemRow.copy(description), version, createdAt);
+                SystemRow.copy(description), version, createdAt, sample);
     }
 }

@@ -3154,6 +3154,51 @@ and nothing else).
   - Deploy order: the backend, then the frontend. Rolling back: the frontend first (it requires contract 1.88.0), then
     the backend; the earlier release ignores `incident_notice` (see V70), so nothing is shown or mailed until this one
     returns, when sending goes on from its cursor.
+- **The sample library (`scope`, `library`, `materials`, `accounts`, `administration`, Story 10.4, V71, public contract
+  1.89.0, internal contract 1.32.0).** Any signed-in account can ask questions over the D&D SRD 5.2.1 (CC-BY-4.0)
+  without uploading anything, read-only.
+  - **Reserved account:** `accounts.service.ReservedAccount` creates it once (tier `reserved`, active and confirmed, the
+    username `gmshield-exemplo` and the address `biblioteca-exemplo@gmshield.invalid`, with the id's first eight hex
+    digits added to both when either is taken). V71 lets only that tier have neither a Google id nor a password, and
+    never either (`account_credential_check`), and allows one such account (`account_one_reserved`). Every look-up by
+    username or address leaves it out, so a password sign-in or a recovery request with its username or address answers
+    as for an unknown account and mails nothing. It is never an administrator, and the account lists, the allowlist and
+    the incident mail leave it out; its jobs may use every model tier (`ModelSettings.FULL`). It owns the sample
+    library's system, named by the one row of `sample_library` (owner, system).
+  - **Setup:** `POST /api/v1/administration/sample-library` (administrators only; anyone else 404), the PDF as the
+    `application/pdf` body: `request.invalid` (400) for an empty body, one that is not a PDF (`%PDF-`), or one whose
+    Content-Length or length is over 90 MiB. It ensures the reserved account and its system "D&D SRD 5.2.1" (5.2.1),
+    then (`administration.service.SampleLibrarySetUp`, implemented by `materials.SampleLibraryIntake`, so
+    `administration` never reads library content, AD-30) takes the file in as the reserved account's upload (kind
+    `rulebook`, language `en`), marked in `sample_library_file` by the keyed fingerprint of its SHA-256. When that
+    version reaches review, `materials.SampleAcceptance` accepts it and `knowledge.SampleReview` approves its pending
+    proposals: there is no review step. The same file again stores nothing (`created` false) and asks for its review
+    again. Answers `{systemId, materialId, versionId, state, created}`; audited as `sample_library.set_up` (ids, state
+    and size only). The pipeline's `python3 -m gmshield_ci sample-library --file <pdf>` calls it on roberto-server.
+  - **Opening:** `POST /api/v1/sample-library` (`{language}` optional) creates once, in the caller's own library, a
+    system "D&D SRD 5.2.1 (exemplo)" (or "(sample)") and a campaign in it, both with `sample` true (V71's
+    `system_one_sample`, `campaign_one_sample`), and chooses the campaign; later it chooses that campaign again. Answers
+    `{campaignId, systemId}`; `request.sample_unavailable` (409) while the library has no ready material, and nothing is
+    created. `System`, `SystemSummary`, `Campaign` and `CampaignSummary` carry `sample`.
+  - **Reading:** the sample campaign's system tier is the reserved system's ready sources. `scope.service.Scopes` reads
+    them as the reserved owner (`OwnerContext.callAsSampleOwner`, which only `scope` and `shared` may call) in a
+    read-only transaction of its own (REQUIRES_NEW), so Hibernate's tenant is the reserved owner there and the asker
+    again afterwards. Passages, references, records, terms, removed versions and the reference and scope pages read
+    across the two owners, never a third. The worker input's system tier carries `owner` and `tokenKey` (the reserved
+    owner's; internal contract 1.32.0), and the worker searches each tier under its own owner and key. The question,
+    its answer and its usage are the asker's. `GET /api/v1/systems/{id}/sample`, `…/sample/record-types/{key}/records`
+    and `…/sample/records/{recordId}` show the sample system's materials, record types and records, read-only.
+  - **Refusals:** nothing is uploaded into, or placed in, a sample system or campaign (`request.not_found`, 404); no
+    other campaign is created in a sample system; the reserved materials, records and proposals are `request.not_found`
+    (404) on every route that reads or changes them as one's own. Deleting the sample campaign deletes the user's
+    sample system with it; the reserved library stays.
+  - Deploy order: the worker (it reads a tier's `owner` and `tokenKey`), then the backend, then the frontend (it
+    requires contract 1.89.0); then run the setup command once. Rolling back goes the other way: the frontend, then the
+    backend, then the worker. The earlier backend ignores V71's columns and tables and cannot load the reserved account,
+    which nobody signs in as; but its account list and its incident-notice recipients have no tier filter, so it would
+    list the reserved account and mail it the incident notice. Before rolling the backend back, run
+    `delete from sample_library_file; delete from sample_library; delete from account where tier = 'reserved';` (the
+    setup creates them again on this release).
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.

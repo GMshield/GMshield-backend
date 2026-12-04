@@ -100,7 +100,10 @@ class JobClaimController {
                     + " record is 403 job.records_refused), never passages, and calls a model. From contract 1.31.0 a"
                     + " job of kind index.owner_removal (an account being deleted) has the input {owner}: every index"
                     + " point of that owner goes, whatever its source, by a filter on the owner alone; safe to repeat,"
-                    + " its result {}")
+                    + " its result {}. From contract 1.32.0 an entry of tiers (a question's, a search's, a rule or"
+                    + " balance check's, a draft's) may carry owner and tokenKey: that tier's sources are another"
+                    + " owner's (the sample library's reserved owner), searched with that owner and the keyword"
+                    + " vectors of that key; an entry without them uses the input's owner and tokenKey, as before")
             Map<String, Object> input,
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED,
                     description = "W3C traceparent of the job's trace: log under it and send it on every call")

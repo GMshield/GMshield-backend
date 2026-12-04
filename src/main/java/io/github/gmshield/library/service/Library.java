@@ -126,10 +126,16 @@ public class Library {
     }
 
     /** A system with its name, edition and description, decrypted (null when none), and its version. */
-    public record GameSystem(UUID id, String name, String edition, String description, long version) {
+    public record GameSystem(UUID id, String name, String edition, String description, long version, boolean sample) {
+
+        /** A system that is not a sample library's stand-in. */
+        public GameSystem(UUID id, String name, String edition, String description, long version) {
+            this(id, name, edition, description, version, false);
+        }
+
         @Override
         public String toString() {
-            return "GameSystem[id=" + id + ", version=" + version + "]";
+            return "GameSystem[id=" + id + ", version=" + version + ", sample=" + sample + "]";
         }
     }
 
@@ -138,11 +144,23 @@ public class Library {
      * level, each null while not set.
      */
     public record Campaign(UUID id, String name, GameSystem system, boolean archived, long version, Integer partySize,
-                           Integer partyLevel) {
+                           Integer partyLevel, boolean sample) {
+
+        /** A campaign that is not a sample library's. */
+        public Campaign(UUID id, String name, GameSystem system, boolean archived, long version, Integer partySize,
+                        Integer partyLevel) {
+            this(id, name, system, archived, version, partySize, partyLevel, false);
+        }
+
         @Override
         public String toString() {
-            return "Campaign[id=" + id + ", system=" + system + ", archived=" + archived + ", version=" + version + "]";
+            return "Campaign[id=" + id + ", system=" + system + ", archived=" + archived + ", version=" + version
+                    + ", sample=" + sample + "]";
         }
+    }
+
+    /** The sample library's reserved owner and the system of the SRD it owns (Story 10.4). */
+    public record SampleSource(UUID ownerId, UUID systemId) {
     }
 
     /**
@@ -359,7 +377,8 @@ public class Library {
                 : optional(fields.edition(), EDITION_MAX, LibraryProblems.SYSTEM_EDITION_INVALID);
         String newDescription = fields.description() == null ? null
                 : optional(fields.description(), DESCRIPTION_MAX, LibraryProblems.SYSTEM_DESCRIPTION_INVALID);
-        Optional<GameSystem> changed = writing(() -> store.findSystem(id).map(row -> {
+        // Story 10.4: a sample library's stand-in system is read-only, as an unknown one.
+        Optional<GameSystem> changed = writing(() -> store.findSystem(id).filter(row -> !row.sample()).map(row -> {
             if (row.version() != version) {
                 throw new ApiException(LibraryProblems.STALE_VERSION);
             }
@@ -396,7 +415,9 @@ public class Library {
         UUID owner = OwnerContext.require();
         UUID id = Ids.newId();
         byte[] fingerprint = campaignFingerprint(name);
-        Optional<Campaign> created = writing(() -> store.findSystem(systemId).map(system -> {
+        // Story 10.4: a sample library's stand-in system holds its one sample campaign only.
+        Optional<Campaign> created = writing(() -> store.findSystem(systemId).filter(system -> !system.sample())
+                .map(system -> {
             if (campaignNameTaken(system.id(), name, fingerprint, id)) {
                 throw new ApiException(LibraryProblems.CAMPAIGN_NAME_TAKEN);
             }
@@ -515,6 +536,146 @@ public class Library {
         return chosen;
     }
 
+    /** Story 10.4: the names of a user's sample system and campaign, by language. */
+    static final Map<Language, String[]> SAMPLE_NAMES = Map.of(
+            Language.PT_BR, new String[] {"D&D SRD 5.2.1 (exemplo)", "Biblioteca de exemplo"},
+            Language.EN, new String[] {"D&D SRD 5.2.1 (sample)", "Sample library"});
+    static final String SAMPLE_FILE = "sample_library_file";
+    static final String FIELD_SHA256 = "sha256";
+
+    /**
+     * The sample library's reserved owner and system (Story 10.4), whoever the owner of the work is: the one row the
+     * setup stored; empty until it ran.
+     */
+    public Optional<SampleSource> sampleSource() {
+        return reading(() -> store.sampleLibrary().map(row -> new SampleSource(row.ownerId(), row.systemId())));
+    }
+
+    /**
+     * The sample library's system (Story 10.4) for the owner of the work, which must be the reserved owner: the one the
+     * setup stored, else a new system named {@code name} and {@code edition} (with its core record types, as any new
+     * system), stored as the sample library's. Idempotent.
+     */
+    public SampleSource setUpSampleSystem(String name, String edition) {
+        UUID owner = OwnerContext.require();
+        Optional<SampleSource> existing = sampleSource();
+        if (existing.isPresent()) {
+            if (!existing.get().ownerId().equals(owner)) {
+                throw new IllegalStateException("library.sample_owner_mismatch");
+            }
+            return existing.get();
+        }
+        GameSystem system = createSystem(new SystemFields(name, edition, null));
+        LibraryStore.SampleLibraryRow stored = writing(() -> store.saveSampleLibrary(
+                new LibraryStore.SampleLibraryRow(owner, system.id())));
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("systemId", stored.systemId())
+                .log("library.sample_system_set_up");
+        return new SampleSource(stored.ownerId(), stored.systemId());
+    }
+
+    /** The material the setup took in for the file whose SHA-256 is {@code sha256} (Story 10.4), if any. */
+    public Optional<UUID> sampleFile(byte[] sha256) {
+        byte[] fingerprint = vault.fingerprint(SAMPLE_FILE, FIELD_SHA256, sha256);
+        return reading(() -> store.sampleFile(fingerprint));
+    }
+
+    /**
+     * Marks the material the setup took in for the file whose SHA-256 is {@code sha256} (Story 10.4): its version is
+     * accepted and its proposals approved when it reaches review. False when that file or material has a mark already.
+     */
+    public boolean markSampleFile(byte[] sha256, UUID materialId) {
+        byte[] fingerprint = vault.fingerprint(SAMPLE_FILE, FIELD_SHA256, sha256);
+        return Boolean.TRUE.equals(writing(() -> store.saveSampleFile(fingerprint, materialId)));
+    }
+
+    /** Whether the setup took this material in (Story 10.4: its version is accepted on review), in the caller's work. */
+    public boolean sampleFileMaterial(UUID materialId) {
+        return Boolean.TRUE.equals(reading(() -> store.sampleFileMaterial(materialId)));
+    }
+
+    /** The owner's sample campaign (Story 10.4), if they opened the sample library and kept it. */
+    public Optional<Campaign> sampleCampaign() {
+        OwnerContext.require();
+        return reading(() -> store.sampleCampaign().map(this::open));
+    }
+
+    /**
+     * The owner's sample campaign (Story 10.4), chosen as the current one: the one that exists, else a new sample system
+     * ({@link #SAMPLE_NAMES}, in {@code language}) with a sample campaign in it and its first Shield, created once
+     * (with the system's core record types, as any new system). When the owner has a system or campaign of that name
+     * already, a number is added. The caller has checked that the sample library is set up. An archived sample campaign
+     * is restored before it is chosen. When a concurrent first open stored its own first (a unique index or a name
+     * check refuses this one), that campaign is read again in a new transaction and chosen.
+     */
+    public Campaign openSample(Language language) {
+        UUID owner = OwnerContext.require();
+        Optional<Campaign> existing = chooseSample();
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        String[] names = SAMPLE_NAMES.get(language == null ? Language.DEFAULT : language);
+        Campaign created;
+        try {
+            created = createSample(owner, names);
+        } catch (RuntimeException conflict) {
+            // system_one_sample, campaign_one_sample or a name taken by the concurrent open: its campaign is chosen.
+            return chooseSample().orElseThrow(() -> conflict);
+        }
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", created.id())
+                .addKeyValue("systemId", created.system().id()).log("library.sample_opened");
+        return created;
+    }
+
+    /** The owner's sample campaign, restored when archived and chosen as the current one, in one transaction. */
+    private Optional<Campaign> chooseSample() {
+        Optional<Campaign> chosen = writing(() -> store.sampleCampaign().map(row -> {
+            CampaignRow current = row;
+            if (row.archived()) {
+                current = conflicts(() -> store.updateCampaign(new CampaignChange(row.id(), row.version(), row.name(),
+                        row.nameFingerprint(), false, now()))).orElseThrow(
+                        () -> new IllegalStateException("library.campaign_vanished"));
+            }
+            store.chooseCampaign(current.id(), now());
+            return open(current, systemOf(current.systemId()));
+        }));
+        chosen.ifPresent(campaign -> log.atInfo().addKeyValue("ownerId", OwnerContext.require())
+                .addKeyValue("campaignId", campaign.id()).log("library.sample_chosen"));
+        return chosen;
+    }
+
+    private Campaign createSample(UUID owner, String[] names) {
+        return writing(() -> {
+            if (store.sampleCampaign().isPresent()) {
+                // Opened meanwhile: openSample chooses that one in a transaction of its own.
+                throw new IllegalStateException("library.sample_raced");
+            }
+            Instant now = now();
+            UUID systemId = Ids.newId();
+            String systemName = names[0];
+            for (int attempt = 2; store.systemNameTaken(nameFingerprint(systemName, null), systemId); attempt++) {
+                systemName = names[0] + " " + attempt;
+            }
+            SystemRow system = new SystemRow(systemId, owner, vault.encryptText(binding(SYSTEM, FIELD_NAME, systemId,
+                    owner), systemName), nameFingerprint(systemName, null), null, null, 0, now, true);
+            conflicts(() -> {
+                store.insertSystem(system);
+                return system;
+            });
+            events.publishEvent(new SystemCreated(owner, systemId));
+            UUID campaignId = Ids.newId();
+            CampaignRow campaign = new CampaignRow(campaignId, owner, systemId,
+                    vault.encryptText(binding(CAMPAIGN, FIELD_NAME, campaignId, owner), names[1]),
+                    campaignFingerprint(names[1]), null, now, 0, now, null, null, true);
+            conflicts(() -> {
+                store.insertCampaign(campaign);
+                return campaign;
+            });
+            store.insertShield(ShieldRow.unnamed(Ids.newId(), owner, campaignId, now));
+            store.chooseCampaign(campaignId, now);
+            return open(campaign, open(system));
+        });
+    }
+
     /**
      * Fills the name fingerprint of the owner's campaigns that have none yet (rows from before V23, Story 3.2), in one
      * transaction. A campaign whose name another campaign of its system already holds keeps none (logged by id), so the
@@ -630,7 +791,8 @@ public class Library {
 
     private Campaign open(CampaignRow row, GameSystem system) {
         return new Campaign(row.id(), campaignName(row), system, row.archived(), row.version(),
-                partyValue(FIELD_PARTY_SIZE, row, row.partySize()), partyValue(FIELD_PARTY_LEVEL, row, row.partyLevel()));
+                partyValue(FIELD_PARTY_SIZE, row, row.partySize()), partyValue(FIELD_PARTY_LEVEL, row, row.partyLevel()),
+                row.sample());
     }
 
     /** A campaign's system: the database keeps it within its owner, so a missing one is a broken row, not a 404. */
@@ -644,7 +806,8 @@ public class Library {
 
     private GameSystem open(SystemRow row) {
         return new GameSystem(row.id(), vault.decryptText(binding(SYSTEM, FIELD_NAME, row.id(), row.ownerId()), row.name()),
-                decrypt(FIELD_EDITION, row, row.edition()), decrypt(FIELD_DESCRIPTION, row, row.description()), row.version());
+                decrypt(FIELD_EDITION, row, row.edition()), decrypt(FIELD_DESCRIPTION, row, row.description()), row.version(),
+                row.sample());
     }
 
     /** A store write whose conflict becomes its problem: a taken name, or a version that moved meanwhile. */

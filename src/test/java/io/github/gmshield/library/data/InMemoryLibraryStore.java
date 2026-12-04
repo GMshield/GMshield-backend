@@ -47,6 +47,10 @@ public class InMemoryLibraryStore implements LibraryStore {
     public final Map<UUID, ShieldRow> shields = new ConcurrentHashMap<>();
     /** The stored rolls (Story 6.4, V56). */
     public final Map<UUID, RollRow> rolls = new ConcurrentHashMap<>();
+    /** Story 10.4: the one row of {@code sample_library} (null until the setup ran) and the files it took in. */
+    public final java.util.concurrent.atomic.AtomicReference<SampleLibraryRow> sampleLibrary =
+            new java.util.concurrent.atomic.AtomicReference<>();
+    public final Map<String, UUID> sampleFiles = new ConcurrentHashMap<>();
     /** Per-campaign locks for Shield deletions (Story 6.1 part B), each held from {@link #lockCampaign} until its transaction ends. */
     private final Map<UUID, ReentrantLock> campaignLocks = new ConcurrentHashMap<>();
     /**
@@ -85,7 +89,7 @@ public class InMemoryLibraryStore implements LibraryStore {
             throw new LibraryConflict(LibraryConflict.Reason.NAME_TAKEN);
         }
         SystemRow after = new SystemRow(before.id(), owner, change.name(), change.nameFingerprint(), change.edition(),
-                change.description(), before.version() + 1, before.createdAt());
+                change.description(), before.version() + 1, before.createdAt(), before.sample());
         systems.put(after.id(), after);
         RollbackUndo.onRollback(() -> systems.put(before.id(), before));
         return Optional.of(after);
@@ -189,7 +193,8 @@ public class InMemoryLibraryStore implements LibraryStore {
             archivedAt = change.archived() ? before.archivedAt() : null;
         }
         CampaignRow after = new CampaignRow(before.id(), owner, before.systemId(), change.name(), change.nameFingerprint(),
-                archivedAt, chosenAt, before.version() + 1, before.createdAt(), before.partySize(), before.partyLevel());
+                archivedAt, chosenAt, before.version() + 1, before.createdAt(), before.partySize(), before.partyLevel(),
+                before.sample());
         campaigns.put(after.id(), after);
         RollbackUndo.onRollback(() -> campaigns.put(before.id(), before));
         return Optional.of(after);
@@ -208,7 +213,7 @@ public class InMemoryLibraryStore implements LibraryStore {
         }
         CampaignRow after = new CampaignRow(before.id(), before.ownerId(), before.systemId(), before.name(),
                 before.nameFingerprint(), before.archivedAt(), before.chosenAt(), before.version() + 1,
-                before.createdAt(), change.size(), change.level());
+                before.createdAt(), change.size(), change.level(), before.sample());
         campaigns.put(after.id(), after);
         RollbackUndo.onRollback(() -> campaigns.put(before.id(), before));
         return Optional.of(after);
@@ -221,7 +226,7 @@ public class InMemoryLibraryStore implements LibraryStore {
             ownerFor(before.ownerId());
             campaigns.put(id, new CampaignRow(id, before.ownerId(), before.systemId(), before.name(),
                     before.nameFingerprint(), null, at, before.version(), before.createdAt(), before.partySize(),
-                    before.partyLevel()));
+                    before.partyLevel(), before.sample()));
             RollbackUndo.onRollback(() -> campaigns.put(id, before));
         });
         return found.isPresent();
@@ -251,7 +256,7 @@ public class InMemoryLibraryStore implements LibraryStore {
             }
             campaigns.put(id, new CampaignRow(id, owner, before.systemId(), before.name(), nameFingerprint,
                     before.archivedAt(), before.chosenAt(), before.version(), before.createdAt(), before.partySize(),
-                    before.partyLevel()));
+                    before.partyLevel(), before.sample()));
             RollbackUndo.onRollback(() -> campaigns.put(id, before));
         });
         return found.isPresent();
@@ -303,7 +308,7 @@ public class InMemoryLibraryStore implements LibraryStore {
             ByteBuffer id16 = ByteBuffer.allocate(16).putLong(id.getMostSignificantBits())
                     .putLong(id.getLeastSignificantBits());
             systems.put(id, new SystemRow(id, before.ownerId(), before.name(), id16.array(), before.edition(),
-                    before.description(), before.version() + 1, before.createdAt()));
+                    before.description(), before.version() + 1, before.createdAt(), before.sample()));
             deleting.add(id);
             RollbackUndo.onRollback(() -> {
                 deleting.remove(id);
@@ -371,7 +376,7 @@ public class InMemoryLibraryStore implements LibraryStore {
                     .putLong(id.getLeastSignificantBits());
             campaigns.put(id, new CampaignRow(id, before.ownerId(), before.systemId(), before.name(), id16.array(),
                     before.archivedAt(), before.chosenAt(), before.version() + 1, before.createdAt(),
-                    before.partySize(), before.partyLevel()));
+                    before.partySize(), before.partyLevel(), before.sample()));
             deletingCampaigns.add(id);
             RollbackUndo.onRollback(() -> {
                 deletingCampaigns.remove(id);
@@ -640,6 +645,42 @@ public class InMemoryLibraryStore implements LibraryStore {
         if (shields.values().stream().anyMatch(row -> row.campaignId().equals(campaignId))) {
             throw new IllegalStateException("shield_campaign_fkey");
         }
+    }
+
+    @Override
+    public Optional<SampleLibraryRow> sampleLibrary() {
+        return Optional.ofNullable(sampleLibrary.get());
+    }
+
+    @Override
+    public SampleLibraryRow saveSampleLibrary(SampleLibraryRow row) {
+        sampleLibrary.compareAndSet(null, row);
+        return sampleLibrary.get();
+    }
+
+    @Override
+    public Optional<UUID> sampleFile(byte[] fingerprint) {
+        return Optional.ofNullable(sampleFiles.get(java.util.HexFormat.of().formatHex(fingerprint)));
+    }
+
+    @Override
+    public boolean sampleFileMaterial(UUID materialId) {
+        return sampleFiles.containsValue(materialId);
+    }
+
+    @Override
+    public synchronized boolean saveSampleFile(byte[] fingerprint, UUID materialId) {
+        if (sampleFiles.containsValue(materialId)) {
+            return false;
+        }
+        return sampleFiles.putIfAbsent(java.util.HexFormat.of().formatHex(fingerprint), materialId) == null;
+    }
+
+    @Override
+    public Optional<CampaignRow> sampleCampaign() {
+        UUID owner = OwnerContext.require();
+        return campaigns.values().stream().filter(row -> row.ownerId().equals(owner) && row.sample() && ready(row))
+                .min(Comparator.comparing(CampaignRow::id));
     }
 
     /** Like the reads' filter: a ready campaign of a ready system. */

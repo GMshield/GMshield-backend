@@ -10,6 +10,7 @@ import io.github.gmshield.materials.data.UploadRow;
 import io.github.gmshield.materials.data.UploadStorage;
 import io.github.gmshield.materials.data.VersionRow;
 import io.github.gmshield.shared.service.ApiException;
+import io.github.gmshield.shared.service.ApiProblem;
 import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
 import io.github.gmshield.vault.service.Binding;
@@ -699,7 +700,8 @@ public class Uploads {
      * Where a material belongs, checked against the owner's library in one read (Story 3.3): {@code campaign} (the id
      * of one of the owner's campaigns, archived or not), or {@code systems} (at most {@value #MAX_SYSTEMS} ids as sent;
      * a repeated id is stored once), or neither. Any malformed, unknown, another owner's or deleting id, or more than
-     * {@value #MAX_SYSTEMS} ids as sent, is {@code invalid}. The caller refuses a campaign with systems.
+     * {@value #MAX_SYSTEMS} ids as sent, is {@code invalid}. The caller refuses a campaign with systems. From Story 10.4 a
+     * sample campaign or stand-in system is {@code request.not_found} (404): nothing goes into the sample library.
      */
     Place place(String campaign, List<String> systems, Supplier<ApiException> invalid) {
         if (systems.size() > MAX_SYSTEMS) {
@@ -720,6 +722,12 @@ public class Uploads {
         if ((campaignId != null && !found.campaigns().containsKey(campaignId))
                 || !found.systems().keySet().containsAll(systemIds)) {
             throw invalid.get();
+        }
+        // Story 10.4: nothing is uploaded into, or placed in, a sample library's campaign or stand-in system.
+        if ((campaignId != null && found.campaigns().get(campaignId).sample())
+                || found.systems().values().stream().anyMatch(Library.GameSystem::sample)) {
+            log.atInfo().addKeyValue("reason", "request.not_found").log("upload.sample_refused");
+            throw new ApiException(ApiProblem.forStatus(404));
         }
         return new Place(campaignId, List.copyOf(systemIds));
     }

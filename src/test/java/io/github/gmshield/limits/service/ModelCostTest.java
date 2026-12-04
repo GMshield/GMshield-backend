@@ -191,6 +191,18 @@ class ModelCostTest {
         assertThatThrownBy(() -> providers.resolve(job())).isInstanceOf(ModelRefused.class).hasMessage("price_missing");
     }
 
+    /** Story 10.4: the sample library is read once, by the setup, with the full model. */
+    @Test
+    void aJobOfTheReservedAccountGetsTheFullModel() {
+        Accounts accounts = TestAccounts.ofTier(id -> java.util.Optional.of(io.github.gmshield.accounts.service.Account
+                .TIER_RESERVED));
+        ModelSettings settings = settings("gpt-6.1-terra", "gpt-6-luna");
+        ModelProviders providers = new ModelProviders(settings, accounts, prices(settings, NOW),
+                SpendingCeilingTest.ceiling(new InMemorySettingStore(), store, NOW));
+
+        assertThat(providers.resolve(job())).isEqualTo(TERRA);
+    }
+
     /** Story 9.10. */
     @Test
     void theReachedCeilingGivesTheLightweightModelToEveryTierUntilTheMonthEndsOrItIsRaised() {

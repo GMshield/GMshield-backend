@@ -96,7 +96,7 @@ class LibraryController {
         this.deletion = deletion;
     }
 
-    @Schema(name = "System", requiredProperties = {"id", "name", "edition", "description", "version"})
+    @Schema(name = "System", requiredProperties = {"id", "name", "edition", "description", "version", "sample"})
     record SystemView(
             @Schema(description = "The system's id", format = "uuid", example = "0190a0b0-0000-7000-8000-000000000001")
             String id,
@@ -106,11 +106,14 @@ class LibraryController {
             @Schema(description = "The system's description, null when it has none", types = {"string", "null"},
                     example = "As regras básicas, sem suplementos.") String description,
             @Schema(description = "The system's version: an edit names it, and each edit raises it by one",
-                    format = "int64", example = "0") long version) {
+                    format = "int64", example = "0") long version,
+            @Schema(description = "Whether it is the account's stand-in system of the sample library (contract 1.89.0):"
+                    + " read-only, with no campaign but its sample one")
+            boolean sample) {
 
         static SystemView of(Library.GameSystem system) {
             return new SystemView(system.id().toString(), system.name(), system.edition(), system.description(),
-                    system.version());
+                    system.version(), system.sample());
         }
 
         @Override
@@ -119,16 +122,19 @@ class LibraryController {
         }
     }
 
-    @Schema(name = "SystemSummary", requiredProperties = {"id", "name", "edition"})
+    @Schema(name = "SystemSummary", requiredProperties = {"id", "name", "edition", "sample"})
     record SystemSummaryView(
             @Schema(description = "The system's id", format = "uuid", example = "0190a0b0-0000-7000-8000-000000000001")
             String id,
             @Schema(description = "The system's name", example = "Sistema sem nome") String name,
             @Schema(description = "The system's edition, null when it has none", types = {"string", "null"},
-                    example = "5.2.1") String edition) {
+                    example = "5.2.1") String edition,
+            @Schema(description = "Whether it is the account's stand-in system of the sample library (contract 1.89.0):"
+                    + " read-only, with no campaign but its sample one")
+            boolean sample) {
 
         static SystemSummaryView of(Library.GameSystem system) {
-            return new SystemSummaryView(system.id().toString(), system.name(), system.edition());
+            return new SystemSummaryView(system.id().toString(), system.name(), system.edition(), system.sample());
         }
 
         @Override
@@ -138,7 +144,7 @@ class LibraryController {
     }
 
     @Schema(name = "Campaign", requiredProperties = {"id", "name", "system", "archived", "version", "partySize",
-        "partyLevel"})
+        "partyLevel", "sample"})
     record CampaignView(
             @Schema(description = "The campaign's id", format = "uuid", example = "0190a0b0-0000-7000-8000-000000000002")
             String id,
@@ -154,11 +160,15 @@ class LibraryController {
             Integer partySize,
             @Schema(description = "The party's level, 1 to 999; null while not set (contract 1.61.0)",
                     types = {"integer", "null"}, format = "int32", minimum = "1", maximum = "999", example = "5")
-            Integer partyLevel) {
+            Integer partyLevel,
+            @Schema(description = "Whether it is the account's campaign of the sample library (contract 1.89.0): its"
+                    + " system tier is the sample library's SRD, read-only, and nothing is uploaded into it")
+            boolean sample) {
 
         static CampaignView of(Library.Campaign campaign) {
             return new CampaignView(campaign.id().toString(), campaign.name(), SystemView.of(campaign.system()),
-                    campaign.archived(), campaign.version(), campaign.partySize(), campaign.partyLevel());
+                    campaign.archived(), campaign.version(), campaign.partySize(), campaign.partyLevel(),
+                    campaign.sample());
         }
 
         @Override
@@ -167,17 +177,20 @@ class LibraryController {
         }
     }
 
-    @Schema(name = "CampaignSummary", requiredProperties = {"id", "name", "system", "archived"})
+    @Schema(name = "CampaignSummary", requiredProperties = {"id", "name", "system", "archived", "sample"})
     record CampaignSummaryView(
             @Schema(description = "The campaign's id", format = "uuid", example = "0190a0b0-0000-7000-8000-000000000002")
             String id,
             @Schema(description = "The campaign's name", example = "Primeira campanha") String name,
             @Schema(description = "The campaign's system (contract 1.19.0)") SystemSummaryView system,
-            @Schema(description = "Whether the GM archived it (contract 1.19.0)") boolean archived) {
+            @Schema(description = "Whether the GM archived it (contract 1.19.0)") boolean archived,
+            @Schema(description = "Whether it is the account's campaign of the sample library (contract 1.89.0): its"
+                    + " system tier is the sample library's SRD, read-only, and nothing is uploaded into it")
+            boolean sample) {
 
         static CampaignSummaryView of(Library.Campaign campaign) {
             return new CampaignSummaryView(campaign.id().toString(), campaign.name(),
-                    SystemSummaryView.of(campaign.system()), campaign.archived());
+                    SystemSummaryView.of(campaign.system()), campaign.archived(), campaign.sample());
         }
 
         @Override

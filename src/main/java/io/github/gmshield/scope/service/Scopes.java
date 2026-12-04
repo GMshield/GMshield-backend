@@ -27,6 +27,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
@@ -34,6 +35,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.JsonNodeFactory;
@@ -260,7 +262,8 @@ public class Scopes {
         UUID owner = OwnerContext.require();
         return reading(() -> {
             Library.Campaign campaign = campaignOf(campaignId);
-            Map<Tier, List<ScopeReads.ReadySource>> allowed = narrowed(allowed(campaign, settings), filter);
+            Optional<Library.SampleSource> sample = sampleOf(campaign);
+            Map<Tier, List<ScopeReads.ReadySource>> allowed = narrowed(allowed(campaign, settings, sample), filter);
             Map<Tier, List<UUID>> sources = new EnumMap<>(Tier.class);
             Map<Tier, List<UUID>> pending = new EnumMap<>(Tier.class);
             Map<UUID, UUID> materialOf = new HashMap<>();
@@ -268,14 +271,18 @@ public class Scopes {
                 List<UUID> ids = allowed.get(tier).stream().map(ScopeReads.ReadySource::versionId).toList();
                 allowed.get(tier).forEach(source -> materialOf.put(source.versionId(), source.materialId()));
                 sources.put(tier, ids);
-                pending.put(tier, withPending ? pendingOf(ids) : List.of());
+                // Story 10.4: a sample campaign's system tier is the reserved owner's, read under that owner.
+                Optional<Library.SampleSource> tierSample = tier == Tier.SYSTEM ? sample : Optional.empty();
+                pending.put(tier, !withPending ? List.of() : tierSample
+                        .map(source -> sampleReading(source.ownerId(), () -> pendingOf(ids))).orElseGet(() -> pendingOf(ids)));
             }
             // Story 5.1 part B: the campaign's artifacts, with the campaign tier only; never an allowed source.
             Set<UUID> ofCampaign = settings.on(Tier.CAMPAIGN) ? artifacts.ids(campaign.id()) : Set.of();
             // Story 5.6 part A: the artifacts shared into the campaign, with the system tier only; never one of its own.
             Set<UUID> shared = settings.on(Tier.SYSTEM) ? sharedOnly(campaign.id(), ofCampaign) : Set.of();
             ResolvedScope scope = new ResolvedScope(owner, campaign.id(), settings, sources, pending, materialOf,
-                    recordTypeKeys.keysOf(campaign.system().id()), ofCampaign, shared);
+                    recordTypesOf(campaign, sample), ofCampaign, shared,
+                    sample.map(Library.SampleSource::ownerId).orElse(null));
             log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaign.id())
                     .addKeyValue("campaignSources", sources.get(Tier.CAMPAIGN).size())
                     .addKeyValue("artifacts", ofCampaign.size())
@@ -285,6 +292,7 @@ public class Scopes {
                     .addKeyValue("materialsOff", settings.materialsOff().size())
                     .addKeyValue("pending", scope.pending().size())
                     .addKeyValue("pendingRead", withPending)
+                    .addKeyValue("sample", sample.isPresent())
                     .addKeyValue("filtered", !ScopeFilter.NONE.equals(filter)).log("scope.resolved");
             return scope;
         });
@@ -305,16 +313,16 @@ public class Scopes {
         UUID owner = OwnerContext.require();
         return reading(() -> {
             Library.Campaign campaign = campaignOf(campaignId);
+            Optional<Library.SampleSource> sample = sampleOf(campaign);
             List<UUID> sources = new ArrayList<>();
-            allowed(campaign, settings).values()
-                    .forEach(tier -> tier.forEach(source -> sources.add(source.versionId())));
-            Indexing indexing = sources.isEmpty() ? null : reads.indexing(sources)
-                    .map(count -> new Indexing(count.remaining())).orElse(null);
-            IndexingFailure failed = sources.isEmpty() ? null : reads.failed(sources)
-                    .map(count -> new IndexingFailure(count.passages(), count.retrying())).orElse(null);
+            List<UUID> sampleSources = new ArrayList<>();
+            allowed(campaign, settings, sample).forEach((tier, members) -> members.forEach(source ->
+                    (tier == Tier.SYSTEM && sample.isPresent() ? sampleSources : sources).add(source.versionId())));
+            Indexing indexing = indexingOf(sources, sampleSources, sample);
+            IndexingFailure failed = failureOf(sources, sampleSources, sample);
             // Story 5.1 part B: a campaign whose only sources are its artifacts has sources too; from Story 5.6 part A
             // one whose only sources are artifacts shared into it as well.
-            boolean hasSources = !sources.isEmpty()
+            boolean hasSources = !sources.isEmpty() || !sampleSources.isEmpty()
                     || settings.on(Tier.CAMPAIGN) && !artifacts.ids(campaign.id()).isEmpty()
                     || settings.on(Tier.SYSTEM) && !artifacts.shared(campaign.id()).isEmpty();
             log.atDebug().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaign.id())
@@ -336,6 +344,67 @@ public class Scopes {
                 .collect(Collectors.toUnmodifiableSet());
     }
 
+    /**
+     * The sample library's reserved owner and system (Story 10.4) when the campaign is a sample one and the library is
+     * set up; empty otherwise, and a sample campaign's system tier then has no source. Runs in the caller's transaction.
+     */
+    private Optional<Library.SampleSource> sampleOf(Library.Campaign campaign) {
+        return campaign.system().sample() ? library.sampleSource() : Optional.empty();
+    }
+
+    /**
+     * {@code read} as the sample library's reserved owner (Story 10.4), in a read-only transaction of its own: the
+     * caller's session stays the asker's, and this one is the reserved owner's alone. The one way scope reads another
+     * owner's rows.
+     */
+    private <T> T sampleReading(UUID sampleOwner, Supplier<T> read) {
+        return OwnerContext.callAsSampleOwner(sampleOwner, () -> {
+            TransactionTemplate template = new TransactionTemplate(transactions.getObject());
+            template.setReadOnly(true);
+            template.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+            return Objects.requireNonNull(template.execute(status -> read.get()), "scope.sample_read");
+        });
+    }
+
+    /** {@link #sampleReading} under the scope's reserved owner; empty (never read) for a scope that has none. */
+    private <T> Optional<T> sampleReading(ResolvedScope scope, Supplier<T> read) {
+        return scope.sampleOwner().map(owner -> sampleReading(owner, read));
+    }
+
+    /**
+     * The record type keys of the campaign's system; for a sample campaign (Story 10.4) also those of the sample
+     * library's system, read under the reserved owner.
+     */
+    private Set<String> recordTypesOf(Library.Campaign campaign, Optional<Library.SampleSource> sample) {
+        Set<String> keys = new HashSet<>(recordTypeKeys.keysOf(campaign.system().id()));
+        sample.ifPresent(source -> keys.addAll(sampleReading(source.ownerId(),
+                () -> recordTypeKeys.keysOf(source.systemId()))));
+        return Set.copyOf(keys);
+    }
+
+    /** How many passages of these sources wait for search, the reserved owner's counted under that owner. */
+    private Indexing indexingOf(List<UUID> sources, List<UUID> sampleSources, Optional<Library.SampleSource> sample) {
+        int remaining = sources.isEmpty() ? 0 : reads.indexing(sources).map(ScopeReads.Indexing::remaining).orElse(0);
+        if (!sampleSources.isEmpty() && sample.isPresent()) {
+            remaining += sampleReading(sample.get().ownerId(), () -> reads.indexing(sampleSources))
+                    .map(ScopeReads.Indexing::remaining).orElse(0);
+        }
+        return remaining == 0 ? null : new Indexing(remaining);
+    }
+
+    /** How many passages of these sources could not be prepared for search, as {@link #indexingOf} counts. */
+    private IndexingFailure failureOf(List<UUID> sources, List<UUID> sampleSources,
+                                      Optional<Library.SampleSource> sample) {
+        Optional<ScopeReads.IndexingFailure> own = sources.isEmpty() ? Optional.empty() : reads.failed(sources);
+        Optional<ScopeReads.IndexingFailure> ofSample = sampleSources.isEmpty() || sample.isEmpty() ? Optional.empty()
+                : sampleReading(sample.get().ownerId(), () -> reads.failed(sampleSources));
+        int passages = own.map(ScopeReads.IndexingFailure::passages).orElse(0)
+                + ofSample.map(ScopeReads.IndexingFailure::passages).orElse(0);
+        boolean retrying = own.map(ScopeReads.IndexingFailure::retrying).orElse(false)
+                || ofSample.map(ScopeReads.IndexingFailure::retrying).orElse(false);
+        return passages == 0 ? null : new IndexingFailure(passages, retrying);
+    }
+
     /** The owner's campaign with this id; {@code request.not_found} (404) for an unknown one or another owner's. */
     private Library.Campaign campaignOf(UUID campaignId) {
         Optional<Library.Campaign> found = campaignId == null ? Optional.empty() : library.campaign(campaignId);
@@ -355,12 +424,18 @@ public class Scopes {
      * never one of the campaign's or its system's. Each oldest first.
      */
     private Map<Tier, List<ScopeReads.ReadySource>> members(Library.Campaign campaign, boolean withOther,
-                                                            boolean campaignOn) {
+                                                            boolean campaignOn, Optional<Library.SampleSource> sample) {
         Map<Tier, List<ScopeReads.ReadySource>> members = new EnumMap<>(Tier.class);
         List<ScopeReads.ReadySource> ofCampaign = reads.readySourcesOfCampaign(campaign.id());
         Set<UUID> inCampaign = new HashSet<>();
         ofCampaign.forEach(source -> inCampaign.add(source.versionId()));
-        List<ScopeReads.ReadySource> ofSystem = reads.readySourcesOfSystem(campaign.system().id()).stream()
+        // Story 10.4: a sample campaign's system tier is the sample library's system, read under its reserved owner (a
+        // sample system holds nothing of the asker's); none while the library is not set up.
+        List<ScopeReads.ReadySource> systemSources = campaign.system().sample()
+                ? sample.map(source -> sampleReading(source.ownerId(), () -> reads.readySourcesOfSystem(source.systemId())))
+                        .orElse(List.of())
+                : reads.readySourcesOfSystem(campaign.system().id());
+        List<ScopeReads.ReadySource> ofSystem = systemSources.stream()
                 .filter(source -> !campaignOn || !inCampaign.contains(source.versionId())).toList();
         Set<UUID> taken = new HashSet<>(inCampaign);
         ofSystem.forEach(source -> taken.add(source.versionId()));
@@ -377,9 +452,10 @@ public class Scopes {
      * The allowed sources of each tier under {@code settings}: a tier switched off has none, and a material switched off
      * is left out.
      */
-    private Map<Tier, List<ScopeReads.ReadySource>> allowed(Library.Campaign campaign, ScopeSettings settings) {
+    private Map<Tier, List<ScopeReads.ReadySource>> allowed(Library.Campaign campaign, ScopeSettings settings,
+                                                            Optional<Library.SampleSource> sample) {
         Map<Tier, List<ScopeReads.ReadySource>> allowed = new EnumMap<>(Tier.class);
-        members(campaign, settings.otherTier(), settings.campaignTier()).forEach((tier, members) ->
+        members(campaign, settings.otherTier(), settings.campaignTier(), sample).forEach((tier, members) ->
                 allowed.put(tier, settings.on(tier)
                         ? members.stream().filter(source -> settings.materialOn(source.materialId())).toList()
                         : List.of()));
@@ -414,7 +490,8 @@ public class Scopes {
         OwnerContext.require();
         return reading(() -> {
             Library.Campaign campaign = campaignOf(campaignId);
-            Map<Tier, List<ScopeReads.ReadySource>> members = members(campaign, true, true);
+            Optional<Library.SampleSource> sample = sampleOf(campaign);
+            Map<Tier, List<ScopeReads.ReadySource>> members = members(campaign, true, true, sample);
             Map<UUID, Tier> tierOf = new LinkedHashMap<>();
             for (Tier tier : Tier.values()) {
                 members.get(tier).forEach(source -> tierOf.putIfAbsent(source.materialId(), tier));
@@ -422,7 +499,16 @@ public class Scopes {
             Comparator<ScopeReads.MaterialLabel> newest = Comparator.comparing(ScopeReads.MaterialLabel::createdAt,
                     Comparator.nullsLast(Comparator.reverseOrder()))
                     .thenComparing(ScopeReads.MaterialLabel::id, Comparator.reverseOrder());
-            return reads.materialLabels(tierOf.keySet()).stream()
+            List<ScopeReads.MaterialLabel> labels = new ArrayList<>(reads.materialLabels(tierOf.keySet()));
+            // Story 10.4: the sample library's materials are named under its reserved owner.
+            sample.ifPresent(source -> {
+                Set<UUID> sampleMaterials = new HashSet<>();
+                members.get(Tier.SYSTEM).forEach(member -> sampleMaterials.add(member.materialId()));
+                if (!sampleMaterials.isEmpty()) {
+                    labels.addAll(sampleReading(source.ownerId(), () -> reads.materialLabels(sampleMaterials)));
+                }
+            });
+            return labels.stream()
                     .sorted(Comparator.comparing((ScopeReads.MaterialLabel label) -> tierOf.get(label.id()))
                             .thenComparing(newest))
                     .map(label -> new Member(label.id(), label.name(), tierOf.get(label.id()))).toList();
@@ -432,15 +518,18 @@ public class Scopes {
     /** Page {@code page} of an allowed source of {@code scope} (Story 3.5: the ground "the current scope"), else empty. */
     Optional<SourcePage> sourcePage(ResolvedScope scope, UUID versionId, int page) {
         requireOwner(scope);
-        return reading(() -> scope.materialOf(versionId)
-                .flatMap(material -> reads.versionPage(material, versionId, page)).map(Scopes::page));
+        Supplier<Optional<SourcePage>> read = () -> scope.materialOf(versionId)
+                .flatMap(material -> reads.versionPage(material, versionId, page)).map(Scopes::page);
+        // Story 10.4: a page of the sample library is read under its reserved owner.
+        return scope.sampleSources().contains(versionId) ? sampleReading(scope, read).orElseThrow() : reading(read);
     }
 
     /** The picture of that page, as {@link #sourcePage} finds it; empty also for a page with no picture. */
     Optional<SourcePicture> sourcePicture(ResolvedScope scope, UUID versionId, int page) {
         requireOwner(scope);
-        return reading(() -> scope.materialOf(versionId)
-                .flatMap(material -> reads.versionPicture(material, versionId, page)).map(Scopes::picture));
+        Supplier<Optional<SourcePicture>> read = () -> scope.materialOf(versionId)
+                .flatMap(material -> reads.versionPicture(material, versionId, page)).map(Scopes::picture);
+        return scope.sampleSources().contains(versionId) ? sampleReading(scope, read).orElseThrow() : reading(read);
     }
 
     private static void requireOwner(ResolvedScope scope) {
@@ -457,8 +546,7 @@ public class Scopes {
         if (!owner.equals(scope.ownerId()) || ids.stream().anyMatch(Objects::isNull)) {
             throw refused(scope, ids.size());
         }
-        Set<UUID> allowed = scope.allowedSources();
-        Optional<List<ScopeReads.Passage>> read = reading(() -> reads.passages(ids, allowed));
+        Optional<List<ScopeReads.Passage>> read = passagesOf(scope, ids);
         if (read.isEmpty()) {
             throw refused(scope, ids.size());
         }
@@ -478,7 +566,8 @@ public class Scopes {
             throw new IllegalStateException("scope.owner_mismatch");
         }
         List<UUID> cited = ids.stream().filter(Objects::nonNull).distinct().toList();
-        List<CitedPlace> places = reading(() -> reads.places(cited, scope.allowedSources())).stream()
+        List<CitedPlace> places = ordered(cited, ofBoth(scope, view -> reads.places(cited, view.allowedSources())),
+                ScopeReads.Place::passageId).stream()
                 .map(place -> new CitedPlace(place.passageId(), place.versionId(), place.materialId(),
                         place.materialName(), place.sectionPath(), place.page(), scope.tierOf(place.versionId())
                         .orElseThrow(() -> new IllegalStateException("scope.tier_missing")))).toList();
@@ -497,7 +586,8 @@ public class Scopes {
         }
         List<UUID> wanted = ids.stream().filter(Objects::nonNull).distinct().toList();
         Set<UUID> allowed = scope.allowedSources();
-        List<ScopedResult> results = wanted.isEmpty() || allowed.isEmpty() ? List.of() : reading(() -> {
+        List<ScopedResult> results = wanted.isEmpty() || allowed.isEmpty() ? List.of() : ordered(wanted, ofBoth(scope,
+                view -> {
             List<ScopeReads.Place> places = reads.places(wanted, allowed);
             // Every place left is a passage of an allowed source still ready, in this transaction: its text reads.
             Map<UUID, ScopeReads.Passage> texts = new HashMap<>();
@@ -508,7 +598,7 @@ public class Scopes {
                     place.materialId(), place.materialName(), place.sectionPath(), place.page(),
                     texts.get(place.passageId()).text(), scope.tierOf(place.versionId())
                     .orElseThrow(() -> new IllegalStateException("scope.tier_missing")))).toList();
-        });
+        }), ScopedResult::passageId);
         log.atInfo().addKeyValue("campaignId", scope.campaignId()).addKeyValue("requested", wanted.size())
                 .addKeyValue("kept", results.size()).addKeyValue("dropped", wanted.size() - results.size())
                 .log("scope.results_read");
@@ -522,7 +612,7 @@ public class Scopes {
         requireOwner(scope);
         List<UUID> wanted = ids.stream().filter(Objects::nonNull).distinct().toList();
         List<ScopedRecord> found = wanted.isEmpty() || scope.allowedSources().isEmpty() ? List.of()
-                : reading(() -> placed(scope, records.located(wanted)));
+                : ordered(wanted, ofBoth(scope, view -> placed(view, records.located(wanted))), ScopedRecord::recordId);
         log.atInfo().addKeyValue("campaignId", scope.campaignId()).addKeyValue("requested", wanted.size())
                 .addKeyValue("records", found.size()).addKeyValue("notRecords", wanted.size() - found.size())
                 .log("scope.records_read");
@@ -557,7 +647,7 @@ public class Scopes {
             return List.of();
         }
         int[] unindexed = {0};
-        List<ScopedRecord> found = reading(() -> {
+        List<ScopedRecord> found = ofBoth(scope, view -> {
             List<ExtractedRecords.Located> named = records.named(allowed, name).stream()
                     .filter(record -> recordType == null || recordType.equals(record.type())).toList();
             List<ScopeReads.RecordRun> runs = reads.unindexedRecordRuns(named.stream()
@@ -565,8 +655,8 @@ public class Scopes {
             Set<UUID> byWorker = Set.copyOf(returned);
             List<ExtractedRecords.Located> indexed = named.stream().filter(record -> byWorker.contains(record.id())
                     || runs.stream().noneMatch(run -> run.covers(record.versionId(), record.firstPage()))).toList();
-            unindexed[0] = named.size() - indexed.size();
-            return placed(scope, indexed);
+            unindexed[0] += named.size() - indexed.size();
+            return placed(view, indexed);
         });
         log.atInfo().addKeyValue("campaignId", scope.campaignId()).addKeyValue("found", found.size())
                 .addKeyValue("unindexed", unindexed[0]).addKeyValue("recordType", loggedType(recordType))
@@ -588,7 +678,7 @@ public class Scopes {
         }
         List<UUID> wanted = ids.stream().distinct().toList();
         Optional<List<ScopedRecordContent>> read = wanted.isEmpty() ? Optional.of(List.of())
-                : reading(() -> contents(scope, wanted, true));
+                : contentsOf(scope, wanted, true);
         if (read.isEmpty()) {
             throw refused(scope, ids.size());
         }
@@ -611,7 +701,7 @@ public class Scopes {
         List<ScopedRecordContent> found = wanted.isEmpty()
                 || scope.allowedSources().isEmpty() && scope.artifacts().isEmpty() && scope.shared().isEmpty()
                 ? List.of()
-                : reading(() -> contents(scope, wanted, false)).orElseThrow();
+                : contentsOf(scope, wanted, false).orElseThrow();
         log.atInfo().addKeyValue("campaignId", scope.campaignId()).addKeyValue("cited", wanted.size())
                 .addKeyValue("kept", found.size()).addKeyValue("dropped", wanted.size() - found.size())
                 .log("scope.cited_records_read");
@@ -635,22 +725,57 @@ public class Scopes {
         Objects.requireNonNull(question, "question");
         requireOwner(scope);
         List<String> spans = TermSpans.of(question);
-        ResolvedTerms resolved = spans.isEmpty() ? ResolvedTerms.NONE : reading(() -> {
-            Library.Campaign campaign = campaignOf(scope.campaignId());
-            TermMatches.Ontological ontology = termMatches.ontology(campaign.system().id(), spans);
-            Set<String> keys = scope.recordTypes();
-            List<String> types = ontology.recordTypes().stream().filter(keys::contains).sorted().toList();
-            List<ScopedRecord> named = scope.allowedSources().isEmpty() || keys.isEmpty() ? List.of()
-                    : termRecords(scope, termMatches.records(scope.allowedSources(), keys, spans, TERM_RECORDS_READ));
-            Set<String> names = new LinkedHashSet<>(ontology.names());
-            named.forEach(record -> names.add(record.name()));
-            return new ResolvedTerms(types, List.copyOf(names), named.stream().map(ScopedRecord::recordId).toList());
-        });
+        ResolvedTerms resolved = spans.isEmpty() ? ResolvedTerms.NONE : termsOf(scope, spans);
         log.atInfo().addKeyValue("campaignId", scope.campaignId()).addKeyValue("spans", spans.size())
                 .addKeyValue("recordTypes", resolved.recordTypes().size())
                 .addKeyValue("names", resolved.names().size()).addKeyValue("records", resolved.records().size())
                 .log("scope.terms_resolved");
         return resolved;
+    }
+
+    /**
+     * {@link #resolveTerms}' reads: the ontology of the campaign's system and the scope's records, and (Story 10.4) for
+     * a sample campaign also the ontology of the sample library's system and its records, read under the reserved owner
+     * apart; the records of both together, campaign tier first, then by id, at most {@value #MAX_TERM_RECORDS}.
+     */
+    private ResolvedTerms termsOf(ResolvedScope scope, List<String> spans) {
+        Set<String> keys = scope.recordTypes();
+        TermsRead own = reading(() -> {
+            Library.Campaign campaign = campaignOf(scope.campaignId());
+            Optional<UUID> sampleSystem = scope.sampleOwner().isEmpty() ? Optional.empty()
+                    : library.sampleSource().map(Library.SampleSource::systemId);
+            return new TermsRead(termMatches.ontology(campaign.system().id(), spans), termRecordsOf(scope, keys, spans),
+                    sampleSystem);
+        });
+        List<String> ontologyNames = new ArrayList<>(own.ontology().names());
+        Set<String> types = new java.util.TreeSet<>(own.ontology().recordTypes());
+        List<ScopedRecord> named = new ArrayList<>(own.records());
+        if (own.sampleSystem().isPresent() && scope.sampleOwner().isPresent()) {
+            ResolvedScope view = scope.sampleView();
+            TermsRead ofSample = sampleReading(scope.sampleOwner().get(), () -> new TermsRead(
+                    termMatches.ontology(own.sampleSystem().get(), spans), termRecordsOf(view, keys, spans),
+                    own.sampleSystem()));
+            ontologyNames.addAll(ofSample.ontology().names());
+            types.addAll(ofSample.ontology().recordTypes());
+            named.addAll(ofSample.records());
+        }
+        List<ScopedRecord> kept = named.stream().sorted(Comparator.comparing(ScopedRecord::tier)
+                .thenComparing(ScopedRecord::recordId)).limit(MAX_TERM_RECORDS).toList();
+        Set<String> names = new LinkedHashSet<>(ontologyNames);
+        kept.forEach(record -> names.add(record.name()));
+        return new ResolvedTerms(types.stream().filter(keys::contains).toList(), List.copyOf(names),
+                kept.stream().map(ScopedRecord::recordId).toList());
+    }
+
+    /** The scope's records whose names match the spans, as {@link #termRecords} places them; in the caller's read. */
+    private List<ScopedRecord> termRecordsOf(ResolvedScope scope, Set<String> keys, List<String> spans) {
+        return scope.allowedSources().isEmpty() || keys.isEmpty() ? List.of()
+                : termRecords(scope, termMatches.records(scope.allowedSources(), keys, spans, TERM_RECORDS_READ));
+    }
+
+    /** One owner's reads for {@link #termsOf}. */
+    private record TermsRead(TermMatches.Ontological ontology, List<ScopedRecord> records,
+                             Optional<UUID> sampleSystem) {
     }
 
     /**
@@ -667,6 +792,96 @@ public class Scopes {
         Map<UUID, String> names = records.names(kept.stream().map(one -> one.record().id()).toList());
         return kept.stream().filter(one -> names.containsKey(one.record().id()))
                 .map(one -> one.scoped(names.get(one.record().id()))).toList();
+    }
+
+    /**
+     * {@code read} of {@code scope} for the asker, in the caller's read transaction or one of its own, then (Story 10.4),
+     * when the scope has sample sources, of {@link ResolvedScope#sampleView} under the sample library's reserved owner,
+     * apart ({@link #sampleReading}): both answers, the asker's first. Every read here answers the owner's rows only, so
+     * the two never overlap.
+     */
+    private <T> List<T> ofBoth(ResolvedScope scope, Function<ResolvedScope, List<T>> read) {
+        List<T> own = reading(() -> read.apply(scope));
+        if (scope.sampleSources().isEmpty()) {
+            return own;
+        }
+        ResolvedScope view = scope.sampleView();
+        List<T> all = new ArrayList<>(own);
+        all.addAll(sampleReading(scope, () -> read.apply(view)).orElseThrow());
+        return List.copyOf(all);
+    }
+
+    /** {@code found} in the order of {@code wanted} (by {@code idOf}), each once; one not wanted is left out. */
+    private static <T> List<T> ordered(List<UUID> wanted, List<T> found, Function<T, UUID> idOf) {
+        Map<UUID, T> byId = new HashMap<>();
+        found.forEach(one -> byId.putIfAbsent(idOf.apply(one), one));
+        return wanted.stream().distinct().map(byId::get).filter(Objects::nonNull).toList();
+    }
+
+    /**
+     * {@link ScopeReads#passages} within {@code scope}: refused (empty) when any id is not a passage of an allowed
+     * source still {@code ready}. With sample sources (Story 10.4), the ids that are the sample library's passages are
+     * found first under the reserved owner (nothing is decrypted), then each owner's passages are read apart, and the
+     * whole read is refused when either is.
+     */
+    private Optional<List<ScopeReads.Passage>> passagesOf(ResolvedScope scope, List<UUID> ids) {
+        Set<UUID> sampleSources = scope.sampleSources();
+        if (sampleSources.isEmpty() || ids.isEmpty()) {
+            Set<UUID> allowed = scope.allowedSources();
+            return reading(() -> reads.passages(ids, allowed));
+        }
+        List<UUID> distinct = ids.stream().distinct().toList();
+        Set<UUID> ofSample = sampleReading(scope, () -> reads.places(distinct, sampleSources)).orElseThrow().stream()
+                .map(ScopeReads.Place::passageId).collect(Collectors.toSet());
+        List<UUID> own = distinct.stream().filter(id -> !ofSample.contains(id)).toList();
+        List<UUID> sample = distinct.stream().filter(ofSample::contains).toList();
+        Set<UUID> ownSources = scope.ownSources();
+        Optional<List<ScopeReads.Passage>> ownRead = own.isEmpty() ? Optional.of(List.of())
+                : reading(() -> reads.passages(own, ownSources));
+        if (ownRead.isEmpty()) {
+            return Optional.empty();
+        }
+        Optional<List<ScopeReads.Passage>> sampleRead = sample.isEmpty() ? Optional.of(List.of())
+                : sampleReading(scope, () -> reads.passages(sample, sampleSources)).orElseThrow();
+        if (sampleRead.isEmpty()) {
+            return Optional.empty();
+        }
+        List<ScopeReads.Passage> all = new ArrayList<>(ownRead.get());
+        all.addAll(sampleRead.get());
+        return Optional.of(ordered(distinct, all, ScopeReads.Passage::id));
+    }
+
+    /**
+     * {@link #contents} within {@code scope}. With sample sources (Story 10.4), the ids that are the sample library's
+     * records are found first under the reserved owner, then each owner's records are read apart ({@link
+     * ResolvedScope#sampleView} for the reserved owner's); with {@code refuse}, empty when either read is. An override
+     * marks only the asker's records.
+     */
+    private Optional<List<ScopedRecordContent>> contentsOf(ResolvedScope scope, List<UUID> wanted, boolean refuse) {
+        Set<UUID> sampleSources = scope.sampleSources();
+        if (sampleSources.isEmpty()) {
+            return reading(() -> contents(scope, wanted, refuse));
+        }
+        ExtractedRecords.Reach reach = refuse ? ExtractedRecords.Reach.ALL : ExtractedRecords.Reach.LIVE;
+        Set<UUID> ofSample = sampleReading(scope, () -> records.located(wanted, reach)).orElseThrow().stream()
+                .filter(record -> sampleSources.contains(record.versionId())).map(ExtractedRecords.Located::id)
+                .collect(Collectors.toSet());
+        List<UUID> own = wanted.stream().filter(id -> !ofSample.contains(id)).toList();
+        List<UUID> sample = wanted.stream().filter(ofSample::contains).toList();
+        Optional<List<ScopedRecordContent>> ownRead = own.isEmpty() ? Optional.of(List.of())
+                : reading(() -> contents(scope, own, refuse));
+        if (ownRead.isEmpty()) {
+            return Optional.empty();
+        }
+        ResolvedScope view = scope.sampleView();
+        Optional<List<ScopedRecordContent>> sampleRead = sample.isEmpty() ? Optional.of(List.of())
+                : sampleReading(scope, () -> contents(view, sample, refuse)).orElseThrow();
+        if (sampleRead.isEmpty()) {
+            return Optional.empty();
+        }
+        List<ScopedRecordContent> all = new ArrayList<>(ownRead.get());
+        all.addAll(sampleRead.get());
+        return Optional.of(ordered(wanted, all, content -> content.record().recordId()));
     }
 
     /**
@@ -866,7 +1081,19 @@ public class Scopes {
     public Set<UUID> removedVersions(Set<UUID> versionIds) {
         Objects.requireNonNull(versionIds, "versionIds");
         OwnerContext.require();
-        return versionIds.isEmpty() ? Set.of() : reading(() -> reads.removedVersions(versionIds));
+        if (versionIds.isEmpty()) {
+            return Set.of();
+        }
+        Set<UUID> removed = reading(() -> reads.removedVersions(versionIds));
+        // Story 10.4: a version of the sample library is the reserved owner's; it is removed only when it is for that
+        // owner too.
+        Optional<UUID> sampleOwner = removed.isEmpty() ? Optional.empty()
+                : reading(library::sampleSource).map(Library.SampleSource::ownerId);
+        if (sampleOwner.isEmpty()) {
+            return removed;
+        }
+        Set<UUID> ofSample = sampleReading(sampleOwner.get(), () -> reads.removedVersions(removed));
+        return removed.stream().filter(ofSample::contains).collect(Collectors.toUnmodifiableSet());
     }
 
     /** Page {@code page} of a cited version of the owner's campaign, as the class says. */
@@ -874,6 +1101,11 @@ public class Scopes {
         OwnerContext.require();
         Optional<SourcePage> served = reading(() -> ofCampaign(campaignId)
                 ? reads.versionPage(materialId, versionId, page).map(Scopes::page) : Optional.<SourcePage>empty());
+        if (served.isEmpty()) {
+            // Story 10.4: a sample campaign's reference to the sample library is read under the reserved owner.
+            served = sampleOwnerOf(campaignId).flatMap(owner -> sampleReading(owner,
+                    () -> reads.versionPage(materialId, versionId, page).map(Scopes::page)));
+        }
         log.atInfo().addKeyValue("campaignId", campaignId).addKeyValue("versionId", versionId)
                 .addKeyValue("page", page).addKeyValue("served", served.isPresent()).log("scope.reference_page");
         return served;
@@ -882,9 +1114,17 @@ public class Scopes {
     /** The picture of that page, as {@link #referencePage} finds it; empty also for a page with no picture. */
     public Optional<SourcePicture> referencePicture(UUID campaignId, UUID materialId, UUID versionId, int page) {
         OwnerContext.require();
-        return reading(() -> ofCampaign(campaignId)
+        Optional<SourcePicture> served = reading(() -> ofCampaign(campaignId)
                 ? reads.versionPicture(materialId, versionId, page).map(Scopes::picture)
                 : Optional.<SourcePicture>empty());
+        return served.isPresent() ? served : sampleOwnerOf(campaignId).flatMap(owner -> sampleReading(owner,
+                () -> reads.versionPicture(materialId, versionId, page).map(Scopes::picture)));
+    }
+
+    /** The sample library's reserved owner when the owner's campaign {@code campaignId} is a sample one (Story 10.4). */
+    private Optional<UUID> sampleOwnerOf(UUID campaignId) {
+        return campaignId == null ? Optional.empty() : reading(() -> library.campaign(campaignId)
+                .flatMap(this::sampleOf).map(Library.SampleSource::ownerId));
     }
 
     private boolean ofCampaign(UUID campaignId) {
@@ -953,6 +1193,10 @@ public class Scopes {
             }
             Map<String, String> byKey = new HashMap<>();
             recordTypeKeys.named(campaign.get().system().id()).forEach(type -> byKey.put(type.key(), type.name()));
+            // Story 10.4: a sample campaign also has the sample library's system's types, read under its owner.
+            sampleOf(campaign.get()).ifPresent(source -> sampleReading(source.ownerId(),
+                    () -> recordTypeKeys.named(source.systemId())).forEach(type -> byKey.putIfAbsent(type.key(),
+                    type.name())));
             Map<String, String> named = new LinkedHashMap<>();
             keys.stream().filter(byKey::containsKey).forEach(key -> named.put(key, byKey.get(key)));
             return java.util.Collections.unmodifiableMap(named);
@@ -966,7 +1210,7 @@ public class Scopes {
      */
     public Set<String> recordTypeKeys(UUID campaignId) {
         return reading(() -> (campaignId == null ? Optional.<Library.Campaign>empty() : library.campaign(campaignId))
-                .map(campaign -> recordTypeKeys.keysOf(campaign.system().id())).orElse(Set.of()));
+                .map(campaign -> recordTypesOf(campaign, sampleOf(campaign))).orElse(Set.of()));
     }
 
     /** A record type key as a log line may carry it: a core key as it is, any other as {@code approved}. */
@@ -1085,6 +1329,18 @@ public class Scopes {
             }
             ArrayNode pending = entry.putArray("pending");
             scope.pending(tier).stream().limit(MAX_PENDING).forEach(id -> pending.add(id.toString()));
+            // Story 10.4 (internal contract 1.32.0): a tier whose sources another owner holds names that owner and its
+            // token key; the worker reads it under them.
+            UUID tierOwner = scope.ownerOf(tier);
+            if (!tierOwner.equals(scope.ownerId())) {
+                entry.put("owner", tierOwner.toString());
+                byte[] tierKey = vault.ownerTokenKey(tierOwner);
+                try {
+                    entry.put("tokenKey", Base64.getEncoder().encodeToString(tierKey));
+                } finally {
+                    Arrays.fill(tierKey, (byte) 0);
+                }
+            }
         }
         byte[] key = vault.ownerTokenKey(scope.ownerId());
         try {

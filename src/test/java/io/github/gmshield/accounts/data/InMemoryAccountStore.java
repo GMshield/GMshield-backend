@@ -21,6 +21,9 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  */
 public class InMemoryAccountStore implements AccountStore {
 
+    /** Story 10.4: the sample library's reserved account, which no list, look-up by address or mailing reaches. */
+    static final String RESERVED = "reserved";
+
     public final Map<UUID, AccountRow> rows = new ConcurrentHashMap<>();
     /**
      * An email fingerprint whose next lookup answers nothing, as when another sign-up of the address commits between
@@ -33,13 +36,15 @@ public class InMemoryAccountStore implements AccountStore {
         // A password account's null Google fingerprint matches no row, as in SQL.
         boolean identity = rows.containsKey(row.id()) || (row.googleIdFingerprint() != null && rows.values().stream()
                 .anyMatch(other -> Arrays.equals(other.googleIdFingerprint(), row.googleIdFingerprint())));
-        if (identity) {
+        if (identity || RESERVED.equals(row.tier())
+                && rows.values().stream().anyMatch(other -> RESERVED.equals(other.tier()))) {
             return Insert.IDENTITY_EXISTS;
         }
         // The partial unique index: one password account (no Google id) per email fingerprint; reported before a taken
         // username, as JdbcAccountStore does.
-        if (row.googleIdFingerprint() == null && rows.values().stream().anyMatch(other -> other.googleIdFingerprint() == null
-                && Arrays.equals(other.emailFingerprint(), row.emailFingerprint()))) {
+        if (row.googleIdFingerprint() == null && !RESERVED.equals(row.tier()) && rows.values().stream()
+                .anyMatch(other -> other.googleIdFingerprint() == null && !RESERVED.equals(other.tier())
+                        && Arrays.equals(other.emailFingerprint(), row.emailFingerprint()))) {
             return Insert.EMAIL_TAKEN;
         }
         if (usernameTaken(row.usernameFingerprint())) {
@@ -82,8 +87,8 @@ public class InMemoryAccountStore implements AccountStore {
             hideNextEmailLookup = null;
             return List.of();
         }
-        List<AccountRow> found = rows.values().stream().filter(row -> Arrays.equals(row.emailFingerprint(), fingerprint))
-                .toList();
+        List<AccountRow> found = rows.values().stream().filter(row -> Arrays.equals(row.emailFingerprint(), fingerprint)
+                && !RESERVED.equals(row.tier())).toList();
         Runnable after = afterNextEmailLookup;
         if (after != null) {
             afterNextEmailLookup = null;
@@ -94,8 +99,8 @@ public class InMemoryAccountStore implements AccountStore {
 
     @Override
     public Optional<AccountRow> findByUsernameFingerprint(byte[] usernameFingerprint) {
-        return rows.values().stream().filter(row -> Arrays.equals(row.usernameFingerprint(), usernameFingerprint))
-                .findFirst();
+        return rows.values().stream().filter(row -> Arrays.equals(row.usernameFingerprint(), usernameFingerprint)
+                && !RESERVED.equals(row.tier())).findFirst();
     }
 
     @Override
@@ -226,7 +231,8 @@ public class InMemoryAccountStore implements AccountStore {
 
     private Stream<AccountRow> matching(UUID id, String tier, String state) {
         return rows.values().stream().filter(row -> (id == null || row.id().equals(id))
-                && (tier == null || row.tier().equals(tier)) && (state == null || row.state().equals(state)));
+                && (tier == null || row.tier().equals(tier)) && (state == null || row.state().equals(state))
+                && !RESERVED.equals(row.tier()));
     }
 
     @Override
@@ -304,7 +310,7 @@ public class InMemoryAccountStore implements AccountStore {
     private Stream<AccountRow> recipients(UUID after, UUID upTo) {
         return rows.values().stream()
                 .filter(row -> (after == null || UUID_ORDER.compare(row.id(), after) > 0)
-                        && UUID_ORDER.compare(row.id(), upTo) <= 0 && row.confirmed()
+                        && UUID_ORDER.compare(row.id(), upTo) <= 0 && row.confirmed() && !RESERVED.equals(row.tier())
                         && ("active".equals(row.state()) || "blocked".equals(row.state())))
                 .sorted(Comparator.comparing(AccountRow::id, UUID_ORDER));
     }

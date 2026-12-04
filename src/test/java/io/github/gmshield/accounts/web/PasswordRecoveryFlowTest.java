@@ -12,6 +12,7 @@ import io.github.gmshield.accounts.data.InMemoryRecoveryStore;
 import io.github.gmshield.accounts.data.InMemorySessionStore;
 import io.github.gmshield.accounts.service.MailTransport;
 import io.github.gmshield.accounts.service.OutgoingMail;
+import io.github.gmshield.accounts.service.ReservedAccount;
 import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.audit.data.AuditRow;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
@@ -88,6 +89,9 @@ class PasswordRecoveryFlowTest {
 
     @Autowired
     private Vault vault;
+
+    @Autowired
+    private ReservedAccount reservedAccount;
 
     private final HttpClient client = HttpClient.newHttpClient();
     private final ListAppender<ILoggingEvent> logged = new ListAppender<>();
@@ -277,6 +281,53 @@ class PasswordRecoveryFlowTest {
         }
         assertThat(answers).containsOnly("202");
         assertThat(recoveries.values).hasSize(links);
+    }
+
+    @Test
+    void theSampleLibrarysReservedAccountIsNeitherSignedInAsNorRecoveredAnswersAsAnUnknownOne() throws Exception {
+        // Story 10.4: the reserved account has no credential, and every look-up by username or address leaves it out.
+        String reservedName = "gmshield-exemplo";
+        String reservedAddress = "biblioteca-exemplo@gmshield.invalid";
+        credentials.add(reservedName);
+        credentials.add(reservedAddress);
+        UUID reserved = reservedAccount.ensure();
+        AccountRow row = accounts.findById(reserved).orElseThrow();
+        assertThat(row.passwordHash()).isNull();
+        assertThat(row.googleId()).isNull();
+        String unknownName = username("ninguem");
+        String unknownAddress = address("ninguem");
+
+        // A password sign-in with its username, or its address, answers as for an account that does not exist.
+        String unknown = refusal(signIn(unknownName, PHRASE));
+        assertThat(refusal(signIn(reservedName, PHRASE))).isEqualTo(unknown);
+        assertThat(refusal(signIn(reservedAddress, PHRASE))).isEqualTo(refusal(signIn(unknownAddress, PHRASE)))
+                .isEqualTo(unknown);
+        assertThat(refusal(signIn(reservedName.toUpperCase(Locale.ROOT), PHRASE))).isEqualTo(unknown);
+
+        // A recovery request for its address answers as for an unknown address, and nothing is mailed or kept.
+        int links = recoveries.values.size();
+        HttpResponse<String> forUnknown = request(unknownAddress, "pt-BR");
+        HttpResponse<String> forReserved = request(reservedAddress, "pt-BR");
+        assertThat(forReserved.statusCode()).isEqualTo(forUnknown.statusCode()).isEqualTo(202);
+        assertThat(forReserved.body()).isEqualTo(forUnknown.body()).isEmpty();
+        assertThat(outboxStatus(reservedAddress)).isEqualTo(404);
+        assertThat(outboxStatus(unknownAddress)).isEqualTo(404);
+        assertThat(recoveries.values).hasSize(links);
+        assertThat(sessions.accountSets.keySet()).noneMatch(key -> key.contains(reserved.toString()));
+    }
+
+    /** A refusal as the frontend reads it: its status, code and params (the trace id differs from call to call). */
+    private static String refusal(HttpResponse<String> response) {
+        JsonNode body = json(response);
+        return response.statusCode() + " " + body.path("code").asString() + " " + body.path("params");
+    }
+
+    /** The status of the test outbox's answer for {@code email}: 404 when nothing was ever mailed to it. */
+    private int outboxStatus(String email) throws Exception {
+        return client.send(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + TestModeMailController.LATEST
+                        + "?to=" + URLEncoder.encode(email, StandardCharsets.UTF_8)))
+                .header("Authorization", "Bearer " + SignInFlowTest.CREDENTIAL).GET().build(),
+                HttpResponse.BodyHandlers.ofString()).statusCode();
     }
 
     @Test

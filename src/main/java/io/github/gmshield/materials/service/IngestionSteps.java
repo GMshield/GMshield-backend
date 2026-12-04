@@ -42,6 +42,7 @@ import java.util.regex.Pattern;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionSynchronization;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
@@ -228,11 +229,13 @@ public class IngestionSteps implements JobHandler, IngestionStart {
     private final UsageLimits limits;
     private final AbuseEvents events;
     private final ObjectProvider<Clock> clock;
+    private final ApplicationEventPublisher publisher;
 
     IngestionSteps(Jobs jobs, MaterialStore materials, UploadStorage uploads, FileStore files, IngestionSettings settings,
                    Vault vault, ExtractedRecords records, OntologyProposals proposals, RecordTypeKeys recordTypes,
                    Library library, UsageLimits limits, AbuseEvents events,
-                   ObjectProvider<Clock> clock) {
+                   ObjectProvider<Clock> clock, ApplicationEventPublisher publisher) {
+        this.publisher = publisher;
         this.events = events;
         this.limits = limits;
         this.jobs = jobs;
@@ -1306,6 +1309,10 @@ public class IngestionSteps implements JobHandler, IngestionStart {
             materials.changeVersionState(versionId, NEEDS_REVIEW, now);
             log.atInfo().addKeyValue("versionId", versionId).addKeyValue("jobId", job.id()).addKeyValue("pageTotal", total)
                     .log("ingestion.needs_review");
+            // Story 10.4: a version of a file the sample library's setup took in is accepted on review.
+            materials.findVersion(versionId).map(VersionRow::materialId).filter(library::sampleFileMaterial)
+                    .ifPresent(materialId -> publisher.publishEvent(new SampleReviewReached(job.ownerId(), materialId,
+                            versionId)));
             return;
         }
         for (StepRow held : unended) {

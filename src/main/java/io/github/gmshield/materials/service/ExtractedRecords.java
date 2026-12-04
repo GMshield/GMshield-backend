@@ -103,6 +103,21 @@ public interface ExtractedRecords {
     /** How many records each of these versions' records has by core type key; a type with none is left out. */
     Map<String, Long> countsByType(Collection<UUID> versionIds);
 
+    /** A live record as a list shows it (Story 10.4: the sample library's records): its id, version, type, page, name. */
+    @NamedInterface("service")
+    record Listed(UUID id, UUID versionId, String type, int firstPage, String name) {
+        @Override
+        public String toString() {
+            return "Listed[id=" + id + ", versionId=" + versionId + ", type=" + type + ", firstPage=" + firstPage + "]";
+        }
+    }
+
+    /**
+     * Every live record of the owner's versions with these ids whose type key is {@code type} (Story 10.4), its name
+     * decrypted, in no particular order (the caller sorts them by name).
+     */
+    List<Listed> ofType(Collection<UUID> versionIds, String type);
+
     /**
      * The first page of each of the version's records, one entry per record, by first page then ordinal (how the index
      * cuts its records runs, Story 4.2 part B); empty for a version with none.

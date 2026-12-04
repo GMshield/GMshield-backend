@@ -26,12 +26,16 @@ class JdbcAccountStore implements AccountStore {
             + " email_fingerprint, username, username_fingerprint, password_hash, terms_version, terms_accepted_at, seal_version,"
             + " seal, language, theme";
     private static final String COLUMNS = FIELDS + " from account ";
-    /** The accounts of the list (Story 9.5), each filter off when null. */
+    /** Story 10.4: the sample library's reserved account, which no list, look-up by address or mailing reaches. */
+    private static final String NOT_RESERVED = "tier <> 'reserved'";
+    /** The accounts of the list (Story 9.5), each filter off when null; never the reserved account (Story 10.4). */
     private static final String MATCHING = " from account where (cast(:id as uuid) is null or id = :id)"
-            + " and (cast(:tier as text) is null or tier = :tier) and (cast(:state as text) is null or state = :state)";
+            + " and (cast(:tier as text) is null or tier = :tier) and (cast(:state as text) is null or state = :state)"
+            + " and " + NOT_RESERVED;
 
     /** The recipients of an incident notice (Story 10.3), as stored, up to {@code :upTo}. */
-    private static final String RECIPIENTS = "id <= :upTo and confirmed and state in ('active', 'blocked')";
+    private static final String RECIPIENTS = "id <= :upTo and confirmed and state in ('active', 'blocked') and "
+            + NOT_RESERVED;
 
     /** The lock of tier changes ({@code pg_advisory_xact_lock(int, int)}): the story's number, and one lock. */
     private static final int TIER_LOCK_SPACE = 9001;
@@ -82,7 +86,8 @@ class JdbcAccountStore implements AccountStore {
         // A password row whose address has a password account is EMAIL_TAKEN even when its username is taken too: the
         // same form sent twice answers as a known address, not as a taken username.
         if (row.googleIdFingerprint() == null && Boolean.TRUE.equals(jdbc.getObject()
-                .sql("select exists (select 1 from account where email_fingerprint = :fingerprint and google_id is null)")
+                .sql("select exists (select 1 from account where email_fingerprint = :fingerprint and google_id is null"
+                        + " and " + NOT_RESERVED + ")")
                 .param("fingerprint", row.emailFingerprint())
                 .query(Boolean.class).single())) {
             return Insert.EMAIL_TAKEN;
@@ -92,7 +97,8 @@ class JdbcAccountStore implements AccountStore {
 
     @Override
     public List<AccountRow> findByEmailFingerprint(byte[] fingerprint) {
-        return jdbc.getObject().sql(COLUMNS + "where email_fingerprint = :fingerprint order by created_at, id")
+        return jdbc.getObject().sql(COLUMNS + "where email_fingerprint = :fingerprint and " + NOT_RESERVED
+                        + " order by created_at, id")
                 .param("fingerprint", fingerprint)
                 .query(JdbcAccountStore::row)
                 .list();
@@ -100,7 +106,7 @@ class JdbcAccountStore implements AccountStore {
 
     @Override
     public Optional<AccountRow> findByUsernameFingerprint(byte[] usernameFingerprint) {
-        return jdbc.getObject().sql(COLUMNS + "where username_fingerprint = :fingerprint")
+        return jdbc.getObject().sql(COLUMNS + "where username_fingerprint = :fingerprint and " + NOT_RESERVED)
                 .param("fingerprint", usernameFingerprint)
                 .query(JdbcAccountStore::row)
                 .optional();

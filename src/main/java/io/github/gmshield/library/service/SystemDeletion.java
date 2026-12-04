@@ -1,5 +1,6 @@
 package io.github.gmshield.library.service;
 
+import io.github.gmshield.library.data.CampaignRow;
 import io.github.gmshield.library.data.DeletionRow;
 import io.github.gmshield.library.data.DeletionStore;
 import io.github.gmshield.library.data.LibraryOwnerRows;
@@ -323,10 +324,17 @@ public class SystemDeletion {
     /**
      * Starts the deletion of the owner's campaign {@code campaignId} (Story 3.2 part B), as the class says: archived,
      * current or last, it goes; the current campaign then falls back by itself. False (nothing changes) for an unknown
-     * campaign, another owner's, one already deleting or one of a deleting system.
+     * campaign, another owner's, one already deleting or one of a deleting system. From Story 10.4 a sample campaign's
+     * delete is its stand-in system's ({@link #delete}): only the owner's conversations and that system go.
      */
     public boolean deleteCampaign(UUID campaignId) {
         UUID owner = OwnerContext.require();
+        // Story 10.4: a sample campaign goes with its stand-in system, which holds nothing else of the owner's.
+        Optional<UUID> sampleSystem = reading(() -> store.findCampaign(campaignId).filter(CampaignRow::sample)
+                .map(CampaignRow::systemId));
+        if (sampleSystem.isPresent()) {
+            return delete(sampleSystem.get());
+        }
         Instant now = now();
         Optional<DeletionRow> started = writing(() -> {
             if (!store.markCampaignDeleting(campaignId, now)) {

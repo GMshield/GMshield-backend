@@ -245,7 +245,8 @@ public class UsageLimits {
     private static boolean limited(Account account) {
         return switch (account.tier()) {
             case Account.TIER_ORDINARY -> true;
-            case Account.TIER_ALLOWLISTED -> false;
+            // Story 10.4: the sample library's reserved account counts against no user.
+            case Account.TIER_ALLOWLISTED, Account.TIER_RESERVED -> false;
             default -> throw LimitProblems.accountUnreadable();
         };
     }
