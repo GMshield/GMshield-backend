@@ -572,7 +572,8 @@ and nothing else).
     that still exists and is not `deleting` (a restore brought it back) `deleting` again with its deletion recorded, as
     at a confirmation (`account.deletion_replayed`). A pending line alone is skipped while its account is `active` (its
     confirmation never committed) and completed with its `confirmed` line once the account is found `deleting` or gone.
-    Outside test mode the backend refuses to start when the folder cannot be written; test mode writes under `/tmp`.
+    Outside test mode the backend refuses to start when the folder cannot be written; test mode writes it under
+    `/var/lib/gmshield/ledger` too (`application-test-mode.yaml`), where the pipeline mounts the staging copy's volume.
   - **Worker**: `index.owner_removal` deletes every point whose `owner` matches (worker README); the worker ships first.
   - Lines `account.deleting`, `account.deletion_requested`, `account.deletion_refused`, `account.removed`,
     `account.ledger_appended`, `account.ledger_replayed`, `account.ledger_pending_skipped`,
@@ -3332,7 +3333,7 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_REDIS_USERNAME` | Redis account (required; `backend` in production) |
 | `GMSHIELD_REDIS_PASSWORD` | Redis password (required, secret) |
 | `GMSHIELD_REDIS_TLS` | `true` (default): TLS verified, chain and host name, against `/run/gmshield/certs/ca.crt`; `false` only in the development setup |
-| `GMSHIELD_VAULT_MASTER_KEY` | 32 random bytes in Base64 (required, secret): wraps every data key. Losing or changing it loses every stored value; no off-server copy exists until Epic 10 |
+| `GMSHIELD_VAULT_MASTER_KEY` | 32 random bytes in Base64 (required, secret): wraps every data key. Losing or changing it loses every stored value; keep a copy off the server (Story 10.6 part B: `INFRASTRUCTURE.md`, "Key copy"): no backup can be read without it |
 | `GMSHIELD_VAULT_INDEX_KEY` | 32 random bytes in Base64 (required, secret, different from the master key): source of the fingerprint and token-hash subkeys |
 | `GMSHIELD_FILES_DIR` | the encrypted file store (default `/var/lib/gmshield/files`, where the pipeline mounts the volume `gmshield-backend-files`) |
 | `GMSHIELD_LEDGER_DIR` | the list of deleted accounts kept outside the backups (Story 8.7; default `/var/lib/gmshield/ledger`, where the pipeline mounts the volume `gmshield-backend-ledger`); outside test mode the backend refuses to start when it cannot write there |
@@ -3387,6 +3388,7 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_GUARD_MAILS_PER_DAY` | mails sent in a rolling 24 h before the requests that mail are refused (default `400`, at most 2000; Gmail allows about 500) |
 | `GMSHIELD_GUARD_INCIDENT_MAILS_PER_DAY` | the incident notices' share of that total: their mails wait while the rolling 24 h hold this many mails (default `300`, from 1 to `GMSHIELD_GUARD_MAILS_PER_DAY`) |
 | `GMSHIELD_MODE` | unset, or `test` |
+| `GMSHIELD_RESTORE_CHECK` | the restore check (Story 10.6 part B; outside test mode only, else `setting.invalid` with `GMSHIELD_MODE`): the absolute path of a restored backup's manifest. Set, the backend checks the restored data once and exits (see "Restore check") |
 
 `GMSHIELD_MODE=test` is set only by the pipeline, never in `.gmshield/pipeline.toml`. It uses
 built-in throwaway settings and needs no internet: PostgreSQL at `postgres:5432`, database and
@@ -3406,6 +3408,55 @@ credential in test mode is the fixed, public `gmshield-test-mode-worker-credenti
 worker's test mode also uses. In both modes the
 session timings must be positive with overlap < renew-after < idle ≤ absolute, else `setting.invalid`
 names all four (or only the unreadable ones).
+
+## Restore check
+
+Story 10.6 part B (AD-30, NFR-13): GMshield-pipeline's nightly restore test restores the newest backup into a
+throwaway Postgres and file store, and starts this image there with production's vault keys and
+`GMSHIELD_RESTORE_CHECK=<manifest path>`; the other settings are the throwaway's or dummies (Google, the public
+URL, the two credentials). One setting selects the mode:
+
+- It starts as any start does, Flyway and the ledger's replay at ready included (`AccountDeletion.replay`, with a
+  copy of production's ledger file), but with no HTTP listener (`GmshieldApplication` sets no web server) and with
+  every schedule and fill at start off (`application-restore-check.yaml`; `RestoreCheckProfileTest` fails when a new
+  `gmshield.*.enabled` switch is missing there). Test mode refuses it: its vault keys are random.
+- Then `administration.service.RestoreCheck` runs once and the process exits. The checks do not stop at the first
+  failure, and the first failing one, in this order, gives the exit status. Two are skipped when what they need is
+  missing: with an unreadable manifest (71), the sample and count checks (the read-back and its decryption still run);
+  when the read-back throws (73), the sample and count checks. The ledger check always runs. An exception or error
+  anywhere after the start (the check itself, the context's close) also ends in 70 with its line:
+
+| Exit | Code | Fails when |
+|---|---|---|
+| 0 | | every check passed: line `restore_check.passed` |
+| 70 | `start_failed` | the application did not start (a Flyway error among others), or anything threw after the start; `errorType` names the exception's or error's class |
+| 71 | `manifest_invalid` | the manifest is missing, larger than 64 KiB, or not `{"version": 1, "sample": ...}` |
+| 72 | `sample_missing` | the manifest's `sample` is null (the backup was taken before the sample library was set up), the manifest counts no passage and no file piece (an empty library proves nothing), or the copy has no sample library |
+| 73 | `decrypt_failed` | a passage (text or place) or a piece of a stored file of the sample library does not decrypt, or is missing; also when the library cannot be read at all (a database or query error: `errorTypes` names its class) |
+| 74 | `count_mismatch` | the passages, the file pieces or the reserved owner (and system, when given) differ from the manifest's |
+| 75 | `replay_missing` | an account the ledger confirms is neither `deleting` nor gone after the replay, or the ledger cannot be read |
+| 78 | | the settings refused the start, as any start (`startup.refused`) |
+
+- **The read** (`SampleLibraryReadBack`, a port of `administration` that `materials` implements as
+  `SampleLibraryDecryption`): as the reserved owner, every passage of the owner by id, 500 at a time, its text and its
+  place decrypted under their bindings; then every piece of every stored file: each `version_file` and each `complete`
+  `upload` of the owner (`OwnerContents`), read and decrypted by `FileStore.readPiece`. Each plaintext is dropped at
+  once; a failure is counted, never thrown. GMshield-pipeline's backup writes the manifest's counts with the same
+  definitions: `count(*)` of `passage` and the sum of `piece_count` over those two tables, for the owner of
+  `sample_library` (`RestoreCheckIntegrationTest.PIPELINE_SAMPLE_SQL` holds the pipeline's exact query and checks it
+  against the read-back's counts).
+- **The manifest** (written by the backup, restored with the files): `{"version": 1, "createdAt": ..., "backendImage":
+  ..., "sample": {"ownerId", "systemId", "passages", "filePieces"} | null}`; other keys are ignored.
+- **The line**: one `restore_check.passed` (info) or `restore_check.failed` (error) with `code` and `codes`, the
+  manifest's and the copy's owner, system and counts, the failures' counts, `firstFailedId` (a passage or file id),
+  `ledgerConfirmed`, `replayMissing` and at most 10 `replayMissingIds`, `errorTypes`, and `seconds`: ids, counts and
+  codes only, never a name, an address or any content. The vault logs each failed decryption as
+  `vault.integrity_failed` with ids.
+- Tests: `RestoreCheckTest` (every row with stand-ins, the manifest's forms), `StartupSettingsTest` and
+  `GmshieldApplicationTest` (the setting, its profile, no web server, the start-failed status), and on PostgreSQL
+  `RestoreCheckIntegrationTest` (the profile without web server or schedule, the read-back that matches the
+  pipeline's count query, pages of 2 passages, a moved passage text and a missing piece, no sample library) and `AccountDeletionIntegrationTest` (the ledger check before and
+  after the replay).
 
 ## Build and start
 

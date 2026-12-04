@@ -7,6 +7,8 @@ import io.github.gmshield.shared.service.OwnerContext;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
@@ -236,6 +238,34 @@ public class AccountDeletion implements AccountRemoval {
         log.atInfo().addKeyValue("accountId", accountId).addKeyValue("sessionsEnded", ended)
                 .log("account.deletion_replayed");
         return true;
+    }
+
+    /** What {@link #ledgerApplied} found: how many accounts the ledger confirms, and those still neither deleting nor gone. */
+    public record LedgerCheck(int confirmed, List<UUID> notApplied) {
+        public LedgerCheck {
+            notApplied = List.copyOf(notApplied);
+        }
+    }
+
+    /**
+     * The restore check (Story 10.6 part B): whether every account the ledger confirms is {@code deleting} or gone, as
+     * the replay at start leaves them. Reads the stored state only, so an account whose seal fails (one the replay could
+     * not open) counts by its row. Reads only; a ledger that cannot be read throws.
+     */
+    public LedgerCheck ledgerApplied() {
+        int confirmed = 0;
+        List<UUID> notApplied = new ArrayList<>();
+        for (DeletionLedger.Entry entry : ledger.entries()) {
+            if (!entry.confirmed()) {
+                continue;
+            }
+            confirmed++;
+            Optional<String> state = accounts.storedState(entry.accountId());
+            if (state.isPresent() && !Account.STATE_DELETING.equals(state.get())) {
+                notApplied.add(entry.accountId());
+            }
+        }
+        return new LedgerCheck(confirmed, notApplied);
     }
 
     @Override

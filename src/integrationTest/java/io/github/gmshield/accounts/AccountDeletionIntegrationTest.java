@@ -63,7 +63,8 @@ import tools.jackson.databind.node.JsonNodeFactory;
  * running ingestion job, a conversation, an artifact, a stored roll, a ready export, a usage row) until no row of the
  * owner is left in any table with an {@code owner_id}, no file, session or key, and no account; a sign-up of the same
  * username and address right after the confirmation; the pass stopped and run again (no second index job), the index
- * job failing (a new one, and the key stays until one is done); the ledger's replay of a restored account; and another
+ * job failing (a new one, and the key stays until one is done); the ledger's replay of a restored account (and the restore
+ * check's look at it, Story 10.6 part B); and another
  * account untouched throughout. The worker is played through {@link JobClaims}.
  */
 @SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
@@ -278,8 +279,11 @@ class AccountDeletionIntegrationTest {
         ledger.pending(restored.id(), Instant.now());
         ledger.confirmed(restored.id(), Instant.now());
         ledger.pending(rolledBack.id(), Instant.now());
+        // The restore check (Story 10.6 part B) finds the confirmed account still active before the replay.
+        assertThat(accountDeletion.ledgerApplied().notApplied()).contains(restored.id()).doesNotContain(rolledBack.id());
 
         assertThat(accountDeletion.replay()).isGreaterThanOrEqualTo(1);
+        assertThat(accountDeletion.ledgerApplied().notApplied()).doesNotContain(restored.id(), rolledBack.id());
 
         assertThat(jdbc.sql("select state from account where id = ?").param(restored.id()).query(String.class)
                 .single()).isEqualTo("deleting");
@@ -303,6 +307,12 @@ class AccountDeletionIntegrationTest {
                 .single()).isZero();
         // Gone: a later replay finds nothing to do.
         assertThat(accountDeletion.replay()).isZero();
+        // The restore check counts the confirmed line of an account gone from the copy, and finds it applied.
+        AccountDeletion.LedgerCheck goneCheck = accountDeletion.ledgerApplied();
+        assertThat(goneCheck.notApplied()).doesNotContain(restored.id());
+        assertThat(ledger.entries()).contains(new DeletionLedger.Entry(restored.id(), true));
+        assertThat(goneCheck.confirmed()).isEqualTo((int) ledger.entries().stream()
+                .filter(DeletionLedger.Entry::confirmed).count());
 
         // A pending line alone whose account is gone (its confirmation committed, the confirmed line was lost): the
         // replay adds the confirmed line.
