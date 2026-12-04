@@ -1,6 +1,6 @@
 # GMshield backend. Stages the pipeline uses (GMshield-pipeline, "Repository contract"):
 #   test          runs the unit tests and every build guard; a failure fails the build
-#   test-reports  test results, coverage, compiled classes and dependency jars, exported for the
+#   test-reports  test results, coverage, compiled main and test classes and dependency jars, exported for the
 #                 artifacts and SonarQube
 #   integration   the integration tests, run as a container beside a throwaway PostgreSQL and Redis
 #                 (.gmshield/pipeline.toml [test]); built here, run offline
@@ -40,6 +40,8 @@ FROM scratch AS test-reports
 COPY --from=test /workspace/build/test-results/test/ /junit/
 COPY --from=test /workspace/build/reports/jacoco/test/jacocoTestReport.xml /jacoco.xml
 COPY --from=test /workspace/build/classes/java/main/ /classes/
+COPY --from=test /workspace/build/classes/java/test/ /test-classes/test/
+COPY --from=test /workspace/build/classes/java/boundaryFixtures/ /test-classes/boundaryFixtures/
 COPY --from=test /workspace/build/sonar-libraries/ /libraries/
 COPY --from=test /workspace/build/openapi/ /openapi/
 
