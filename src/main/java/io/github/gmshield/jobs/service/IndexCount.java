@@ -97,22 +97,28 @@ public class IndexCount implements JobHandler {
 
     /** The schedule's run ({@link IndexCountSchedule}): now, or once the worker states its first recipe. */
     void scheduled() {
+        // Due first: a recipe stated meanwhile then runs it (stated), or this run sees the recipe; never neither.
+        due.set(true);
         if (recipe.get() == null) {
-            due.set(true);
             log.atInfo().log("index.count_waiting");
             return;
         }
-        count();
+        if (due.compareAndSet(true, false)) {
+            queue();
+        }
     }
 
     @EventListener
     void stated(IndexRecipeStated event) {
         recipe.set(event.recipe());
         if (due.compareAndSet(true, false)) {
-            synchronized (this) {
-                queued = queued.handle((ignored, failure) -> null).thenRunAsync(this::count, runner);
-            }
+            queue();
         }
+    }
+
+    /** Runs the count on {@link #runner}, after any run queued before: never on the caller's (the scheduler's) thread. */
+    private synchronized void queue() {
+        queued = queued.handle((ignored, failure) -> null).thenRunAsync(this::count, runner);
     }
 
     /** Completes once the run a recipe statement started has ended. */

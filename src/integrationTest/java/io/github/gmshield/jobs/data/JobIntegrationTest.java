@@ -61,6 +61,7 @@ import tools.jackson.databind.json.JsonMapper;
             "gmshield.materials.version-removal-sweep.enabled=false",
             "gmshield.library.deletion-sweep.enabled=false", "gmshield.exports.sweep.enabled=false",
             "gmshield.materials.index-retry-sweep.enabled=false",
+            "gmshield.materials.index-count.enabled=false",
             "gmshield.files.dir=${java.io.tmpdir}/gmshield-job-it",
             "gmshield.jobs.output-max-bytes=6MB", "gmshield.jobs.output-claim-max-bytes=10MB"})
 @ActiveProfiles("test-mode")

@@ -37,7 +37,8 @@ class IndexCountScheduleTest {
         });
         runner.withPropertyValues("gmshield.materials.index-count.enabled=false")
                 .run(context -> assertThat(context).doesNotHaveBean(IndexCountSchedule.class));
+        // The index retry sweep's switch is its own: it leaves the count on.
         runner.withPropertyValues("gmshield.materials.index-retry-sweep.enabled=false")
-                .run(context -> assertThat(context).doesNotHaveBean(IndexCountSchedule.class));
+                .run(context -> assertThat(context).hasSingleBean(IndexCountSchedule.class));
     }
 }

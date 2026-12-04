@@ -74,7 +74,8 @@ class MaterialIndexCount implements IndexedSources {
         // version and its index changes are read again after it.
         Optional<VersionRow> locked = materials.lockVersion(source)
                 .filter(version -> INDEXED.contains(version.state()) && version.indexRecipe() != null);
-        List<UUID> jobIds = index.changes(source).stream().map(IndexChangeRow::jobId).toList();
+        List<IndexChangeRow> set = index.changes(source);
+        List<UUID> jobIds = set.stream().map(IndexChangeRow::jobId).toList();
         if (locked.isEmpty() || !jobs.unended(jobIds).isEmpty() || jobs.endedSince(jobIds, since)) {
             log.atInfo().addKeyValue("ownerId", owner).addKeyValue("versionId", source)
                     .log("index.count_version_skipped");
@@ -90,7 +91,9 @@ class MaterialIndexCount implements IndexedSources {
             outcome = Recount.INDEXED_AGAIN;
         } else if (recordPoints < expectedRecords) {
             created = changes.reconcile(version, version.indexRecipe());
-            outcome = Recount.RECORDS_AGAIN;
+            // reconcile replaces the whole set when no passages run reports the version's recipe (a version with no
+            // passage, for one): then it was indexed again, not only its records.
+            outcome = passagesIndexed(set, version.indexRecipe()) ? Recount.RECORDS_AGAIN : Recount.INDEXED_AGAIN;
         } else {
             outcome = Recount.PRESENT;
         }
@@ -99,5 +102,11 @@ class MaterialIndexCount implements IndexedSources {
                 .addKeyValue("expectedRecords", expectedRecords).addKeyValue("outcome", outcome)
                 .addKeyValue("jobs", created).log("index.count_version");
         return outcome;
+    }
+
+    /** Whether {@link IndexChanges#reconcile} keeps this set's passages runs, as it decides it. */
+    private static boolean passagesIndexed(List<IndexChangeRow> set, String recipe) {
+        List<IndexChangeRow> passagesRuns = set.stream().filter(row -> !row.records()).toList();
+        return !passagesRuns.isEmpty() && passagesRuns.stream().allMatch(row -> recipe.equals(row.recipe()));
     }
 }

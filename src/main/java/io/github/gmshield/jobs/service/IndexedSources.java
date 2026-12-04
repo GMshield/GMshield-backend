@@ -28,14 +28,16 @@ public interface IndexedSources {
     String kind();
 
     /**
-     * The owners, of every owner, that may hold a source of this kind whose index is complete under {@code recipe} (the
-     * worker's last stated one), in a read of its own: ids only, for the count that then visits each one as that owner.
+     * The owners, of every owner, that may hold a complete source of this kind, in a read of its own: ids only, for the
+     * count that then visits each one as that owner. {@code recipe} is the worker's last stated one; a kind may use it
+     * or not (an artifact is complete only under it, a material version under whatever recipe it records).
      */
     List<UUID> owners(String recipe);
 
     /**
-     * The bound owner's sources of this kind whose index is complete under {@code recipe}, in the caller's transaction,
-     * in a stable order: their ids, as the worker's points name them in {@code source}.
+     * The bound owner's complete sources of this kind, as the kind defines them ({@code recipe} as for
+     * {@link #owners}), in the caller's transaction, in a stable order: their ids, as the worker's points name them in
+     * {@code source}.
      */
     List<UUID> complete(String recipe);
 

@@ -25,7 +25,8 @@ import org.springframework.transaction.PlatformTransactionManager;
 
 /**
  * Story 10.6 part A, the index count's run alone: one owner's failure never stops another owner's jobs, and a
- * scheduled run before the worker stated any recipe waits for the first one. The flow is {@code IndexCountFlowTest}.
+ * scheduled run before the worker stated any recipe waits for the first one, and any scheduled run goes on the count's
+ * own thread. The flow is {@code IndexCountFlowTest}.
  */
 class IndexCountTest {
 
@@ -36,6 +37,8 @@ class IndexCountTest {
     private final InMemoryIndexCountStore store = new InMemoryIndexCountStore();
     private final IndexCount count = new IndexCount(jobs, mock(JobStorage.class), store, provider(new Sources()),
             provider(new InMemoryTransactionManager()));
+    /** The thread that listed sources last. */
+    private volatile Thread listedOn;
 
     IndexCountTest() {
         when(jobs.statesOfKind(IndexCount.KIND)).thenReturn(List.of());
@@ -80,6 +83,12 @@ class IndexCountTest {
         count.stated(new IndexRecipeStated("r2"));
         count.settled().get(10, TimeUnit.SECONDS);
         assertThat(store.all()).hasSize(1);
+
+        // With a recipe known, a scheduled run is queued on the count's own thread, never the scheduler's.
+        listedOn = null;
+        count.scheduled();
+        count.settled().get(10, TimeUnit.SECONDS);
+        assertThat(listedOn).isNotNull().isNotSameAs(Thread.currentThread());
     }
 
     /** Two owners with a complete source; listing the first one's fails. */
@@ -96,6 +105,7 @@ class IndexCountTest {
 
         @Override
         public List<UUID> complete(String recipe) {
+            listedOn = Thread.currentThread();
             if (OwnerContext.require().equals(failing)) {
                 throw new IllegalStateException("listing failed");
             }

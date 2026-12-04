@@ -3222,17 +3222,20 @@ and nothing else).
 - **The index count (`jobs`, `materials`, `artifacts`, Story 10.6 part A, V73, internal contract 1.33.0, AD-30).**
   Qdrant is not backed up, and neither the backend nor the worker could tell that a source's points were lost. Now a
   recurring count finds every compared source that is short of points and indexes it again through the existing paths.
-  - **Compared sources:** material versions in `ready` or `superseded` whose index is complete (recipe set, no unended
-    `index.change`), and the newest version of each artifact with an `artifact_index` row under the current recipe and
-    no unended index job. Every owner, the reserved sample-library owner too. The modules list them through the port
-    `jobs.service.IndexedSources` (`materials.service.MaterialIndexCount`, kind `version`;
-    `artifacts.service.ArtifactIndexCount`, kind `artifact`), so `jobs` reads no library table.
+  - **Compared sources:** material versions in `ready` or `superseded` whose index is complete: any recipe recorded
+    (the worker's current one or not; the recipe reconcile moves them), no unended `index.change`. And the newest
+    version of each artifact with an `artifact_index` row under the worker's current recipe, no unended index job, and
+    still readable (neither it nor its campaign deleted). Every owner, the reserved sample-library owner too. The
+    modules list them through the port `jobs.service.IndexedSources` (`materials.service.MaterialIndexCount`, kind
+    `version`; `artifacts.service.ArtifactIndexCount`, kind `artifact`), so `jobs` reads no library table.
   - **Jobs:** `jobs.service.IndexCount` visits each owner with such sources (`StaleIndexes.indexedOwners`,
     `StaleArtifacts.indexedOwners`), each in a transaction of its own as that owner, so one owner's failure never stops
     the others. An owner with an unended `index.count` job gets none (`index.count_pending`); otherwise one job per 500
     sources (ingestion lane), its input `{owner, sources}` kept in `index_count_source` (V73: job, owner, position 0 to
-    499, kind, source id; deleted when the job ends, or with the job).
-  - **Result:** the worker counts each source's points exactly by owner and source and answers `{counts: [{source,
+    499, kind, source id; deleted when the job is done or failed, or with the job row; a cancelled job's rows stay until
+    its job row goes).
+  - **Result:** the worker counts each source's points exactly by owner and source (it writes no point, and creates the
+    index collection when it is missing) and answers `{counts: [{source,
     passages, records}]}`: the points with no `record_type`, and the record or artifact points. `IndexCount.completed`
     refuses, as `job.result_invalid` (400) with nothing created, a result that is not one entry per listed source with
     whole counts of at least 0 (logged as `job.result_invalid`, reason `index.count_invalid`; the claim lapses and the
@@ -3241,14 +3244,20 @@ and nothing else).
     created (`Jobs.endedSince`); otherwise the source is skipped and the next run compares it.
     - A version is expected to hold one passage point per passage row and one record point per record a records run
       would read now. Passages short: `IndexChanges.start`; only records short: the records runs again, as
-      `IndexChanges.reconcile` does. An artifact is expected to hold one point; short: `ArtifactIndexing` starts it
-      again. More points than expected changes nothing, and nothing is removed.
+      `IndexChanges.reconcile` does (when no passages run of the set reports the version's recipe, reconcile replaces
+      the whole set, and the version counts as indexed again). An artifact is expected to hold one point; short:
+      `ArtifactIndexing` starts it again. More points than expected changes nothing, and nothing is removed.
   - **Failures:** a failed job (`index.store_unavailable` after its retries, `worker.unknown_kind` from a worker before
     1.33.0) is logged (`index.count_failed`) and its rows deleted; the next run creates a new one. Lines carry ids and
-    counts only (`index.count_created`, `index.count_done`, `index.count_version`, `index.count_artifact`).
-  - **Schedule:** `IndexCountSchedule` runs once a minute after the start, then every `GMSHIELD_INDEX_COUNT_EVERY`
-    (24 h); a run waits until the worker has stated its index recipe. `gmshield.materials.index-count.enabled=false`
-    switches it off (so does the index retry sweep's switch); the unit tests do.
+    counts only. The backend's: `index.count_waiting` (a scheduled run before any recipe), `index.count_no_recipe`,
+    `index.count_pending`, `index.count_jobs_created` (per owner), `index.count_owner_failed`, `index.count_run_failed`,
+    `index.count_created` (per run), `index.count_version`, `index.count_version_skipped`, `index.count_artifact`,
+    `index.count_done`, `index.count_failed`, and `job.result_invalid` (reason `index.count_invalid`). The worker's:
+    `index.count_done`, `index.count_failed`, `index.count_cancelled`.
+  - **Schedule:** `IndexCountSchedule` first runs one minute after the start, then every
+    `GMSHIELD_INDEX_COUNT_EVERY` (24 h), each run on the count's own thread; a run waits until the worker has stated its
+    index recipe. `gmshield.materials.index-count.enabled=false` switches it off (its own switch); the unit and
+    integration tests do.
   - Deploy order: the worker (it answers `index.count`), then the backend. Rolling back: the backend first, with V73's
     header (cancel the unended `index.count` jobs, drop the table), then the worker.
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`

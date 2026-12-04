@@ -12,12 +12,14 @@ import io.github.gmshield.accounts.data.InMemorySessionStore;
 import io.github.gmshield.accounts.data.InMemorySignInAttemptStore;
 import io.github.gmshield.accounts.data.SessionStore;
 import io.github.gmshield.accounts.data.SignInAttemptStore;
+import io.github.gmshield.accounts.service.ReservedAccount;
 import io.github.gmshield.artifacts.data.ArtifactIndexRow;
 import io.github.gmshield.artifacts.data.InMemoryArtifactIndexStore;
 import io.github.gmshield.artifacts.service.ArtifactIndexReconcile;
 import io.github.gmshield.audit.data.AuditStore;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.conversations.data.ConversationTestStores;
+import io.github.gmshield.jobs.data.IndexCountSourceRow;
 import io.github.gmshield.jobs.data.InMemoryIndexCountStore;
 import io.github.gmshield.jobs.data.InMemoryJobStorage;
 import io.github.gmshield.jobs.data.JobMemoryStores;
@@ -79,7 +81,8 @@ import tools.jackson.databind.json.JsonMapper;
  * a new set, one short of record points only its records runs, an artifact a new job), and nothing to a source with as
  * many or more points, or whose index change ended after the job was created. A result that is not a count of each
  * listed source is refused and creates nothing; a failed count is retried, and once it failed for good the next run
- * creates a new one. Each test reads only its own owner's jobs: a run visits every owner of this context.
+ * creates a new one. Every owner is counted, the reserved sample-library owner too, and one owner's unended count job
+ * leaves another's alone. Each test reads only its own owner's jobs: a run visits every owner of this context.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "GMSHIELD_MODE=test")
 @ActiveProfiles({"test-mode", "unit"})
@@ -156,6 +159,8 @@ class IndexCountFlowTest {
     private IndexReconcile reconcile;
     @Autowired
     private ArtifactIndexReconcile artifactReconcile;
+    @Autowired
+    private ReservedAccount reservedAccount;
     @Autowired
     private Vault vault;
     @Autowired
@@ -444,6 +449,108 @@ class IndexCountFlowTest {
         assertThat(listed.get(0)).hasSize(IndexCount.MAX_SOURCES);
         assertThat(listed.get(1)).hasSize(1);
         assertThat(listed.stream().flatMap(List::stream).toList()).containsExactlyInAnyOrderElementsOf(versions);
+    }
+
+    @Test
+    void aVersionGivenAnUnendedIndexChangeAfterTheListingIsSkippedAndOneWithNoPassageShortOfRecordsIsIndexedAgain()
+            throws Exception {
+        Gm gm = signUp();
+        UUID reconciling = indexedVersion(gm, "ready", 2, 1);
+        UUID recordsOnly = indexedVersion(gm, "ready", 0, 2);
+        JsonNode claim = claimedCount(gm);
+        UUID countJob = onlyCountJob(gm).id();
+        // After the listing, a records-only reconcile gives the version a new open records run; its recipe stays.
+        UUID open = Ids.newId();
+        jobs.rows.put(open, job(open, gm.id(), "index.change", "waiting", clock.instant()));
+        index.changes.put(open, new IndexChangeRow(open, gm.id(), reconciling, 1, 1, null, 0, true));
+        List<IndexChangeRow> reconcilingBefore = changes(reconciling);
+        List<IndexChangeRow> recordsOnlyBefore = changes(recordsOnly);
+
+        HttpResponse<String> done = outcome(countJob, claim, "{\"outcome\":\"done\",\"result\":{\"counts\":["
+                + count(reconciling, 0, 0) + "," + count(recordsOnly, 0, 0) + "]}}");
+
+        assertThat(done.statusCode()).as(done.body()).isEqualTo(204);
+        assertThat(changes(reconciling)).isEqualTo(reconcilingBefore);
+        assertThat(materials.versions.get(reconciling).indexRecipe()).isEqualTo(RECIPE);
+        // No passage and its records short: reconcile replaces the whole set, so it counts as indexed again.
+        assertThat(changes(recordsOnly)).isNotEmpty().doesNotContainAnyElementsOf(recordsOnlyBefore)
+                .allSatisfy(change -> assertThat(OPEN).contains(jobs.rows.get(change.jobId()).state()));
+        assertThat(logged.list).filteredOn(event -> "index.count_done".equals(event.getFormattedMessage()))
+                .singleElement().satisfies(event -> {
+                    assertThat(pair(event, "skipped")).isEqualTo(1);
+                    assertThat(pair(event, "indexedAgain")).isEqualTo(1);
+                    assertThat(pair(event, "recordsAgain")).isEqualTo(0);
+                });
+    }
+
+    @Test
+    void anArtifactDeletedOrGivenANewIndexJobAfterTheListingIsSkippedAndADeletedOneIsNotListedAgain() throws Exception {
+        Gm gm = signUp();
+        UUID deleted = indexedArtifact(gm, KAEL);
+        UUID busy = indexedArtifact(gm, "{\"recordType\":\"note\",\"name\":\"Lembrete\",\"fields\":[]}");
+        JsonNode claim = claimedCount(gm);
+        UUID countJob = onlyCountJob(gm).id();
+        ArtifactIndexRow deletedRow = onlyArtifactRow(deleted);
+        HttpResponse<String> deleting = send(gm, "DELETE", "/api/v1/campaigns/" + gm.campaign() + "/artifacts/"
+                + deleted, null);
+        assertThat(deleting.statusCode()).as(deleting.body()).isEqualTo(202);
+        // The other artifact gets a new running index job of its newest version meanwhile.
+        ArtifactIndexRow busyRow = onlyArtifactRow(busy);
+        UUID running = Ids.newId();
+        jobs.rows.put(running, job(running, gm.id(), "index.artifact", "running", clock.instant()));
+        artifactIndex.rows.put(running, new ArtifactIndexRow(running, gm.id(), busy, busyRow.number(), null, 0,
+                clock.instant()));
+        Set<UUID> jobsBefore = Set.copyOf(jobs.rows.keySet());
+
+        HttpResponse<String> done = outcome(countJob, claim, "{\"outcome\":\"done\",\"result\":{\"counts\":["
+                + count(deleted, 0, 0) + "," + count(busy, 0, 0) + "]}}");
+
+        assertThat(done.statusCode()).as(done.body()).isEqualTo(204);
+        assertThat(jobs.rows.keySet()).isEqualTo(jobsBefore);
+        assertThat(artifactIndex.rows.get(deletedRow.jobId())).isEqualTo(deletedRow);
+        assertThat(artifactIndex.rows.values()).filteredOn(row -> row.recordId().equals(busy))
+                .extracting(ArtifactIndexRow::jobId).containsExactlyInAnyOrder(busyRow.jobId(), running);
+        assertThat(logged.list).filteredOn(event -> "index.count_done".equals(event.getFormattedMessage()))
+                .singleElement().satisfies(event -> assertThat(pair(event, "skipped")).isEqualTo(2));
+
+        // The next run (the running job ended meanwhile) lists the busy artifact again, never the deleted one.
+        JsonNode next = claimedCount(gm);
+        assertThat(texts(next.path("input").path("sources"))).containsExactly(busy.toString());
+    }
+
+    @Test
+    void theReservedSampleLibraryOwnerIsCountedLikeAnyOther() {
+        UUID reserved = reservedAccount.ensure();
+        Gm sample = new Gm(reserved, null, null);
+        UUID version = indexedVersion(sample, "ready", 1, 0);
+        endIngestion();
+
+        count.count();
+
+        assertThat(countRows.of(onlyCountJob(sample).id(), reserved)).extracting(IndexCountSourceRow::sourceId)
+                .contains(version);
+    }
+
+    @Test
+    void oneOwnersUnendedCountJobLeavesAnotherOwnersNewJobAlone() throws Exception {
+        Gm first = signUp();
+        Gm second = signUp();
+        indexedVersion(first, "ready", 1, 0);
+        UUID secondVersion = indexedVersion(second, "ready", 1, 0);
+        endIngestion();
+        count.count();
+        UUID firstJob = onlyCountJob(first).id();
+        UUID secondJob = onlyCountJob(second).id();
+        // The second owner's count ends; the first one's stays unended.
+        offer(secondJob);
+        assertThat(outcome(secondJob, claim(secondJob), "{\"outcome\":\"done\",\"result\":{\"counts\":["
+                + count(secondVersion, 1, 0) + "]}}").statusCode()).isEqualTo(204);
+
+        count.count();
+
+        assertThat(countJobs(first)).containsExactly(firstJob);
+        assertThat(countJobs(second)).hasSize(2).contains(secondJob);
+        assertThat(OPEN).contains(jobs.rows.get(firstJob).state());
     }
 
     // --- fixtures

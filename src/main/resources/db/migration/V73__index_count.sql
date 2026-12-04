@@ -3,9 +3,10 @@
 -- index_count_source is the input of one job of kind 'index.count' (job.id): one source it lists, at its position in the
 -- job's input (0 to 499: a job lists at most 500), with the word of the module that keeps it ('version' for a material
 -- version, 'artifact' for an artifact) and its id, as the worker's points name it in `source`. Like job_output (V8) it
--- belongs to the jobs module, not a library table: every statement names the owner. A row goes once its job ended (the
--- handler deletes it in the transaction that ends the job) or with its job (an account's deletion deletes the owner's
--- jobs). Ids only: no content, no name.
+-- belongs to the jobs module, not a library table: every statement names the owner. A row goes when its job is done or
+-- failed (the handler deletes it in the transaction that ends the job), or with its job row (an account's deletion
+-- deletes the owner's jobs); a cancelled job's rows (Jobs.cancel, cancelAllOfOwner) stay until its job row goes. Ids
+-- only: no content, no name.
 -- Add-only (README "Rules for changes"): the previous backend release neither reads nor writes it. Rolling back past
 -- V73, with the backend stopped, end every 'index.count' job still waiting, offered or running, as Jobs.cancel does
 -- (that release has no handler for it), then drop the table:

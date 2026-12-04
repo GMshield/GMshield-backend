@@ -107,7 +107,7 @@ class JobClaimController {
                     + " contract 1.33.0 a job of kind index.count (the backend's recurring count of an owner's index) has"
                     + " the input {owner, sources}: 1 to 500 distinct ids, each a source (a material version or an"
                     + " artifact) whose points the worker counts in that owner's index by owner and source, exactly; it"
-                    + " writes nothing")
+                    + " writes no point, and creates the index collection when it is missing")
             Map<String, Object> input,
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED,
                     description = "W3C traceparent of the job's trace: log under it and send it on every call")
