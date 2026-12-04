@@ -120,6 +120,8 @@ class SampleLibraryFlowTest {
         assertThat(setUp(null, PDF).statusCode()).isEqualTo(401);
         assertProblem(setUp(admin, "not a pdf".getBytes(StandardCharsets.US_ASCII)), 400, "request.invalid");
         assertProblem(setUp(admin, new byte[0]), 400, "request.invalid");
+        // A body declared over 90 MiB is refused by its Content-Length, before any of it is read.
+        assertThat(declaredOverTheLimit(admin)).startsWith("HTTP/1.1 400").contains("\"code\":\"request.invalid\"");
         assertThat(accounts.rows.values()).noneMatch(row -> Account.TIER_RESERVED.equals(row.tier()));
         assertThat(library.sampleLibrary()).isEmpty();
     }
@@ -195,9 +197,11 @@ class SampleLibraryFlowTest {
                 404, "request.not_found");
         assertProblem(post(gm, "/api/v1/campaigns", Map.of("name", "Outra", "systemId", sampleSystem.toString())),
                 404, "request.not_found");
-        HttpResponse<String> upload = upload(gm, "campaign", sampleCampaign);
-        assertThat(upload.statusCode()).as(upload.body()).isIn(400, 404);
-        assertThat(upload(gm, "systems", sampleSystem).statusCode()).isIn(400, 404);
+        assertProblem(upload(gm, "campaign", sampleCampaign), 404, "request.not_found");
+        assertProblem(upload(gm, "systems", sampleSystem), 404, "request.not_found");
+        assertProblem(upload(gm, "system", sampleSystem), 404, "request.not_found");
+        // A user's sample system among their own is refused whole.
+        assertProblem(upload(gm, "systems", sampleSystem + "," + gm.system()), 404, "request.not_found");
         for (String action : List.of("accept", "discard", "reprocess", "retry")) {
             assertThat(send(gm, "POST", "/api/v1/materials/" + materialId + "/" + action, "{}").statusCode())
                     .as(action).isEqualTo(404);
@@ -241,11 +245,52 @@ class SampleLibraryFlowTest {
         return client.send(request.build(), HttpResponse.BodyHandlers.ofString());
     }
 
-    private HttpResponse<String> upload(Gm gm, String field, UUID place) throws Exception {
+    private HttpResponse<String> upload(Gm gm, String field, Object place) throws Exception {
         return client.send(HttpRequest.newBuilder(uri("/api/v1/uploads")).header("Authorization", "Bearer " + CREDENTIAL)
                 .header("X-Session-Token", gm.session()).header("Tus-Resumable", "1.0.0").header("Upload-Length", "10")
                 .header("Upload-Metadata", "filename " + b64("a.pdf") + "," + field + " " + b64(place.toString()))
                 .POST(HttpRequest.BodyPublishers.noBody()).build(), HttpResponse.BodyHandlers.ofString());
+    }
+
+    /**
+     * The setup's answer to a body whose Content-Length is one byte over 90 MiB, of which nothing is sent: over a plain
+     * socket, so the client never writes into a connection the server has already answered and closed.
+     */
+    private String declaredOverTheLimit(Gm gm) throws Exception {
+        try (java.net.Socket socket = new java.net.Socket("127.0.0.1", port)) {
+            socket.setSoTimeout(10_000);
+            String head = "POST " + SETUP + " HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nAuthorization: Bearer "
+                    + CREDENTIAL + "\r\nX-Session-Token: " + gm.session() + "\r\nContent-Type: application/pdf\r\n"
+                    + "Content-Length: " + (90L * 1024 * 1024 + 1) + "\r\nConnection: close\r\n\r\n";
+            socket.getOutputStream().write(head.getBytes(StandardCharsets.US_ASCII));
+            socket.getOutputStream().flush();
+            // The answer, read up to its end (the server may hold the connection open for the unsent body).
+            java.io.InputStream in = socket.getInputStream();
+            java.io.ByteArrayOutputStream read = new java.io.ByteArrayOutputStream();
+            byte[] chunk = new byte[4096];
+            while (!complete(read.toString(StandardCharsets.UTF_8))) {
+                int count = in.read(chunk);
+                if (count < 0) {
+                    break;
+                }
+                read.write(chunk, 0, count);
+            }
+            return read.toString(StandardCharsets.UTF_8);
+        }
+    }
+
+    /** Whether an HTTP/1.1 answer is whole: its head, then its Content-Length's bytes or its last chunk. */
+    private static boolean complete(String answer) {
+        int end = answer.indexOf("\r\n\r\n");
+        if (end < 0) {
+            return false;
+        }
+        String head = answer.substring(0, end).toLowerCase(java.util.Locale.ROOT);
+        java.util.regex.Matcher length = java.util.regex.Pattern.compile("content-length: *(\\d+)").matcher(head);
+        if (length.find()) {
+            return answer.getBytes(StandardCharsets.UTF_8).length - end - 4 >= Integer.parseInt(length.group(1));
+        }
+        return answer.endsWith("\r\n0\r\n\r\n");
     }
 
     private static String b64(String text) {
