@@ -103,7 +103,11 @@ class JobClaimController {
                     + " its result {}. From contract 1.32.0 an entry of tiers (a question's, a search's, a rule or"
                     + " balance check's, a draft's) may carry owner and tokenKey: that tier's sources are another"
                     + " owner's (the sample library's reserved owner), searched with that owner and the keyword"
-                    + " vectors of that key; an entry without them uses the input's owner and tokenKey, as before")
+                    + " vectors of that key; an entry without them uses the input's owner and tokenKey, as before. From"
+                    + " contract 1.33.0 a job of kind index.count (the backend's recurring count of an owner's index) has"
+                    + " the input {owner, sources}: 1 to 500 distinct ids, each a source (a material version or an"
+                    + " artifact) whose points the worker counts in that owner's index by owner and source, exactly; it"
+                    + " writes nothing")
             Map<String, Object> input,
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED,
                     description = "W3C traceparent of the job's trace: log under it and send it on every call")
@@ -175,7 +179,11 @@ class JobClaimController {
                     + " distinct ids of records of the checked type the job could read, those of the same level; values"
                     + " at most 12, each a name of 1 to 120 code points, a verdict within, above or below, and an"
                     + " explanation of 1 to 300, each on one line; anything else, or an id the job could not read, is"
-                    + " 400 job.result_invalid and nothing is stored")
+                    + " 400 job.result_invalid and nothing is stored. From contract 1.33.0 an index.count result is"
+                    + " {counts: [{source, passages, records}]}: each source of the input exactly once, passages the"
+                    + " count of its points without a record type and records the count of its points with one (a"
+                    + " record's or an artifact's), both integers from 0; anything else is 400 job.result_invalid and"
+                    + " nothing is created. A source with fewer points than the backend expects gets new index jobs")
             Map<String, Object> result,
             @ArraySchema(maxItems = JobClaims.MAX_USAGE, arraySchema = @Schema(description = "The usage of the"
                     + " attempt's model calls not posted with events (contract 1.17.0), done or failed, recorded once"

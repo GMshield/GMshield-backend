@@ -200,6 +200,17 @@ class JdbcJobStorage implements JobStorage {
         }
 
         @Override
+        public boolean endedSince(Collection<UUID> ids, UUID owner, Instant since) {
+            if (ids.isEmpty()) {
+                return false;
+            }
+            return !jdbc.get().sql("select id from job where owner_id = :owner and id in (:ids)"
+                            + " and state in ('done', 'failed', 'cancelled') and updated_at > :since limit 1")
+                    .param("owner", owner).param("ids", List.copyOf(ids)).param("since", time(since))
+                    .query(UUID.class).list().isEmpty();
+        }
+
+        @Override
         public List<UUID> failed(Collection<UUID> ids, UUID owner) {
             if (ids.isEmpty()) {
                 return List.of();

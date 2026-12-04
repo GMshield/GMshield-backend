@@ -142,6 +142,13 @@ public class InMemoryJobStorage implements JobStorage {
         }
 
         @Override
+        public boolean endedSince(Collection<UUID> ids, UUID owner, Instant since) {
+            return ids.stream().map(rows::get).filter(Objects::nonNull).anyMatch(row -> row.ownerId().equals(owner)
+                    && (row.state().equals("done") || row.state().equals("failed")
+                    || row.state().equals("cancelled")) && row.updatedAt().isAfter(since));
+        }
+
+        @Override
         public List<UUID> failed(Collection<UUID> ids, UUID owner) {
             return ids.stream().map(rows::get).filter(Objects::nonNull).filter(row -> row.ownerId().equals(owner)
                     && row.state().equals("failed")).map(JobRow::id).toList();

@@ -488,10 +488,15 @@ class ArtifactsIntegrationTest {
             assertThat(index.recordRecipe(job, "2")).isTrue();
             assertThat(index.notIndexedUnder("2")).doesNotContain(new ArtifactIndexStore.VersionKey(created, 1));
             assertThat(index.notIndexedUnder("3")).contains(new ArtifactIndexStore.VersionKey(created, 1));
+            // Story 10.6 part A, the index count's read: the newest version indexed under the recipe, and only it.
+            assertThat(index.indexedUnder("2")).containsExactly(new ArtifactIndexStore.VersionKey(created, 1));
+            assertThat(index.indexedUnder("3")).isEmpty();
             return null;
         }));
         assertThat(stale.owners("2")).doesNotContain(a.id());
         assertThat(stale.owners("3")).contains(a.id());
+        assertThat(stale.indexedOwners("2")).contains(a.id());
+        assertThat(stale.indexedOwners("3")).doesNotContain(a.id());
 
         // The row's keys: its record and version, within the owner.
         Owner b = owner();
