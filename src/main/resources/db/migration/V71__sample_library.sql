@@ -13,8 +13,12 @@
 -- approves its proposals when it reaches review. Ids, keyed fingerprints and times only: neither table is an owner's
 -- library, so neither has a tenant column.
 --
--- Rolling back the backend past this script needs nothing to run: the earlier release neither reads the new columns nor
--- the new tables. It cannot load the reserved account (its tier is unknown there), which nobody signs in as.
+-- Rolling back the backend past this script: the earlier release neither reads the new columns nor the new tables, and
+-- cannot load the reserved account (its tier is unknown there), which nobody signs in as. But its account list and its
+-- incident-notice recipients have no tier filter: they would list the reserved account and mail the incident notice to
+-- its .invalid address. Before rolling back, run: delete from sample_library_file; delete from sample_library;
+--   delete from account where tier = 'reserved';
+-- (the setup, run again on this release, creates them again).
 -- To undo the script itself: drop table sample_library_file; drop table sample_library;
 --   drop index campaign_one_sample; drop index system_one_sample;
 --   alter table campaign drop column sample; alter table system drop column sample;

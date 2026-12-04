@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.assertj.core.api.Assertions.tuple;
 
+import io.github.gmshield.accounts.data.AccountRow;
+import io.github.gmshield.accounts.data.AccountStore;
 import io.github.gmshield.accounts.service.ReservedAccount;
 import io.github.gmshield.library.data.CampaignRow;
 import io.github.gmshield.library.data.LibraryStore;
@@ -14,6 +16,7 @@ import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.MaterialSystemRow;
 import io.github.gmshield.materials.data.PassageRow;
 import io.github.gmshield.materials.data.VersionRow;
+import io.github.gmshield.scope.service.CampaignScopes;
 import io.github.gmshield.scope.service.ResolvedScope;
 import io.github.gmshield.scope.service.SampleLibraries;
 import io.github.gmshield.scope.service.ScopeSettings;
@@ -77,6 +80,10 @@ class SampleLibraryIntegrationTest {
     private SampleLibraries samples;
     @Autowired
     private Scopes scopes;
+    @Autowired
+    private CampaignScopes campaignScopes;
+    @Autowired
+    private AccountStore accountStore;
     @Autowired
     private FileStore files;
     @Autowired
@@ -215,6 +222,46 @@ class SampleLibraryIntegrationTest {
         UUID ordinary = Ids.newId();
         assertThat(insertAccount(ordinary, "ordinary", "argon2-hash", null)).isEqualTo(1);
         assertThat(jdbc.sql("delete from account where id = ?").param(ordinary).update()).isEqualTo(1);
+    }
+
+    @Test
+    void theReservedAccountIsLeftOutOfEveryAccountLookUpAndTheSampleCampaignListsTheSrdOnTheSystemTier() {
+        Reserved reserved = setUpReserved();
+        UUID user = Ids.newId();
+        java.util.Map<String, Object> stored = jdbc.sql("select email_fingerprint, username_fingerprint from account"
+                + " where id = ?").param(reserved.owner()).query().singleRow();
+        byte[] email = (byte[]) stored.get("email_fingerprint");
+        byte[] username = (byte[]) stored.get("username_fingerprint");
+
+        // Sign-in, recovery, sign-up and the administrators' list and mailings find no reserved account.
+        assertThat(as(user, () -> accountStore.findByUsernameFingerprint(username))).isEmpty();
+        assertThat(as(user, () -> accountStore.findByEmailFingerprint(email))).isEmpty();
+        assertThat(as(user, () -> accountStore.page(null, null, null, 0, 1000))).extracting(row -> row.row().id())
+                .doesNotContain(reserved.owner());
+        assertThat(as(user, () -> accountStore.page(reserved.owner(), null, null, 0, 10))).isEmpty();
+        assertThat(as(user, () -> accountStore.count(reserved.owner(), null, null))).isZero();
+        UUID upTo = as(user, () -> accountStore.highestId()).orElseThrow();
+        assertThat(as(user, () -> accountStore.recipientsAfter(null, upTo, 1000))).extracting(AccountRow::id)
+                .doesNotContain(reserved.owner());
+        long recipients = as(user, () -> accountStore.countRecipients(upTo));
+        assertThat(recipients).isEqualTo(as(user, () -> accountStore.recipientsAfter(null, upTo, 1000)).size());
+        // A password sign-up at its address is taken; the row goes again, as the only one of this test.
+        UUID signUp = Ids.newId();
+        assertThat(as(user, () -> accountStore.insert(new AccountRow(signUp, "ordinary", "active", true, null, null,
+                random(), email, random(), random(), "argon2-hash", "v", next(), 1, random(), null, null))))
+                .isEqualTo(AccountStore.Insert.INSERTED);
+        assertThat(jdbc.sql("delete from account where id = ?").param(signUp).update()).isEqualTo(1);
+
+        // The sample campaign's scope view lists the SRD on the system tier.
+        UUID asker = Ids.newId();
+        as(asker, () -> {
+            library.createStarter(Language.EN);
+            return null;
+        });
+        Library.Campaign sample = as(asker, () -> samples.open(Language.PT_BR));
+        assertThat(as(asker, () -> campaignScopes.view(sample.id())).orElseThrow().materials())
+                .extracting(CampaignScopes.Material::id, CampaignScopes.Material::name, CampaignScopes.Material::tier)
+                .contains(tuple(reserved.materialId(), "SRD_CC_v5.2.1.pdf", Tier.SYSTEM));
     }
 
     // --- helpers

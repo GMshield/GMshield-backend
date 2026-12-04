@@ -3322,6 +3322,35 @@ class IngestionFlowTest {
                 || String.valueOf(event.getKeyValuePairs()).contains("Talento"));
     }
 
+    @Autowired
+    private io.github.gmshield.library.data.InMemoryLibraryStore libraryRows;
+
+    /**
+     * Story 10.4: a version of a file the sample library's setup took in is accepted on reaching review, its pending
+     * proposal approved as proposed; another material's version stays in review with its proposal pending.
+     */
+    @Test
+    void aSampleLibraryFileReachingReviewIsAcceptedWithItsProposalApprovedAndAnotherStaysInReview() throws Exception {
+        // Another material, not marked, first: it ends in review, so no job of it is in the marked one's way.
+        Gm gm = signUp();
+        UUID system = starterSystem(gm);
+        Uploaded unmarked = uploadTo(gm, "Livro.pdf", system);
+        withProposals(gm, unmarked, TALENTS, passage -> proposal("record_type", "Talento", "",
+                example(passage, "Talentos")));
+        Uploaded marked = uploadTo(gm, "Exemplo.pdf", system);
+        libraryRows.sampleFiles.put(marked.materialId(), UUID.fromString(marked.materialId()));
+        StepRow step = recordsStepOf(gm, marked, TALENTS, List.of());
+        report(step, claimWithModel(step.jobId()), proposalsReport(proposal("term", "Pontos de Vida",
+                "medem a saúde", example(passages(marked.versionId()).getFirst().id(), "Pontos de Vida"))));
+
+        assertThat(state(gm, marked)).isEqualTo("ready");
+        assertThat(proposalsOf(marked.materialId())).singleElement().extracting(ProposalRow::state)
+                .isEqualTo("approved");
+        assertThat(state(gm, unmarked)).isEqualTo("needs_review");
+        assertThat(proposalsOf(unmarked.materialId())).singleElement().extracting(ProposalRow::state)
+                .isEqualTo("pending");
+    }
+
     @Test
     void aKnownARepeatedOrAnUnverifiedProposalIsDroppedAndARepeatWithinTheVersionAddsExamples() throws Exception {
         Gm gm = signUp();

@@ -179,6 +179,21 @@ class SampleLibraryFlowTest {
         JsonNode reopened = json(send(gm, "POST", OPEN, "{\"language\":\"en\"}"), 200);
         assertThat(reopened.path("campaignId").asString()).isEqualTo(sampleCampaign.toString());
         assertThat(library.systems.size()).isEqualTo(systems);
+        // An archived sample campaign is restored, then chosen, when the library is opened again.
+        long version = json(send(gm, "GET", "/api/v1/campaigns/" + sampleCampaign)).path("version").asLong();
+        JsonNode archived = json(send(gm, "PATCH", "/api/v1/campaigns/" + sampleCampaign,
+                "{\"version\":" + version + ",\"archived\":true}"), 200);
+        assertThat(archived.path("archived").asBoolean()).isTrue();
+        assertThat(send(gm, "PUT", "/api/v1/campaigns/current", "{\"campaignId\":\"" + gm.campaign() + "\"}")
+                .statusCode()).isEqualTo(200);
+        // Chosen later than the user's own campaign: the current campaign is the one chosen last.
+        clock.set(clock.instant().plusSeconds(60));
+        JsonNode restored = json(send(gm, "POST", OPEN, "{}"), 200);
+        assertThat(restored.path("campaignId").asString()).isEqualTo(sampleCampaign.toString());
+        JsonNode chosen = json(send(gm, "GET", "/api/v1/campaigns/current"));
+        assertThat(chosen.path("id").asString()).isEqualTo(sampleCampaign.toString());
+        assertThat(chosen.path("archived").asBoolean()).isFalse();
+        assertThat(library.systems.size()).isEqualTo(systems);
 
         // The sample system's page: the reserved material, read-only.
         JsonNode page = json(send(gm, "GET", "/api/v1/systems/" + sampleSystem + "/sample"), 200);
@@ -215,6 +230,43 @@ class SampleLibraryFlowTest {
         assertThat(send(gm, "GET", "/api/v1/systems/" + sampleSystem).statusCode()).isEqualTo(404);
         assertThat(library.sampleLibrary()).isPresent();
         assertThat(as(owner.id(), () -> materials.findVersion(versionId)).map(VersionRow::state)).contains("ready");
+    }
+
+    @Test
+    void aSetupRunAgainRetriesAFileWhoseVersionFailed() throws Exception {
+        Gm admin = administrator();
+        JsonNode first = json(setUp(admin, PDF), 200);
+        UUID owner = accounts.rows.values().stream().filter(row -> Account.TIER_RESERVED.equals(row.tier()))
+                .findFirst().orElseThrow().id();
+        UUID versionId = UUID.fromString(first.path("versionId").asString());
+        as(owner, () -> materials.failVersion(versionId, "job.attempts_exhausted",
+                clock.instant().truncatedTo(ChronoUnit.MICROS)));
+        assertThat(as(owner, () -> materials.findVersion(versionId)).map(VersionRow::state)).contains("failed");
+
+        JsonNode again = json(setUp(admin, PDF), 200);
+
+        assertThat(again.path("created").asBoolean()).isFalse();
+        assertThat(again.path("materialId").asString()).isEqualTo(first.path("materialId").asString());
+        UUID newest = UUID.fromString(again.path("versionId").asString());
+        String state = as(owner, () -> materials.findVersion(newest)).map(VersionRow::state).orElseThrow();
+        assertThat(state).isNotEqualTo("failed").isEqualTo(again.path("state").asString());
+    }
+
+    @Test
+    void anAdministratorNeitherBlocksNorDeletesTheReservedAccount() throws Exception {
+        Gm admin = administrator();
+        json(setUp(admin, PDF), 200);
+        AccountRow owner = accounts.rows.values().stream().filter(row -> Account.TIER_RESERVED.equals(row.tier()))
+                .findFirst().orElseThrow();
+
+        assertProblem(send(admin, "PUT", "/api/v1/administration/blocks/" + owner.id()), 409,
+                "request.account_not_eligible");
+        assertProblem(send(admin, "DELETE", "/api/v1/administration/accounts/" + owner.id()), 409,
+                "request.account_not_eligible");
+
+        AccountRow after = accounts.rows.get(owner.id());
+        assertThat(after.state()).isEqualTo("active");
+        assertThat(after.sealVersion()).isEqualTo(owner.sealVersion());
     }
 
     /** The reserved version made ready with one passage, as its ingestion and review would leave it. */

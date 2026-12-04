@@ -3194,8 +3194,11 @@ and nothing else).
     sample system with it; the reserved library stays.
   - Deploy order: the worker (it reads a tier's `owner` and `tokenKey`), then the backend, then the frontend (it
     requires contract 1.89.0); then run the setup command once. Rolling back goes the other way: the frontend, then the
-    backend (the earlier release ignores V71's columns and tables, and cannot load the reserved account, which nobody
-    signs in as), then the worker.
+    backend, then the worker. The earlier backend ignores V71's columns and tables and cannot load the reserved account,
+    which nobody signs in as; but its account list and its incident-notice recipients have no tier filter, so it would
+    list the reserved account and mail it the incident notice. Before rolling the backend back, run
+    `delete from sample_library_file; delete from sample_library; delete from account where tier = 'reserved';` (the
+    setup creates them again on this release).
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.

@@ -220,6 +220,28 @@ class SampleLibraryAskFlowTest {
     }
 
     @Test
+    void theOpenedSampleCampaignHasSourcesReadsItsSrdRecordAndCountsNothingAgainstTheUsersStorage()
+            throws Exception {
+        Gm gm = signUp();
+        JsonNode usageBefore = ok(get(gm, "/api/v1/account/usage"));
+
+        Sample sample = open(gm);
+
+        JsonNode current = ok(get(gm, "/api/v1/conversations/current"));
+        assertThat(current.path("campaignId").asString()).isEqualTo(sample.campaign().toString());
+        assertThat(current.path("hasSources").asBoolean()).isTrue();
+        assertThat(current.path("indexing").isNull()).as(current.toString()).isTrue();
+        JsonNode record = ok(get(gm, "/api/v1/campaigns/" + sample.campaign() + "/records/" + reserved.record()));
+        assertThat(record.path("name").asString()).isEqualTo("Fire Bolt");
+        assertThat(record.path("recordType").path("key").asString()).isEqualTo("spell");
+        assertThat(record.path("fields").toString()).contains("Dano").contains("1d10");
+        assertThat(record.path("references")).isNotEmpty();
+        JsonNode usageAfter = ok(get(gm, "/api/v1/account/usage"));
+        assertThat(usageAfter.path("storage")).isEqualTo(usageBefore.path("storage"));
+        assertThat(usageAfter.path("pages")).isEqualTo(usageBefore.path("pages"));
+    }
+
+    @Test
     void correctingOrDeletingASampleRecordOrDecidingOnASampleProposalIsNotFound() throws Exception {
         Gm gm = signUp();
         Sample sample = open(gm);

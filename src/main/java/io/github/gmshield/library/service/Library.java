@@ -603,19 +603,51 @@ public class Library {
      * The owner's sample campaign (Story 10.4), chosen as the current one: the one that exists, else a new sample system
      * ({@link #SAMPLE_NAMES}, in {@code language}) with a sample campaign in it and its first Shield, created once
      * (with the system's core record types, as any new system). When the owner has a system or campaign of that name
-     * already, a number is added. The caller has checked that the sample library is set up.
+     * already, a number is added. The caller has checked that the sample library is set up. An archived sample campaign
+     * is restored before it is chosen. When a concurrent first open stored its own first (a unique index or a name
+     * check refuses this one), that campaign is read again in a new transaction and chosen.
      */
     public Campaign openSample(Language language) {
         UUID owner = OwnerContext.require();
-        Optional<Campaign> existing = reading(() -> store.sampleCampaign().map(this::open));
+        Optional<Campaign> existing = chooseSample();
         if (existing.isPresent()) {
-            return chooseCampaign(existing.get().id()).orElse(existing.get());
+            return existing.get();
         }
         String[] names = SAMPLE_NAMES.get(language == null ? Language.DEFAULT : language);
-        Campaign created = writing(() -> {
-            Optional<CampaignRow> raced = store.sampleCampaign();
-            if (raced.isPresent()) {
-                return open(raced.get());
+        Campaign created;
+        try {
+            created = createSample(owner, names);
+        } catch (RuntimeException conflict) {
+            // system_one_sample, campaign_one_sample or a name taken by the concurrent open: its campaign is chosen.
+            return chooseSample().orElseThrow(() -> conflict);
+        }
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", created.id())
+                .addKeyValue("systemId", created.system().id()).log("library.sample_opened");
+        return created;
+    }
+
+    /** The owner's sample campaign, restored when archived and chosen as the current one, in one transaction. */
+    private Optional<Campaign> chooseSample() {
+        Optional<Campaign> chosen = writing(() -> store.sampleCampaign().map(row -> {
+            CampaignRow current = row;
+            if (row.archived()) {
+                current = conflicts(() -> store.updateCampaign(new CampaignChange(row.id(), row.version(), row.name(),
+                        row.nameFingerprint(), false, now()))).orElseThrow(
+                        () -> new IllegalStateException("library.campaign_vanished"));
+            }
+            store.chooseCampaign(current.id(), now());
+            return open(current, systemOf(current.systemId()));
+        }));
+        chosen.ifPresent(campaign -> log.atInfo().addKeyValue("ownerId", OwnerContext.require())
+                .addKeyValue("campaignId", campaign.id()).log("library.sample_chosen"));
+        return chosen;
+    }
+
+    private Campaign createSample(UUID owner, String[] names) {
+        return writing(() -> {
+            if (store.sampleCampaign().isPresent()) {
+                // Opened meanwhile: openSample chooses that one in a transaction of its own.
+                throw new IllegalStateException("library.sample_raced");
             }
             Instant now = now();
             UUID systemId = Ids.newId();
@@ -642,9 +674,6 @@ public class Library {
             store.chooseCampaign(campaignId, now);
             return open(campaign, open(system));
         });
-        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", created.id())
-                .addKeyValue("systemId", created.system().id()).log("library.sample_opened");
-        return created;
     }
 
     /**
