@@ -29,9 +29,14 @@ import java.util.stream.Collectors;
  * timings, when set, must be positive durations with
  * overlap &lt; renew-after &lt; idle &le; absolute ({@code setting.invalid} otherwise).
  *
+ * The restore check {@code GMSHIELD_RESTORE_CHECK} (Story 10.6 part B), the absolute path of a backup's manifest, is
+ * accepted outside test mode only (test mode's vault keys are random, so nothing restored could be read): the backend
+ * then starts with the {@code restore-check} profile, runs the check once and exits.
+ *
  * A refusal names settings and never prints a value.
  */
-public record StartupSettings(boolean testMode, boolean redisTls, String refusalReason, List<String> refusedSettings) {
+public record StartupSettings(boolean testMode, boolean redisTls, boolean restoreCheck, String refusalReason,
+                              List<String> refusedSettings) {
 
     public static final String MODE = "GMSHIELD_MODE";
     public static final String TEST_MODE = "test";
@@ -39,6 +44,14 @@ public record StartupSettings(boolean testMode, boolean redisTls, String refusal
     /** Outside test mode, unless switched off: Redis over TLS with the private authority's certificate. */
     public static final String REDIS_TLS_PROFILE = "redis-tls";
     public static final String REDIS_TLS = "GMSHIELD_REDIS_TLS";
+    /**
+     * The restore check (Story 10.6 part B): the absolute path of the restored backup's manifest. Set, the backend
+     * starts without an HTTP listener or a schedule, checks the restored data once and exits (see
+     * {@code administration.service.RestoreCheck}). Outside test mode only.
+     */
+    public static final String RESTORE_CHECK = "GMSHIELD_RESTORE_CHECK";
+    /** The profile of the restore check: every schedule and fill at start switched off. */
+    public static final String RESTORE_CHECK_PROFILE = "restore-check";
 
     /** Wraps every owner's data key (AD-19). */
     public static final String VAULT_MASTER_KEY = "GMSHIELD_VAULT_MASTER_KEY";
@@ -161,14 +174,23 @@ public record StartupSettings(boolean testMode, boolean redisTls, String refusal
             if (!validFirstAdministrator(environment)) {
                 return refuse(false, REASON_INVALID, List.of(FIRST_ADMINISTRATOR));
             }
+            String restoreCheck = environment.get(RESTORE_CHECK);
+            if (!isBlank(restoreCheck) && !restoreCheck.strip().startsWith("/")) {
+                return refuse(false, REASON_INVALID, List.of(RESTORE_CHECK));
+            }
             String tls = environment.get(REDIS_TLS);
             if (isBlank(tls) || "true".equals(tls)) {
-                return allowed(false, true);
+                return allowed(false, true, !isBlank(restoreCheck));
             }
-            return "false".equals(tls) ? allowed(false, false) : refuse(false, REASON_INVALID, List.of(REDIS_TLS));
+            return "false".equals(tls) ? allowed(false, false, !isBlank(restoreCheck))
+                    : refuse(false, REASON_INVALID, List.of(REDIS_TLS));
         }
         if (!TEST_MODE.equals(mode)) {
             return refuse(false, REASON_UNKNOWN_MODE, List.of(MODE));
+        }
+        if (!isBlank(environment.get(RESTORE_CHECK))) {
+            // Test mode's vault keys are random: a restored backup could never be read under them.
+            return refuse(true, REASON_INVALID, List.of(MODE, RESTORE_CHECK));
         }
         List<String> secrets = SECRETS.stream().filter(name -> !isBlank(environment.get(name))).toList();
         if (!secrets.isEmpty()) {
@@ -188,7 +210,7 @@ public record StartupSettings(boolean testMode, boolean redisTls, String refusal
         if (!validFirstAdministrator(environment)) {
             return refuse(true, REASON_INVALID, List.of(FIRST_ADMINISTRATOR));
         }
-        return allowed(true, false);
+        return allowed(true, false, false);
     }
 
     public boolean refused() {
@@ -203,20 +225,30 @@ public record StartupSettings(boolean testMode, boolean redisTls, String refusal
                 + "\",\"settings\":[" + names + "]}";
     }
 
-    /** The Spring profiles this start adds: {@code test-mode} or {@code redis-tls}, or none. */
+    /**
+     * The Spring profiles this start adds: {@code test-mode}, or {@code redis-tls} and {@code restore-check} when they
+     * apply, or none.
+     */
     public List<String> profiles() {
         if (testMode) {
             return List.of(TEST_MODE_PROFILE);
         }
-        return redisTls ? List.of(REDIS_TLS_PROFILE) : List.of();
+        List<String> profiles = new ArrayList<>();
+        if (redisTls) {
+            profiles.add(REDIS_TLS_PROFILE);
+        }
+        if (restoreCheck) {
+            profiles.add(RESTORE_CHECK_PROFILE);
+        }
+        return List.copyOf(profiles);
     }
 
-    private static StartupSettings allowed(boolean testMode, boolean redisTls) {
-        return new StartupSettings(testMode, redisTls, null, List.of());
+    private static StartupSettings allowed(boolean testMode, boolean redisTls, boolean restoreCheck) {
+        return new StartupSettings(testMode, redisTls, restoreCheck, null, List.of());
     }
 
     private static StartupSettings refuse(boolean testMode, String reason, List<String> settings) {
-        return new StartupSettings(testMode, false, reason, settings);
+        return new StartupSettings(testMode, false, false, reason, settings);
     }
 
     /**

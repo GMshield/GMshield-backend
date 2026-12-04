@@ -176,6 +176,15 @@ public class Accounts {
         return Usernames.uniqueForm(one).equals(Usernames.uniqueForm(other));
     }
 
+    /**
+     * The stored state of the account {@code id}, if one exists, its seal not checked (Story 10.6 part B: the restore check
+     * asks only whether the ledger's replay left it {@code deleting}; a row it could not open, its seal broken, still
+     * shows its state). Nothing is granted from this read.
+     */
+    public Optional<String> storedState(UUID id) {
+        return store.findById(id).map(AccountRow::state);
+    }
+
     /** The account with this id, if one exists; its seal checked. */
     public Optional<Account> byId(UUID id) {
         return store.findById(id).map(this::open);

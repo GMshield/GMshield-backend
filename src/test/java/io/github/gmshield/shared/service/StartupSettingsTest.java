@@ -456,6 +456,39 @@ class StartupSettingsTest {
                 .containsExactlyElementsOf(settings.refusedSettings());
     }
 
+    @Test
+    void theRestoreCheckNeedsProductionSettingsAndAnAbsoluteManifestPathAndAddsItsProfile() {
+        Map<String, String> environment = production();
+        environment.put("GMSHIELD_RESTORE_CHECK", "/var/lib/gmshield/restore/backup/manifest.json");
+
+        StartupSettings settings = StartupSettings.check(environment);
+        assertThat(settings.refused()).isFalse();
+        assertThat(settings.restoreCheck()).isTrue();
+        assertThat(settings.profiles()).containsExactly("redis-tls", "restore-check");
+
+        environment.put("GMSHIELD_REDIS_TLS", "false");
+        assertThat(StartupSettings.check(environment).profiles()).containsExactly("restore-check");
+
+        environment.put("GMSHIELD_RESTORE_CHECK", "manifest.json");
+        StartupSettings relative = StartupSettings.check(environment);
+        assertThat(relative.refusalReason()).isEqualTo("setting.invalid");
+        assertThat(relative.refusedSettings()).containsExactly("GMSHIELD_RESTORE_CHECK");
+
+        environment.put("GMSHIELD_RESTORE_CHECK", "  ");
+        assertThat(StartupSettings.check(environment).restoreCheck()).isFalse();
+        assertThat(StartupSettings.check(production()).restoreCheck()).isFalse();
+    }
+
+    @Test
+    void theRestoreCheckIsRefusedInTestModeWhoseVaultKeysAreRandom() {
+        StartupSettings settings = StartupSettings.check(Map.of("GMSHIELD_MODE", "test",
+                "GMSHIELD_RESTORE_CHECK", "/var/lib/gmshield/restore/backup/manifest.json"));
+
+        assertThat(settings.refusalReason()).isEqualTo("setting.invalid");
+        assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_MODE", "GMSHIELD_RESTORE_CHECK");
+        assertThat(settings.refusalLine()).doesNotContain("manifest.json");
+    }
+
     private static Map<String, String> production() {
         Map<String, String> environment = new HashMap<>();
         environment.put("GMSHIELD_DB_URL", "jdbc:postgresql://db.example:5432/gmshield");
