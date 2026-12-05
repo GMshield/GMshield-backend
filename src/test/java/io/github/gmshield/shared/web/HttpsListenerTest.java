@@ -129,13 +129,13 @@ class HttpsListenerTest extends HttpTestSupport {
     @Test
     void noPortMeansNoListenerAndAPortAddsOneConnectorWithTls13Only() {
         TomcatServletWebServerFactory none = new TomcatServletWebServerFactory();
-        HttpsListener.httpsListenerCustomizer("", LEAF.folder().toString()).customize(none);
+        new HttpsListener().httpsListenerCustomizer("", LEAF.folder().toString()).customize(none);
         assertThat(none.getAdditionalConnectors()).isEmpty();
-        HttpsListener.httpsListenerCustomizer("  ", LEAF.folder().toString()).customize(none);
+        new HttpsListener().httpsListenerCustomizer("  ", LEAF.folder().toString()).customize(none);
         assertThat(none.getAdditionalConnectors()).isEmpty();
 
         TomcatServletWebServerFactory one = new TomcatServletWebServerFactory();
-        HttpsListener.httpsListenerCustomizer("8443", LEAF.folder().toString()).customize(one);
+        new HttpsListener().httpsListenerCustomizer("8443", LEAF.folder().toString()).customize(one);
         assertThat(one.getAdditionalConnectors()).hasSize(1);
         Connector connector = one.getAdditionalConnectors().iterator().next();
         assertThat(connector.getPort()).isEqualTo(8443);
@@ -150,7 +150,7 @@ class HttpsListenerTest extends HttpTestSupport {
     void aPortTheStartWouldHaveRefusedNeverBecomesAListener() {
         TomcatServletWebServerFactory factory = new TomcatServletWebServerFactory();
         for (String bad : new String[] {"8080", "443", "https"}) {
-            assertThatThrownBy(() -> HttpsListener.httpsListenerCustomizer(bad, LEAF.folder().toString()).customize(factory))
+            assertThatThrownBy(() -> new HttpsListener().httpsListenerCustomizer(bad, LEAF.folder().toString()).customize(factory))
                     .as(bad).isInstanceOf(IllegalArgumentException.class).hasMessage(StartupSettings.HTTPS_PORT);
         }
         assertThat(factory.getAdditionalConnectors()).isEmpty();
@@ -170,7 +170,7 @@ class HttpsListenerTest extends HttpTestSupport {
     /** A bare server (no application) on free ports, with the HTTPS listener reading the given folder. */
     private static void startAndStop(Path certificates) {
         TomcatServletWebServerFactory factory = new TomcatServletWebServerFactory(0);
-        HttpsListener.httpsListenerCustomizer(Integer.toString(freePort()), certificates.toString()).customize(factory);
+        new HttpsListener().httpsListenerCustomizer(Integer.toString(freePort()), certificates.toString()).customize(factory);
         WebServer server = factory.getWebServer();
         try {
             server.start();

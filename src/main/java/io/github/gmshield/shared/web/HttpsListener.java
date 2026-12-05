@@ -32,8 +32,10 @@ class HttpsListener {
     /** The only protocol version the listener speaks. */
     static final String PROTOCOL = "TLSv1.3";
 
+    // Not static: Spring fills the parameters of an instance method here, and nothing needs this bean before the
+    // configuration class exists (SonarQube S7178 refuses injection annotations on a static method).
     @Bean
-    static WebServerFactoryCustomizer<TomcatServletWebServerFactory> httpsListenerCustomizer(
+    WebServerFactoryCustomizer<TomcatServletWebServerFactory> httpsListenerCustomizer(
             @Value("${gmshield.https.port:}") String port,
             @Value("${gmshield.https.certs-dir:" + StartupSettings.CERTS_DIR + "}") String certificates) {
         return factory -> StartupSettings.httpsPort(port).ifPresent(number -> {
