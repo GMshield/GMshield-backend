@@ -17,6 +17,18 @@ openapi = "/v3/api-docs/public"   # ZAP API scan of the public contract (committ
 # (application-test-mode.yaml), so ZAP sends it on every request and scans the controllers themselves.
 auth_header = "Authorization: Bearer gmshield-test-mode-frontend-credential-not-a-secret"
 
+# Story 10.8 part B: the develop scan signs in, so it reaches the signed-in routes instead of meeting 401s. Through
+# the test mode's Google stand-in, the pipeline signs in a new account (stand-in.dast.dast-scan@example.test) and
+# ZAP sends its session as X-Session-Token on every request but these paths: sign-out and renewal would end or
+# rotate the session (reusing a rotated token ends it), and DELETE /api/v1/account would delete the account.
+# keep_out ignores the method, so GET /api/v1/account is also left out of the signed-in scan (scanned signed out).
+# GET check_path must answer 200 with the session before and after the scan. Staging only; production is never
+# scanned signed in.
+[dast.sign_in]
+kind = "google-stand-in"
+check_path = "/api/v1/account"
+keep_out = ["/api/v1/session", "/api/v1/session/renewal", "/api/v1/account"]
+
 [deploy]
 host_port = 0                  # no host port: the frontend and the worker reach it on gmshield-app and gmshield-work
 # Story 1.9: the frontend's origin as the browser sees it; Google redirects to <it>/auth/google/callback.
