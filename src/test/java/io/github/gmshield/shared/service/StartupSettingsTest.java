@@ -1,10 +1,15 @@
 package io.github.gmshield.shared.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
@@ -487,6 +492,93 @@ class StartupSettingsTest {
         assertThat(settings.refusalReason()).isEqualTo("setting.invalid");
         assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_MODE", "GMSHIELD_RESTORE_CHECK");
         assertThat(settings.refusalLine()).doesNotContain("manifest.json");
+    }
+
+    @Test
+    void theHttpsListenerIsAllowedInBothModesBesideALeafThatCanBeRead(@TempDir Path certificates) throws Exception {
+        leaf(certificates);
+        for (Map<String, String> mode : List.of(production(), Map.of("GMSHIELD_MODE", "test"))) {
+            Map<String, String> environment = new HashMap<>(mode);
+            for (String port : new String[] {"8443", " 8443 ", "1024", "65535"}) {
+                environment.put("GMSHIELD_HTTPS_PORT", port);
+                assertThat(StartupSettings.check(environment, certificates).refused()).as(port).isFalse();
+            }
+            // Unset or blank: no listener, so no leaf is looked for.
+            for (String none : new String[] {"", "  "}) {
+                environment.put("GMSHIELD_HTTPS_PORT", none);
+                assertThat(StartupSettings.check(environment, certificates.resolve("none")).refused()).isFalse();
+            }
+        }
+        assertThat(StartupSettings.httpsPort(" 8443 ")).hasValue(8443);
+        assertThat(StartupSettings.httpsPort(null)).isEmpty();
+        assertThat(StartupSettings.httpsPort(" ")).isEmpty();
+    }
+
+    @Test
+    void theHttpsListenerWithoutItsLeafIsRefusedAndNamedInBothModes(@TempDir Path certificates) throws Exception {
+        Path noFolder = certificates.resolve("none");
+        Path onlyTheCertificate = Files.createDirectory(certificates.resolve("certificate"));
+        Files.writeString(onlyTheCertificate.resolve("tls.crt"), "certificate");
+        Path onlyTheKey = Files.createDirectory(certificates.resolve("key"));
+        Files.writeString(onlyTheKey.resolve("tls.key"), "key");
+        Path emptyKey = Files.createDirectory(certificates.resolve("empty"));
+        Files.writeString(emptyKey.resolve("tls.crt"), "certificate");
+        Files.createFile(emptyKey.resolve("tls.key"));
+        Path keyIsAFolder = Files.createDirectory(certificates.resolve("folder"));
+        Files.writeString(keyIsAFolder.resolve("tls.crt"), "certificate");
+        Files.createDirectory(keyIsAFolder.resolve("tls.key"));
+
+        for (Map<String, String> mode : List.of(production(), Map.of("GMSHIELD_MODE", "test"))) {
+            Map<String, String> environment = new HashMap<>(mode);
+            environment.put("GMSHIELD_HTTPS_PORT", "8443");
+            for (Path folder : List.of(noFolder, onlyTheCertificate, onlyTheKey, emptyKey, keyIsAFolder)) {
+                StartupSettings settings = StartupSettings.check(environment, folder);
+
+                assertThat(settings.refusedSettings()).as(folder.toString()).containsExactly("GMSHIELD_HTTPS_PORT");
+                assertRefusalLine(settings, "setting.invalid");
+                assertThat(settings.refusalLine()).doesNotContain(folder.toString());
+            }
+        }
+    }
+
+    @Test
+    void anHttpsPortThatIsNotAFreePortAbove1023IsRefusedInBothModesWithoutBeingPrinted(@TempDir Path certificates)
+            throws Exception {
+        leaf(certificates);
+        for (Map<String, String> mode : List.of(production(), Map.of("GMSHIELD_MODE", "test"))) {
+            Map<String, String> environment = new HashMap<>(mode);
+            for (String bad : new String[] {"https", "443", "1023", "8080", " 8080 ", "65536", "99999", "123456",
+                "-8443", "+8443", "8443.0", "8 443", "0x20fb", "８４４３"}) {
+                environment.put("GMSHIELD_HTTPS_PORT", bad);
+                StartupSettings settings = StartupSettings.check(environment, certificates);
+
+                assertThat(settings.refusedSettings()).as(bad).containsExactly("GMSHIELD_HTTPS_PORT");
+                assertThat(settings.refusalReason()).isEqualTo("setting.invalid");
+                assertThat(settings.refusalLine()).as(bad).doesNotContain("\"" + bad).doesNotContain(bad + "\"");
+                assertThatThrownBy(() -> StartupSettings.httpsPort(bad)).isInstanceOf(IllegalArgumentException.class)
+                        .hasMessage("GMSHIELD_HTTPS_PORT");
+            }
+        }
+    }
+
+    @Test
+    void theRestoreCheckStartsNoListenerAndNeedsNoLeaf(@TempDir Path certificates) {
+        Map<String, String> environment = production();
+        environment.put("GMSHIELD_RESTORE_CHECK", "/var/lib/gmshield/restore/backup/manifest.json");
+        environment.put("GMSHIELD_HTTPS_PORT", "8443");
+
+        assertThat(StartupSettings.check(environment, certificates.resolve("none")).refused()).isFalse();
+
+        // The port itself is still checked.
+        environment.put("GMSHIELD_HTTPS_PORT", "8080");
+        assertThat(StartupSettings.check(environment, certificates).refusedSettings())
+                .containsExactly("GMSHIELD_HTTPS_PORT");
+    }
+
+    /** Two files that stand for the leaf: the start only looks at them, the listener reads them. */
+    private static void leaf(Path certificates) throws java.io.IOException {
+        Files.writeString(certificates.resolve("tls.crt"), "certificate");
+        Files.writeString(certificates.resolve("tls.key"), "key");
     }
 
     private static Map<String, String> production() {

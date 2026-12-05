@@ -1,10 +1,14 @@
 package io.github.gmshield.shared.service;
 
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
+import java.util.OptionalInt;
 import java.util.stream.Collectors;
 
 /**
@@ -33,6 +37,12 @@ import java.util.stream.Collectors;
  * accepted outside test mode only (test mode's vault keys are random, so nothing restored could be read): the backend
  * then starts with the {@code restore-check} profile, runs the check once and exits.
  *
+ * The HTTPS listener {@code GMSHIELD_HTTPS_PORT} (L9 part A), in both modes: unset, there is none; set, it must be a
+ * port from 1024 to 65535 other than the HTTP one, and the leaf ({@code tls.crt} and {@code tls.key} in
+ * {@code /run/gmshield/certs}) must be there to read, or the start is refused: the backend never starts without a
+ * listener it was asked for. What the two files hold is the server's to read (a file that is no certificate or no key
+ * stops its start). The restore check starts no listener and asks for no leaf.
+ *
  * A refusal names settings and never prints a value.
  */
 public record StartupSettings(boolean testMode, boolean redisTls, boolean restoreCheck, String refusalReason,
@@ -52,6 +62,21 @@ public record StartupSettings(boolean testMode, boolean redisTls, boolean restor
     public static final String RESTORE_CHECK = "GMSHIELD_RESTORE_CHECK";
     /** The profile of the restore check: every schedule and fill at start switched off. */
     public static final String RESTORE_CHECK_PROFILE = "restore-check";
+
+    /**
+     * The port of the HTTPS listener (L9 part A), beside the HTTP one: TLS 1.3 with the leaf of the private authority
+     * in {@link #CERTS_DIR}. Set by the pipeline contract ({@code .gmshield/pipeline.toml}); unset, only HTTP listens.
+     */
+    public static final String HTTPS_PORT = "GMSHIELD_HTTPS_PORT";
+    /** Where the pipeline mounts the service's certificates folder (read-only). */
+    public static final String CERTS_DIR = "/run/gmshield/certs";
+    /** The backend's leaf certificate and its key, in PEM, inside {@link #CERTS_DIR}. */
+    public static final String LEAF_CERTIFICATE = "tls.crt";
+    public static final String LEAF_KEY = "tls.key";
+    /** The HTTP listener's port ({@code server.port}): the HTTPS one cannot take it. */
+    public static final int HTTP_PORT = 8080;
+    private static final int LOWEST_HTTPS_PORT = 1024;
+    private static final int HIGHEST_PORT = 65535;
 
     /** Wraps every owner's data key (AD-19). */
     public static final String VAULT_MASTER_KEY = "GMSHIELD_VAULT_MASTER_KEY";
@@ -135,6 +160,11 @@ public record StartupSettings(boolean testMode, boolean redisTls, boolean restor
     }
 
     public static StartupSettings check(Map<String, String> environment) {
+        return check(environment, Path.of(CERTS_DIR));
+    }
+
+    /** As {@link #check(Map)}, with the folder the leaf of the HTTPS listener is read from (the tests give theirs). */
+    public static StartupSettings check(Map<String, String> environment, Path certificates) {
         String mode = environment.get(MODE);
         if (isBlank(mode)) {
             String signUp = environment.get(PASSWORD_SIGN_UP);
@@ -178,6 +208,9 @@ public record StartupSettings(boolean testMode, boolean redisTls, boolean restor
             if (!isBlank(restoreCheck) && !restoreCheck.strip().startsWith("/")) {
                 return refuse(false, REASON_INVALID, List.of(RESTORE_CHECK));
             }
+            if (!validHttpsListener(environment.get(HTTPS_PORT), certificates, !isBlank(restoreCheck))) {
+                return refuse(false, REASON_INVALID, List.of(HTTPS_PORT));
+            }
             String tls = environment.get(REDIS_TLS);
             if (isBlank(tls) || "true".equals(tls)) {
                 return allowed(false, true, !isBlank(restoreCheck));
@@ -209,6 +242,9 @@ public record StartupSettings(boolean testMode, boolean redisTls, boolean restor
         }
         if (!validFirstAdministrator(environment)) {
             return refuse(true, REASON_INVALID, List.of(FIRST_ADMINISTRATOR));
+        }
+        if (!validHttpsListener(environment.get(HTTPS_PORT), certificates, false)) {
+            return refuse(true, REASON_INVALID, List.of(HTTPS_PORT));
         }
         return allowed(true, false, false);
     }
@@ -309,6 +345,48 @@ public record StartupSettings(boolean testMode, boolean redisTls, boolean restor
             return web && originOnly ? stripped : null;
         } catch (java.net.URISyntaxException notAUrl) {
             return null;
+        }
+    }
+
+    /**
+     * The port of the HTTPS listener: empty when the setting is unset or blank. Anything that is not a port from 1024
+     * to 65535 other than {@link #HTTP_PORT} throws, with the setting's name and never its value.
+     */
+    public static OptionalInt httpsPort(String value) {
+        if (isBlank(value)) {
+            return OptionalInt.empty();
+        }
+        String digits = value.strip();
+        if (digits.length() < 4 || digits.length() > 5 || !digits.chars().allMatch(c -> c >= '0' && c <= '9')) {
+            throw new IllegalArgumentException(HTTPS_PORT);
+        }
+        int port = Integer.parseInt(digits);
+        if (port < LOWEST_HTTPS_PORT || port > HIGHEST_PORT || port == HTTP_PORT) {
+            throw new IllegalArgumentException(HTTPS_PORT);
+        }
+        return OptionalInt.of(port);
+    }
+
+    /**
+     * Whether the HTTPS listener can start as asked: no port set, or a valid one beside a leaf certificate and key that
+     * can be read. The files are only looked at, never read here. Without a web server (the restore check) no leaf is
+     * needed.
+     */
+    private static boolean validHttpsListener(String port, Path certificates, boolean noListener) {
+        try {
+            return httpsPort(port).isEmpty() || noListener
+                    || (readable(certificates.resolve(LEAF_CERTIFICATE)) && readable(certificates.resolve(LEAF_KEY)));
+        } catch (IllegalArgumentException notAPort) {
+            return false;
+        }
+    }
+
+    /** A file that is there, not empty, and open to this process. */
+    private static boolean readable(Path file) {
+        try {
+            return Files.isRegularFile(file) && Files.isReadable(file) && Files.size(file) > 0;
+        } catch (IOException | SecurityException unreadable) {
+            return false;
         }
     }
 

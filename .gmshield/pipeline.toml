@@ -34,11 +34,17 @@ host_port = 0                  # no host port: the frontend and the worker reach
 # Story 1.9: the frontend's origin as the browser sees it; Google redirects to <it>/auth/google/callback.
 # Through Dalton's SSH tunnel until the public domain (Cloudflare Tunnel) replaces it. The Google client id
 # and secret are secrets: ~/gmshield-ci/secrets/backend.env, entered by hand.
-env = { GMSHIELD_PUBLIC_URL = "http://localhost:3000" }
+# L9 part A: GMSHIELD_HTTPS_PORT opens the HTTPS listener (TLS 1.3, the leaf tls.crt and tls.key of the certificates
+# folder) beside the HTTP one of [service].port, which the health probe, DAST and the other apps' previous releases
+# still use. Production needs the leaf first (GMshield-pipeline deploy/certs.sh issue), or the start is refused and
+# the deploy rolls back; staging and the end-to-end test get the run's throwaway leaf.
+env = { GMSHIELD_PUBLIC_URL = "http://localhost:3000", GMSHIELD_HTTPS_PORT = "8443" }
 # Story 1.6 (AD-14): created on the first network (the health probe joins it), then connected to the rest.
 # Postgres is on gmshield-data, Redis on gmshield-work; gmshield-outbound alone reaches the internet.
 networks = ["gmshield-app", "gmshield-data", "gmshield-work", "gmshield-outbound"]
-certs = true                   # ~/gmshield-ci/certs/backend/ca.crt at /run/gmshield/certs: TLS to Postgres and Redis
+# ~/gmshield-ci/certs/backend/ at /run/gmshield/certs: ca.crt for TLS to Postgres and Redis, and the backend's own
+# leaf (tls.crt, tls.key) for its HTTPS listener.
+certs = true
 read_only = true
 user = "10001:10001"
 cap_drop = ["ALL"]
