@@ -68,6 +68,28 @@ class GmshieldApplicationTest {
     }
 
     @Test
+    void anHttpsPortWithoutTheLeafPrintsOneRefusalLineAndCreatesNoApplication() {
+        // Nothing is mounted at /run/gmshield/certs here, as in a container deployed without its certificates folder.
+        for (Map<String, String> mode : java.util.List.of(PRODUCTION, Map.of("GMSHIELD_MODE", "test"))) {
+            Map<String, String> environment = new HashMap<>(mode);
+            environment.put("GMSHIELD_HTTPS_PORT", "8443");
+            printed.reset();
+
+            Optional<SpringApplication> application = GmshieldApplication.prepare(environment, out);
+
+            assertThat(application).isEmpty();
+            String[] lines = printed.toString(StandardCharsets.UTF_8).split("\\R");
+            assertThat(lines).hasSize(1);
+            JsonNode line = JsonMapper.builder().build().readTree(lines[0]);
+            assertThat(line.path("event").asString()).isEqualTo("startup.refused");
+            assertThat(line.path("reason").asString()).isEqualTo("setting.invalid");
+            assertThat(line.path("settings").valueStream().map(JsonNode::asString))
+                    .containsExactly("GMSHIELD_HTTPS_PORT");
+            assertThat(lines[0]).doesNotContain("value-never-printed").doesNotContain("/run/gmshield");
+        }
+    }
+
+    @Test
     void testModeActivatesTheTestModeProfile() {
         Optional<SpringApplication> application = GmshieldApplication.prepare(Map.of("GMSHIELD_MODE", "test"), out);
 

@@ -83,6 +83,12 @@ gmshield:
     # Of the day total, how many mails the incident notices may use (Story 10.3): they wait while the last 24 h hold this
     # many mails of any kind, so the rest stays free for the mails of accounts. From 1 to mails-per-day.
     incident-mails-per-day: ${GMSHIELD_GUARD_INCIDENT_MAILS_PER_DAY:300}
+  # The HTTPS listener (shared.web.HttpsListener, L9 part A): beside the HTTP one of server.port, TLS 1.3 with the leaf
+  # tls.crt and tls.key of /run/gmshield/certs (the private authority's; the pipeline mounts the folder). The port is
+  # set by .gmshield/pipeline.toml; empty means no HTTPS listener. StartupSettings refuses a start with a port that is
+  # not 1024 to 65535 or is 8080, or without the leaf.
+  https:
+    port: ${GMSHIELD_HTTPS_PORT:}
   # The frontend's service credential (Story 1.10): every /api/v1 call carries Authorization: Bearer <it>
   # (shared.web.ServiceCredentialFilter). A secret, written by GMshield-pipeline deploy/data-credentials.sh into
   # backend.env and frontend.env. Test mode uses the fixed value in application-test-mode.yaml.

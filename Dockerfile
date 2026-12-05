@@ -65,5 +65,5 @@ COPY --from=test /workspace/build/libs/gmshield-backend.jar /app/gmshield-backen
 # /var/lib/gmshield/ledger and the volume gmshield-backend-ledger (Story 8.7: the list of deleted accounts).
 USER 10001:10001
 VOLUME ["/tmp"]
-EXPOSE 8080
+EXPOSE 8080 8443
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-XX:+ExitOnOutOfMemoryError", "-Djava.io.tmpdir=/tmp", "-jar", "/app/gmshield-backend.jar"]

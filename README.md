@@ -3388,6 +3388,7 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_GUARD_MAILS_PER_DAY` | mails sent in a rolling 24 h before the requests that mail are refused (default `400`, at most 2000; Gmail allows about 500) |
 | `GMSHIELD_GUARD_INCIDENT_MAILS_PER_DAY` | the incident notices' share of that total: their mails wait while the rolling 24 h hold this many mails (default `300`, from 1 to `GMSHIELD_GUARD_MAILS_PER_DAY`) |
 | `GMSHIELD_MODE` | unset, or `test` |
+| `GMSHIELD_HTTPS_PORT` | the HTTPS listener (L9 part A; both modes): unset, only HTTP `8080` listens. Set (the pipeline contract sets `8443`), the backend also listens there with TLS 1.3 only and its leaf of the private authority, `tls.crt` and `tls.key` in `/run/gmshield/certs`. Not a port from 1024 to 65535, `8080`, or a leaf that is missing, empty or not readable: `setting.invalid`, no start. The restore check starts no listener and needs no leaf (see "HTTPS listener") |
 | `GMSHIELD_RESTORE_CHECK` | the restore check (Story 10.6 part B; outside test mode only, else `setting.invalid` with `GMSHIELD_MODE`): the absolute path of a restored backup's manifest. Set, the backend checks the restored data once and exits (see "Restore check") |
 
 `GMSHIELD_MODE=test` is set only by the pipeline, never in `.gmshield/pipeline.toml`. It uses
@@ -3408,6 +3409,28 @@ credential in test mode is the fixed, public `gmshield-test-mode-worker-credenti
 worker's test mode also uses. In both modes the
 session timings must be positive with overlap < renew-after < idle ≤ absolute, else `setting.invalid`
 names all four (or only the unreadable ones).
+
+## HTTPS listener
+
+From L9 part A (AD-23) the backend can listen twice: HTTP on `8080`, as before, and HTTPS on `GMSHIELD_HTTPS_PORT`
+(`shared.web.HttpsListener`, a second Tomcat connector). Both serve the same application: the credential, actuator
+and rate filters and every controller answer the same on each. The HTTPS listener speaks TLS 1.3 only and presents
+the backend's leaf, issued by the private authority for the name `gmshield-backend` (GMshield-pipeline
+`deploy/certs.sh`). The frontend and the worker verify the chain and that name against `ca.crt`; the backend asks
+them for no certificate, their credentials stay the `Authorization` header.
+
+The leaf is read once, at start: after a renewal (GMshield-pipeline `deploy/certs.sh issue --renew`), restart the
+backend (`docker restart gmshield-backend`). Its key never appears in a
+log. A start without the leaf prints the refusal line that names `GMSHIELD_HTTPS_PORT` and exits with 78, and a file
+the server cannot read as a certificate or as a key stops the start as well. One case passes the start: a key that is
+not the certificate's (the server does not compare them). Every handshake then fails, so no caller gets an answer and
+nothing is sent; `deploy/certs.sh issue` checks the pair each time it runs, and `tests/stack_check.sh` checks that
+the listener answers. At start the log has one `https_listener.added` line with the port.
+
+Both listeners exist for one release, so that each application still deploys and rolls back alone: the frontend and
+the worker move to `https://gmshield-backend:8443` through their own settings once this release runs. Part B then
+removes the HTTP listener from production. In test mode the fixed addresses stay `http://stand-in-backend:8080`; the
+pipeline's staging copy opens the HTTPS listener too, with the run's throwaway leaf.
 
 ## Restore check
 
@@ -3535,7 +3558,9 @@ Reports for every run are kept by the pipeline; see [GMshield-pipeline](https://
 In production (Story 1.6) the backend publishes no host port and joins `gmshield-app`,
 `gmshield-data` (PostgreSQL), `gmshield-work` (Redis) and `gmshield-outbound`, runs as 10001 with a
 read-only root filesystem and every capability dropped, and finds the private authority's
-certificate at `/run/gmshield/certs/ca.crt`. Its settings, written once by GMshield-pipeline's
+certificate at `/run/gmshield/certs/ca.crt` and, from L9 part A, its own leaf beside it (`tls.crt`, `tls.key`), which
+the contract's `GMSHIELD_HTTPS_PORT = "8443"` needs: issue it on the server (`deploy/certs.sh issue`) before the first
+release that carries the setting, or that deploy is refused and rolls back. Its settings, written once by GMshield-pipeline's
 `deploy/data-credentials.sh`, live in `~/gmshield-ci/secrets/backend.env` on the server: its own
 PostgreSQL role `gmshield_backend` (database `gmshield`, `sslmode=verify-full`), its own Redis
 account `backend` (keys `gmshield:*` only), the two vault keys, the frontend's service credential
