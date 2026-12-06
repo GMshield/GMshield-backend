@@ -41,6 +41,8 @@ gmshield:
   knowledge:
     core-backfill:
       enabled: false
+# The master-key re-wrap at start (F6, vault.service.MasterKeyRewrap) still checks every data key and logs its line, but
+# under this profile it writes nothing: a data key under GMSHIELD_VAULT_PREVIOUS_MASTER_KEY counts as readable.
 # Spring Modulith's moments publish an event every hour from a schedule; nothing here listens, and the check wants no
 # schedule at all.
 spring:

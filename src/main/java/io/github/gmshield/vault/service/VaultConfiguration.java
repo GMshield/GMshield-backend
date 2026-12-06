@@ -2,6 +2,7 @@ package io.github.gmshield.vault.service;
 
 import io.github.gmshield.shared.service.StartupSettings;
 import java.nio.file.Path;
+import java.util.Arrays;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -10,8 +11,9 @@ import org.springframework.core.env.Environment;
 
 /**
  * Where the vault's keys and file folder come from. Outside test mode the keys are the settings
- * {@code GMSHIELD_VAULT_MASTER_KEY} and {@code GMSHIELD_VAULT_INDEX_KEY}, already checked by
- * {@link StartupSettings}; in test mode they are random for each start and live only in memory.
+ * {@code GMSHIELD_VAULT_MASTER_KEY} and {@code GMSHIELD_VAULT_INDEX_KEY}, and the optional
+ * {@code GMSHIELD_VAULT_PREVIOUS_MASTER_KEY} (F6), already checked by {@link StartupSettings}; in test mode they are
+ * random for each start, live only in memory, and there is no previous key.
  */
 @Configuration
 class VaultConfiguration {
@@ -19,15 +21,33 @@ class VaultConfiguration {
     @Bean
     @Profile("!" + StartupSettings.TEST_MODE_PROFILE)
     VaultKeys configuredVaultKeys(@Value("${gmshield.vault.master-key}") String master,
-                                  @Value("${gmshield.vault.index-key}") String index) {
+                                  @Value("${gmshield.vault.index-key}") String index,
+                                  @Value("${gmshield.vault.previous-master-key:}") String previous) {
         byte[] masterKey = StartupSettings.vaultKey(master);
         byte[] indexKey = StartupSettings.vaultKey(index);
-        if (masterKey == null || indexKey == null || java.util.Arrays.equals(masterKey, indexKey)) {
-            // Names only, never a value (StartupSettings refuses this before Spring starts).
-            throw new IllegalStateException(StartupSettings.REASON_INVALID + ": " + StartupSettings.VAULT_MASTER_KEY
-                    + " or " + StartupSettings.VAULT_INDEX_KEY);
+        byte[] previousKey = previous == null || previous.isBlank() ? null : StartupSettings.vaultKey(previous);
+        try {
+            if (masterKey == null || indexKey == null || Arrays.equals(masterKey, indexKey)) {
+                // Names only, never a value (StartupSettings refuses this before Spring starts).
+                throw new IllegalStateException(StartupSettings.REASON_INVALID + ": " + StartupSettings.VAULT_MASTER_KEY
+                        + " or " + StartupSettings.VAULT_INDEX_KEY);
+            }
+            if (previous == null || previous.isBlank()) {
+                return new VaultKeys(masterKey, indexKey);
+            }
+            if (previousKey == null || Arrays.equals(previousKey, masterKey) || Arrays.equals(previousKey, indexKey)) {
+                throw new IllegalStateException(StartupSettings.REASON_INVALID + ": "
+                        + StartupSettings.VAULT_PREVIOUS_MASTER_KEY);
+            }
+            return new VaultKeys(masterKey, indexKey, previousKey);
+        } finally {
+            // VaultKeys keeps copies: the decoded arrays are not left in memory.
+            for (byte[] key : new byte[][] {masterKey, indexKey, previousKey}) {
+                if (key != null) {
+                    Arrays.fill(key, (byte) 0);
+                }
+            }
         }
-        return new VaultKeys(masterKey, indexKey);
     }
 
     /**

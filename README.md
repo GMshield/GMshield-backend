@@ -84,6 +84,29 @@ and nothing else).
     `format(1) ‖ dataKeyVersion(4) ‖ nonce(12) ‖ ciphertext ‖ tag(16)`.
   - One data key per owner, created on first use, kept in `vault_data_key` wrapped by the master key
     (AAD: owner and version); unwrapped keys live in a bounded in-memory map and are never logged.
+  - Replacing the master key (security report F6, part A). `GMSHIELD_VAULT_PREVIOUS_MASTER_KEY` holds the key being
+    replaced: a data key that the master key does not open is opened under it, and every start outside test mode
+    (`vault.service.MasterKeyRewrap`, on `ApplicationReadyEvent`; off in test mode, whose keys are random) walks `vault_data_key` in pages of 500 and wraps each
+    such key again under the master key: same owner, version and data key, a fresh nonce, the same AAD and the same
+    wrap format, so the previous release reads every row with the same env file (AD-27). A row is replaced only if it
+    still holds the wrap that was read (compare-and-set), so a deletion meanwhile or a second backend never loses a
+    key; no content is touched, and a new account's key is always wrapped under the master key. Each start logs one
+    line, `vault.master_rewrapped`, with counts only: `rewrapped`, `current` (already under the master key), `left`
+    (still under the previous key only), `unreadable` (under no key held; the first 20 of a pass are also logged as
+    `vault.data_key_failed` with their owner), `gone` (deleted meanwhile), `previousKey`, `write` and
+    `failedLinesOmitted` (the `vault.data_key_failed` lines left out past those 20). When `unreadable` is not 0, one more line,
+    `vault.master_key_mismatch`, gives the count: the start goes on, the other accounts work, and those accounts fail
+    with `vault.data_key_failed` until the right key is put back; nothing is written to their rows. A failing pass logs
+    `vault.master_rewrap_failed` (the error's type) and never fails the start; the next start finishes it. The restore
+    check writes nothing: there a key under the previous master key counts as readable (`left`). The steps: set the new
+    key as `GMSHIELD_VAULT_MASTER_KEY` and the old one as `GMSHIELD_VAULT_PREVIOUS_MASTER_KEY`, redeploy, wait for
+    `vault.master_rewrapped` with `left=0` and `unreadable=0`, then remove the previous key and redeploy again (the
+    commands are GMshield-pipeline's, F6 part B). Until a start has reported `left=0`, never roll back to a release
+    without previous-key support: it cannot open the rows still under the old key, nor those already re-wrapped if its
+    env file holds the old master key; roll forward instead. Backups made before the rotation still hold data keys
+    wrapped under the old master key: keep the old key's off-server copy until the last backup made before the rotation
+    has expired (30 days), and restore such a backup with that key as `GMSHIELD_VAULT_PREVIOUS_MASTER_KEY`. The index key
+    cannot be replaced this way.
   - `Vault.fingerprint(entity, field, value)` for exact lookups (no SQL text search) and
     `Vault.tokenHash(purpose, token)` for stored tokens: HMAC-SHA256 under subkeys derived by HKDF
     from the index key, separated by purpose and by entity and field.
@@ -3333,8 +3356,9 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_REDIS_USERNAME` | Redis account (required; `backend` in production) |
 | `GMSHIELD_REDIS_PASSWORD` | Redis password (required, secret) |
 | `GMSHIELD_REDIS_TLS` | `true` (default): TLS verified, chain and host name, against `/run/gmshield/certs/ca.crt`; `false` only in the development setup |
-| `GMSHIELD_VAULT_MASTER_KEY` | 32 random bytes in Base64 (required, secret): wraps every data key. Losing or changing it loses every stored value; keep a copy off the server (Story 10.6 part B: `INFRASTRUCTURE.md`, "Key copy"): no backup can be read without it |
+| `GMSHIELD_VAULT_MASTER_KEY` | 32 random bytes in Base64 (required, secret): wraps every data key. Losing it, or changing it without `GMSHIELD_VAULT_PREVIOUS_MASTER_KEY`, makes every stored value unreadable; keep a copy off the server (Story 10.6 part B: `INFRASTRUCTURE.md`, "Key copy"): no backup can be read without it |
 | `GMSHIELD_VAULT_INDEX_KEY` | 32 random bytes in Base64 (required, secret, different from the master key): source of the fingerprint and token-hash subkeys |
+| `GMSHIELD_VAULT_PREVIOUS_MASTER_KEY` | the master key being replaced (F6; optional, secret, empty is unset): 32 bytes in Base64, different from the master and the index key, else `setting.invalid` naming it; test mode refuses to start beside it. Data keys under it are still read, and every start wraps them again under `GMSHIELD_VAULT_MASTER_KEY` (`vault.master_rewrapped`, above). Remove it only after a start reported `left=0` and `unreadable=0`; until then roll forward, never back to a release without it. Keep the old key's off-server copy until the last backup made before the rotation has expired (30 days): restoring such a backup needs it here |
 | `GMSHIELD_FILES_DIR` | the encrypted file store (default `/var/lib/gmshield/files`, where the pipeline mounts the volume `gmshield-backend-files`) |
 | `GMSHIELD_LEDGER_DIR` | the list of deleted accounts kept outside the backups (Story 8.7; default `/var/lib/gmshield/ledger`, where the pipeline mounts the volume `gmshield-backend-ledger`); outside test mode the backend refuses to start when it cannot write there |
 | `GMSHIELD_REAUTHENTICATION_WITHIN` | how recently a session must have been signed in to delete its account (Story 8.7), or another one as an administrator (Story 9.7; default `10m`, positive) |

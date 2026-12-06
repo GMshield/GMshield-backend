@@ -195,6 +195,51 @@ class StartupSettingsTest {
         assertThat(settings.refusalLine()).doesNotContain(MASTER_KEY);
     }
 
+    /** 32 bytes of 7, in Base64: the master key being replaced (F6). */
+    private static final String PREVIOUS_KEY = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwc=";
+
+    @Test
+    void thePreviousMasterKeyIsOptionalAndAcceptedWhenValid() {
+        Map<String, String> environment = production();
+        environment.put("GMSHIELD_VAULT_PREVIOUS_MASTER_KEY", PREVIOUS_KEY);
+
+        assertThat(StartupSettings.check(environment).refused()).isFalse();
+        environment.put("GMSHIELD_VAULT_PREVIOUS_MASTER_KEY", "  ");   // an emptied line once the key is removed
+        assertThat(StartupSettings.check(environment).refused()).isFalse();
+        assertThat(StartupSettings.REQUIRED).doesNotContain("GMSHIELD_VAULT_PREVIOUS_MASTER_KEY");
+    }
+
+    @Test
+    void aBadPreviousMasterKeyIsRefusedByNameAndNeverPrinted() {
+        String notBase64 = "not base64 at all: " + SECRET_VALUE;
+        String shortKey = "BwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBw==";   // 31 bytes
+        Map<String, List<String>> expected = new java.util.LinkedHashMap<>();
+        expected.put(notBase64, List.of("GMSHIELD_VAULT_PREVIOUS_MASTER_KEY"));
+        expected.put(shortKey, List.of("GMSHIELD_VAULT_PREVIOUS_MASTER_KEY"));
+        expected.put(MASTER_KEY, List.of("GMSHIELD_VAULT_MASTER_KEY", "GMSHIELD_VAULT_PREVIOUS_MASTER_KEY"));
+        expected.put(INDEX_KEY, List.of("GMSHIELD_VAULT_INDEX_KEY", "GMSHIELD_VAULT_PREVIOUS_MASTER_KEY"));
+        expected.forEach((bad, names) -> {
+            Map<String, String> environment = production();
+            environment.put("GMSHIELD_VAULT_PREVIOUS_MASTER_KEY", bad);
+
+            StartupSettings settings = StartupSettings.check(environment);
+
+            assertThat(settings.refused()).isTrue();
+            assertThat(settings.refusedSettings()).containsExactlyElementsOf(names);
+            assertRefusalLine(settings, "setting.invalid");
+            assertThat(settings.refusalLine()).doesNotContain(bad);
+        });
+    }
+
+    @Test
+    void thePreviousMasterKeyIsAProductionSecretThatTestModeRefuses() {
+        StartupSettings settings = StartupSettings.check(
+                Map.of("GMSHIELD_MODE", "test", "GMSHIELD_VAULT_PREVIOUS_MASTER_KEY", PREVIOUS_KEY));
+
+        assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_MODE", "GMSHIELD_VAULT_PREVIOUS_MASTER_KEY");
+        assertThat(settings.refusalLine()).doesNotContain(PREVIOUS_KEY);
+    }
+
     @Test
     void vaultKeyDecodesExactly32Bytes() {
         assertThat(StartupSettings.vaultKey(MASTER_KEY)).hasSize(32).containsOnly(5);
