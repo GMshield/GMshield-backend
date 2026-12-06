@@ -42,6 +42,10 @@ gmshield:
   vault:
     master-key: ${GMSHIELD_VAULT_MASTER_KEY}
     index-key: ${GMSHIELD_VAULT_INDEX_KEY}
+    # F6: the master key being replaced, optional (empty: none). A data key wrapped under it is still read, and every
+    # start wraps it again under master-key (vault.service.MasterKeyRewrap, the line vault.master_rewrapped). Remove it
+    # once a start reports left=0 and unreadable=0.
+    previous-master-key: ${GMSHIELD_VAULT_PREVIOUS_MASTER_KEY:}
   files:
     # The encrypted file store; the pipeline contract mounts the named volume gmshield-backend-files here.
     dir: ${GMSHIELD_FILES_DIR:/var/lib/gmshield/files}

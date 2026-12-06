@@ -20,7 +20,8 @@ import org.springframework.core.io.ClassPathResource;
 /**
  * The restore check's profile (Story 10.6 part B) starts no schedule and no fill at start: every switch
  * ({@code @ConditionalOnProperty} on a {@code gmshield.*.enabled} name) of the production classes is off in
- * {@code application-restore-check.yaml}, so a switch added later without it fails here.
+ * {@code application-restore-check.yaml}, so a switch added later without it fails here. One exception: the
+ * master-key pass at start (F6), which writes nothing under this profile.
  */
 class RestoreCheckProfileTest {
 
@@ -41,6 +42,9 @@ class RestoreCheckProfileTest {
         assertThat(switches).contains("gmshield.jobs.sweep.enabled", "gmshield.library.deletion-sweep.enabled",
                 "gmshield.accounts.incident-mail.enabled");
         List<String> notOff = new ArrayList<>();
+        // The master-key pass at start (F6) stays on: under this profile it writes nothing and only reports whether the
+        // restored data keys open under the keys held (MasterKeyRewrapTest proves it writes nothing there).
+        switches.remove("gmshield.vault.master-rewrap.enabled");
         for (String name : switches) {
             if (!"false".equals(String.valueOf(yaml.getFirst().getProperty(name)))) {
                 notOff.add(name);

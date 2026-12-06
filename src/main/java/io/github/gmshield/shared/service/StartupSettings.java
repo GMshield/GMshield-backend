@@ -43,6 +43,11 @@ import java.util.stream.Collectors;
  * listener it was asked for. What the two files hold is the server's to read (a file that is no certificate or no key
  * stops its start). The restore check starts no listener and asks for no leaf.
  *
+ * The previous master key {@code GMSHIELD_VAULT_PREVIOUS_MASTER_KEY} (security report F6), outside test mode only and
+ * optional: when set (not blank), it must be 32 bytes in Base64 like the other two and differ from both, or the start is
+ * refused naming it. With it the backend still reads a data key wrapped under it and, at every start, wraps it again
+ * under the master key ({@code vault.service.MasterKeyRewrap}).
+ *
  * A refusal names settings and never prints a value.
  */
 public record StartupSettings(boolean testMode, boolean redisTls, boolean restoreCheck, String refusalReason,
@@ -82,6 +87,11 @@ public record StartupSettings(boolean testMode, boolean redisTls, boolean restor
     public static final String VAULT_MASTER_KEY = "GMSHIELD_VAULT_MASTER_KEY";
     /** Source of the fingerprint and token-hash subkeys (AD-19). */
     public static final String VAULT_INDEX_KEY = "GMSHIELD_VAULT_INDEX_KEY";
+    /**
+     * The master key being replaced (F6), optional: a data key that opens only under it is still read, and each start
+     * wraps it again under {@link #VAULT_MASTER_KEY}. Removed once a start reports none left under it.
+     */
+    public static final String VAULT_PREVIOUS_MASTER_KEY = "GMSHIELD_VAULT_PREVIOUS_MASTER_KEY";
     /** Length of each vault key once decoded from Base64. */
     public static final int VAULT_KEY_BYTES = 32;
     /** The Google OAuth client of the sign-in (Story 1.9), entered by hand in the server's secrets. */
@@ -148,7 +158,8 @@ public record StartupSettings(boolean testMode, boolean redisTls, boolean restor
     /** Production secrets: test mode refuses to start beside any of them. */
     public static final List<String> SECRETS = List.of(
             "GMSHIELD_DB_PASSWORD", "GMSHIELD_REDIS_PASSWORD", VAULT_MASTER_KEY, VAULT_INDEX_KEY,
-            GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, FRONTEND_CREDENTIAL, WORKER_CREDENTIAL, MAIL_APP_PASSWORD);
+            GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET, FRONTEND_CREDENTIAL, WORKER_CREDENTIAL, MAIL_APP_PASSWORD,
+            VAULT_PREVIOUS_MASTER_KEY);
 
     public static final String REASON_UNKNOWN_MODE = "mode.unknown";
     public static final String REASON_MISSING = "setting.missing";
@@ -288,8 +299,9 @@ public record StartupSettings(boolean testMode, boolean redisTls, boolean restor
     }
 
     /**
-     * The vault keys that are not 32 bytes in standard Base64, or both when they are the same key.
-     * The values are only decoded and compared: never kept, printed or put in an exception.
+     * The vault keys that are not 32 bytes in standard Base64, or both when they are the same key; then the previous
+     * master key, when set, if it is not 32 bytes in Base64 or is the master or the index key (named with the one it
+     * equals). The values are only decoded and compared: never kept, printed or put in an exception.
      */
     private static List<String> invalidVaultKeys(Map<String, String> environment) {
         byte[] master = vaultKey(environment.get(VAULT_MASTER_KEY));
@@ -302,9 +314,29 @@ public record StartupSettings(boolean testMode, boolean redisTls, boolean restor
             invalid.add(VAULT_INDEX_KEY);
         }
         if (invalid.isEmpty() && java.util.Arrays.equals(master, index)) {
-            return List.of(VAULT_MASTER_KEY, VAULT_INDEX_KEY);
+            invalid.add(VAULT_MASTER_KEY);
+            invalid.add(VAULT_INDEX_KEY);
+        }
+        String previousValue = environment.get(VAULT_PREVIOUS_MASTER_KEY);
+        if (!isBlank(previousValue)) {
+            byte[] previous = vaultKey(previousValue);
+            if (previous == null) {
+                invalid.add(VAULT_PREVIOUS_MASTER_KEY);
+            } else if (master != null && java.util.Arrays.equals(previous, master)) {
+                addOnce(invalid, VAULT_MASTER_KEY);
+                invalid.add(VAULT_PREVIOUS_MASTER_KEY);
+            } else if (index != null && java.util.Arrays.equals(previous, index)) {
+                addOnce(invalid, VAULT_INDEX_KEY);
+                invalid.add(VAULT_PREVIOUS_MASTER_KEY);
+            }
         }
         return invalid;
+    }
+
+    private static void addOnce(List<String> names, String name) {
+        if (!names.contains(name)) {
+            names.add(name);
+        }
     }
 
     /** The decoded key, or null when the value is not exactly {@link #VAULT_KEY_BYTES} bytes in Base64. */

@@ -13,6 +13,9 @@ gmshield:
   vault:
     master-key: AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
     index-key: AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=
+    # Nor does the master-key re-wrap at start (F6): it reads the database. The tests switch it on or call it.
+    master-rewrap:
+      enabled: false
   files:
     dir: ${java.io.tmpdir}/gmshield-unit-files
   # The deletion ledger (Story 8.7): a folder of its own for each Spring context, so no context replays another's lines.

@@ -68,6 +68,21 @@ class GmshieldApplicationTest {
     }
 
     @Test
+    void aPreviousMasterKeyEqualToTheMasterKeyPrintsOneRefusalLineAndCreatesNoApplication() {
+        Map<String, String> environment = new HashMap<>(PRODUCTION);
+        environment.put("GMSHIELD_VAULT_PREVIOUS_MASTER_KEY", PRODUCTION.get("GMSHIELD_VAULT_MASTER_KEY"));
+
+        Optional<SpringApplication> application = GmshieldApplication.prepare(environment, out);
+
+        assertThat(application).isEmpty();
+        JsonNode line = JsonMapper.builder().build().readTree(printed.toString(StandardCharsets.UTF_8).strip());
+        assertThat(line.path("reason").asString()).isEqualTo("setting.invalid");
+        assertThat(line.path("settings").valueStream().map(JsonNode::asString))
+                .contains("GMSHIELD_VAULT_PREVIOUS_MASTER_KEY");
+        assertThat(printed.toString(StandardCharsets.UTF_8)).doesNotContain(PRODUCTION.get("GMSHIELD_VAULT_MASTER_KEY"));
+    }
+
+    @Test
     void anHttpsPortWithoutTheLeafPrintsOneRefusalLineAndCreatesNoApplication() {
         // Nothing is mounted at /run/gmshield/certs here, as in a container deployed without its certificates folder.
         for (Map<String, String> mode : java.util.List.of(PRODUCTION, Map.of("GMSHIELD_MODE", "test"))) {

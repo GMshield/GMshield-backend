@@ -1,5 +1,6 @@
 package io.github.gmshield.vault.data;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
@@ -76,6 +77,32 @@ class JdbcDataKeyStore implements DataKeyStore {
         own.requiresNew().executeWithoutResult(status -> deleted[0] = own.jdbc()
                 .sql("delete from vault_data_key where owner_id = :owner").param("owner", ownerId).update());
         return deleted[0];
+    }
+
+    @Override
+    public List<WrappedDataKey> page(UUID afterOwner, int afterVersion, int limit) {
+        return jdbc.getObject().sql(COLUMNS + "where (owner_id, version) > (:owner, :version)"
+                        + " order by owner_id, version limit :limit")
+                .param("owner", afterOwner)
+                .param("version", afterVersion)
+                .param("limit", limit)
+                .query((rs, n) -> new WrappedDataKey(rs.getObject(1, UUID.class), rs.getInt(2), rs.getBytes(3)))
+                .list();
+    }
+
+    @Override
+    public boolean replaceWrapped(WrappedDataKey read, byte[] wrapped) {
+        Separate own = separate();
+        int[] updated = {0};
+        own.requiresNew().executeWithoutResult(status -> updated[0] = own.jdbc()
+                .sql("update vault_data_key set wrapped = :wrapped"
+                        + " where owner_id = :owner and version = :version and wrapped = :read")
+                .param("wrapped", wrapped)
+                .param("owner", read.ownerId())
+                .param("version", read.version())
+                .param("read", read.wrapped())
+                .update());
+        return updated[0] == 1;
     }
 
     private Separate separate() {

@@ -21,6 +21,11 @@ spring:
 # The vault's keys are random for each start and held in memory only (vault.service.VaultConfiguration).
 # The file store is the run's throwaway volume, mounted by the pipeline at the production path.
 gmshield:
+  vault:
+    # The master-key pass at start (F6, vault.service.MasterKeyRewrap) is off: test mode's keys are random at each start
+    # and never open the rows an earlier start left in a shared database. The tests that exercise it turn it on.
+    master-rewrap:
+      enabled: false
   files:
     dir: /var/lib/gmshield/files
   # The deletion ledger (Story 8.7) is where the pipeline mounts the volume, as the files are: the develop pipeline's
