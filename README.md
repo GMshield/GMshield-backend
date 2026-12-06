@@ -3434,6 +3434,31 @@ worker's test mode also uses. In both modes the
 session timings must be positive with overlap < renew-after < idle ≤ absolute, else `setting.invalid`
 names all four (or only the unreadable ones).
 
+### Secrets as files
+
+Security report F17 part A. Each production secret (`StartupSettings.SECRETS`: `GMSHIELD_DB_PASSWORD`,
+`GMSHIELD_REDIS_PASSWORD`, `GMSHIELD_VAULT_MASTER_KEY`, `GMSHIELD_VAULT_INDEX_KEY`, `GMSHIELD_VAULT_PREVIOUS_MASTER_KEY`,
+`GMSHIELD_GOOGLE_CLIENT_ID`, `GMSHIELD_GOOGLE_CLIENT_SECRET`, `GMSHIELD_FRONTEND_CREDENTIAL`,
+`GMSHIELD_WORKER_CREDENTIAL`, `GMSHIELD_MAIL_APP_PASSWORD`) may also come as a file named after the setting in the
+fixed folder `/run/gmshield/secrets`, beside `/run/gmshield/certs`. Without the folder nothing changes. Any other file in
+it is ignored.
+
+- The value is the file's whole content (UTF-8) with one trailing line end (`\n` or `\r\n`) removed. It then meets
+  the same checks and trimming as the same value from the environment; an empty or blank file counts as unset (a
+  required secret's empty file is `setting.missing`).
+- Refused, naming the setting and never a value or a file's content: the same name both in the environment (not
+  blank) and in a file (`setting.environment_and_file`); a listed file that cannot be read, is not a regular file (a
+  directory, a link to nothing) or is larger than 64 KiB, or is not UTF-8 (`setting.file_unusable`). Test mode beside a
+  secret file is refused as beside the variable (`mode.test_with_production_secret`).
+- The values become Spring's first property source (`gmshieldSecretFiles`), so every `${...}` placeholder of
+  `application.yaml` reads them as it reads the environment. That source wins over command-line arguments and system
+  properties too: the conflict check sees only the environment. The values never enter `System.getenv` or a log; the
+  latter holds only while nothing dumps Spring's environment (today only `/actuator/health` answers).
+- Why not Spring's `configtree:` import: it has no refusal of a name given twice, no size limit and no UTF-8 check, and
+  it is read after the start-up check, which must see the files' values.
+
+The pipeline does not mount the folder yet (F17 part B): until then every secret comes from `backend.env`.
+
 ## HTTPS listener
 
 From L9 part A (AD-23) the backend can listen twice: HTTP on `8080`, as before, and HTTPS on `GMSHIELD_HTTPS_PORT`

@@ -48,6 +48,10 @@ import java.util.stream.Collectors;
  * refused naming it. With it the backend still reads a data key wrapped under it and, at every start, wraps it again
  * under the master key ({@code vault.service.MasterKeyRewrap}).
  *
+ * Every production secret ({@link #SECRETS}) may also come as a file (security report F17 part A, {@link SecretFiles}):
+ * {@code GmshieldApplication} merges the files' values into the environment it checks here, so a value from a file meets
+ * the same checks as one from the environment, test mode's refusal included.
+ *
  * A refusal names settings and never prints a value.
  */
 public record StartupSettings(boolean testMode, boolean redisTls, boolean restoreCheck, String refusalReason,
@@ -288,6 +292,11 @@ public record StartupSettings(boolean testMode, boolean redisTls, boolean restor
             profiles.add(RESTORE_CHECK_PROFILE);
         }
         return List.copyOf(profiles);
+    }
+
+    /** A refusal decided before the settings' own checks (a secret file's, {@link SecretFiles}): names only. */
+    public static StartupSettings refusedBy(String reason, List<String> settings) {
+        return refuse(false, reason, settings);
     }
 
     private static StartupSettings allowed(boolean testMode, boolean redisTls, boolean restoreCheck) {
