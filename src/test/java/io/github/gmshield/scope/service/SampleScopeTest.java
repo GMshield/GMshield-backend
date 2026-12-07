@@ -57,7 +57,7 @@ class SampleScopeTest {
         library = TestLibraries.library(libraryStore, vault, beans.getBeanProvider(PlatformTransactionManager.class),
                 beans.getBeanProvider(Clock.class));
         scopes = new Scopes(library, TestMaterials.scopeReads(materials, index, vault, ids -> Set.of(),
-                ids -> Set.of(), beans.getBeanProvider(PlatformTransactionManager.class)), TestMaterials.NO_RECORDS,
+                ids -> Set.of(), beans.getBeanProvider(PlatformTransactionManager.class), library), TestMaterials.NO_RECORDS,
                 TestMaterials.CORE_KEYS, TestMaterials.NO_TERMS, new StubCampaignArtifacts(),
                 new StubCampaignOverrides(), vault, beans.getBeanProvider(PlatformTransactionManager.class));
         fixture = new ScopeFixture(library, libraryStore, materials, index, vault, transactions);
@@ -111,6 +111,23 @@ class SampleScopeTest {
             scopes.resolve(w.sampleCampaign(), ScopeSettings.STARTING);
             return OwnerContext.require();
         })).isEqualTo(w.user().owner());
+    }
+
+    @Test
+    void theSampleSystemsMaterialIsPlacedInTheReservedSystemReadUnderTheReservedOwner() {
+        World w = world(true);
+
+        List<Scopes.Member> members = as(w.user().owner(), () -> scopes.members(w.sampleCampaign()));
+
+        assertThat(members).filteredOn(member -> member.tier() == Tier.SYSTEM).singleElement()
+                .satisfies(member -> {
+                    assertThat(member.place()).isEqualTo(new MaterialPlace(MaterialPlace.Kind.SYSTEM,
+                            "D&D SRD 5.2.1"));
+                    assertThat(member.addedAt()).isNotNull();
+                });
+        assertThat(members).filteredOn(member -> member.tier() == Tier.OTHER).singleElement()
+                .extracting(Scopes.Member::place).extracting(MaterialPlace::kind)
+                .isEqualTo(MaterialPlace.Kind.CAMPAIGN);
     }
 
     @Test

@@ -73,8 +73,11 @@ public class CampaignScopes {
         this.clock = clock.getIfAvailable(Clock::systemUTC);
     }
 
-    /** A material of the view: its id, name and tier, and whether it is switched on. */
-    public record Material(UUID id, String name, Tier tier, boolean on) {
+    /**
+     * A material of the view: its id, name and tier, and whether it is switched on; when it was added and where it
+     * belongs (null when nowhere), so two materials of the same name can be told apart.
+     */
+    public record Material(UUID id, String name, Tier tier, boolean on, Instant addedAt, MaterialPlace place) {
         @Override
         public String toString() {
             return "Material[id=" + id + ", tier=" + tier + ", on=" + on + "]";
@@ -188,7 +191,8 @@ public class CampaignScopes {
         Optional<StoredScope> stored = stored(campaignId);
         ScopeSettings settings = stored.map(CampaignScopes::settingsOf).orElse(ScopeSettings.STARTING);
         List<Material> materials = scopes.members(campaignId).stream().map(member -> new Material(member.materialId(),
-                member.name(), member.tier(), settings.materialOn(member.materialId()))).toList();
+                member.name(), member.tier(), settings.materialOn(member.materialId()), member.addedAt(),
+                member.place())).toList();
         return new View(stored.map(StoredScope::version).orElse(0L), settings, materials);
     }
 

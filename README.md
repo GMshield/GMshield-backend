@@ -3325,6 +3325,15 @@ and nothing else).
     earlier frontend works with 1.91.0), then the backend, which ignores `signInMethod` in the sessions it reads and gives
     administration back to password sessions. A session the earlier backend renews loses its method, so after rolling
     forward again administrators sign in again with Google.
+- **Where a scope material comes from (`scope`, `materials`, the scope panel, public contract 1.92.0).** Read only: the
+  scope view's `ScopeMaterial` gains `addedAt` (the material's creation time) and `place` (`{kind: campaign|system,
+  name}`, null when it belongs nowhere), so the frontend's scope panel tells apart two materials of the same name.
+  `ScopeReads.materialLabels` places each material through the same `Materials.belongings` read the materials page
+  uses (names decrypted as the material's): its campaign, else the campaign's own system when the material is
+  attached to it, else its oldest system; `Scopes` only maps the result to `MaterialPlace`. A sample campaign's
+  materials are placed under the reserved owner, as they are named. `MaterialPlace.toString` never prints the name.
+  `ScopeChange`, what a scope means and how answers are searched are unchanged. Deploy the backend first; the frontend
+  requires 1.92.0.
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.

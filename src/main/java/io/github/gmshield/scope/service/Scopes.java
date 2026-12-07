@@ -474,8 +474,11 @@ public class Scopes {
         return kept;
     }
 
-    /** A material of a campaign's scope (Story 3.5): its id, its name and its tier. */
-    record Member(UUID materialId, String name, Tier tier) {
+    /**
+     * A material of a campaign's scope (Story 3.5): its id, its name and its tier; when it was added and where it
+     * belongs (null when it belongs nowhere, or its every place is being deleted).
+     */
+    record Member(UUID materialId, String name, Tier tier, java.time.Instant addedAt, MaterialPlace place) {
         @Override
         public String toString() {
             return "Member[materialId=" + materialId + ", tier=" + tier + "]";
@@ -499,20 +502,29 @@ public class Scopes {
             Comparator<ScopeReads.MaterialLabel> newest = Comparator.comparing(ScopeReads.MaterialLabel::createdAt,
                     Comparator.nullsLast(Comparator.reverseOrder()))
                     .thenComparing(ScopeReads.MaterialLabel::id, Comparator.reverseOrder());
-            List<ScopeReads.MaterialLabel> labels = new ArrayList<>(reads.materialLabels(tierOf.keySet()));
-            // Story 10.4: the sample library's materials are named under its reserved owner.
+            List<ScopeReads.MaterialLabel> labels = new ArrayList<>(reads.materialLabels(tierOf.keySet(),
+                    campaign.system().id()));
+            // Story 10.4: the sample library's materials are named, and placed, under its reserved owner.
             sample.ifPresent(source -> {
                 Set<UUID> sampleMaterials = new HashSet<>();
                 members.get(Tier.SYSTEM).forEach(member -> sampleMaterials.add(member.materialId()));
                 if (!sampleMaterials.isEmpty()) {
-                    labels.addAll(sampleReading(source.ownerId(), () -> reads.materialLabels(sampleMaterials)));
+                    labels.addAll(sampleReading(source.ownerId(),
+                            () -> reads.materialLabels(sampleMaterials, source.systemId())));
                 }
             });
             return labels.stream()
                     .sorted(Comparator.comparing((ScopeReads.MaterialLabel label) -> tierOf.get(label.id()))
                             .thenComparing(newest))
-                    .map(label -> new Member(label.id(), label.name(), tierOf.get(label.id()))).toList();
+                    .map(label -> new Member(label.id(), label.name(), tierOf.get(label.id()), label.createdAt(),
+                            placeOf(label.place()))).toList();
         });
+    }
+
+    private static MaterialPlace placeOf(ScopeReads.PlaceLabel place) {
+        return place == null ? null
+                : new MaterialPlace(place.campaign() ? MaterialPlace.Kind.CAMPAIGN : MaterialPlace.Kind.SYSTEM,
+                        place.name());
     }
 
     /** Page {@code page} of an allowed source of {@code scope} (Story 3.5: the ground "the current scope"), else empty. */

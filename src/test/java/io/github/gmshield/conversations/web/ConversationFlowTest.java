@@ -1503,6 +1503,9 @@ class ConversationFlowTest {
         Source ofSystem = systemSource(gm, system);
         UUID sibling = campaign(gm, system, "Mesa irmã");
         Source ofSibling = source(gm, sibling, List.of(1));
+        // Added a second later, so it is the newest of the other tier (same instants would order by random id bits).
+        clock.advance(Duration.ofSeconds(1));
+        Source nowhere = source(gm, null, List.of(1));
 
         HttpResponse<String> read = get(gm, scopePath(gm.campaign()));
 
@@ -1521,7 +1524,18 @@ class ConversationFlowTest {
                         m -> m.path("on").asBoolean(), m -> m.path("name").asString())
                 .containsExactly(tuple(own.materialId().toString(), "campaign", true, MATERIAL_NAME),
                         tuple(ofSystem.materialId().toString(), "system", true, MATERIAL_NAME),
+                        tuple(nowhere.materialId().toString(), "other", true, MATERIAL_NAME),
                         tuple(ofSibling.materialId().toString(), "other", true, MATERIAL_NAME));
+        // Contract 1.92.0: when each was added (an ISO date-time) and where it belongs (null when nowhere).
+        JsonNode campaign = json(get(gm, "/api/v1/campaigns/" + gm.campaign()));
+        scope.path("materials").forEach(m -> assertThat(java.time.Instant.parse(m.path("addedAt").asString()))
+                .isNotNull());
+        assertThat(scope.path("materials")).extracting(m -> m.path("place").isNull() ? null
+                        : m.path("place").path("kind").asString() + ":" + m.path("place").path("name").asString())
+                .containsExactly("campaign:" + campaign.path("name").asString(),
+                        "system:" + campaign.path("system").path("name").asString(), null, "campaign:Mesa irmã");
+        assertThat(scope.path("materials").get(0).path("place").propertyNames()).containsExactlyInAnyOrder("kind",
+                "name");
         assertThat(scopes.rows).doesNotContainKey(gm.campaign());
         // Another owner's campaign, an unknown one and a malformed id are not found.
         Gm other = signUp();
