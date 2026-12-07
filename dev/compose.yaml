@@ -5,6 +5,9 @@
 # - Every port is bound to 127.0.0.1 only.
 # - Every credential below is a throwaway for development on this machine. Never reuse one.
 # - Images are pinned by version and digest: the newest release at least two weeks old on 2026-11-12.
+# - The backend serves HTTPS only, as in production (L9 part B), with a throwaway authority and leaf that ./start
+#   makes in .certs/ (git-ignored): backend/ holds the leaf and ca.crt, client/ ca.crt alone. The authority's key
+#   (.certs/ca/) is mounted nowhere.
 name: gmshield-dev
 
 services:
@@ -80,12 +83,18 @@ services:
       GMSHIELD_SESSION_ABSOLUTE_TIMEOUT: ${GMSHIELD_SESSION_ABSOLUTE_TIMEOUT:-7d}
       # Story 2.10: the active model provider (the model ids keep application.yaml's defaults).
       GMSHIELD_MODEL_PROVIDER: ${GMSHIELD_MODEL_PROVIDER:-azure-openai}
+      # L9 part B: outside test mode the backend's only listener, HTTPS with the leaf of .certs/backend.
+      GMSHIELD_HTTPS_PORT: "8443"
     read_only: true
     tmpfs: ["/tmp"]
-    volumes: ["backend_files:/var/lib/gmshield/files"]   # the encrypted file store
-    ports: ["127.0.0.1:${GMSHIELD_DEV_BACKEND_PORT:-8080}:8080"]
+    volumes:
+      - backend_files:/var/lib/gmshield/files   # the encrypted file store
+      - ./.certs/backend:/run/gmshield/certs:ro
+    ports: ["127.0.0.1:${GMSHIELD_DEV_BACKEND_PORT:-8443}:8443"]
     healthcheck:
-      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/actuator/health"]
+      # Liveness from inside the container only (BusyBox's wget cannot be given the authority); the frontend and the
+      # worker verify the leaf against .certs/client/ca.crt.
+      test: ["CMD-SHELL", "wget -q --no-check-certificate -O /dev/null https://127.0.0.1:8443/actuator/health"]
       interval: 3s
       timeout: 3s
       retries: 60
@@ -100,10 +109,12 @@ services:
     depends_on:
       backend: {condition: service_healthy}
     environment:
-      GMSHIELD_BACKEND_URL: http://backend:8080
+      GMSHIELD_BACKEND_URL: https://backend:8443
       GMSHIELD_FRONTEND_CREDENTIAL: gmshield-dev-frontend-credential-throwaway   # the backend's, above
+      NODE_EXTRA_CA_CERTS: /run/gmshield/certs/ca.crt   # the throwaway authority, as in production
     read_only: true
     tmpfs: ["/tmp"]
+    volumes: ["./.certs/client:/run/gmshield/certs:ro"]
     ports: ["127.0.0.1:${GMSHIELD_DEV_FRONTEND_PORT:-3000}:3000"]
     healthcheck:
       # 200 only when the backend answers with a contract version the frontend accepts.
@@ -121,7 +132,7 @@ services:
       backend: {condition: service_healthy}
       redis: {condition: service_healthy}
     environment:
-      GMSHIELD_BACKEND_URL: http://backend:8080
+      GMSHIELD_BACKEND_URL: https://backend:8443   # verified against /run/gmshield/certs/ca.crt, as in production
       # Story 1.12: the worker's credential (the backend's, above) and its Redis connection (the work streams).
       GMSHIELD_WORKER_CREDENTIAL: gmshield-dev-worker-credential-throwaway
       GMSHIELD_REDIS_HOST: redis
@@ -135,6 +146,7 @@ services:
       GMSHIELD_ANTHROPIC_API_KEY: ${GMSHIELD_ANTHROPIC_API_KEY:-}
     read_only: true
     tmpfs: ["/tmp"]
+    volumes: ["./.certs/client:/run/gmshield/certs:ro"]
     # As in production (Story 1.15): no capability and no new privileges, so the parsing child's sandbox (a seccomp
     # filter, no network namespace) runs here exactly as it does on the server.
     cap_drop: ["ALL"]

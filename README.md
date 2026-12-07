@@ -3453,7 +3453,7 @@ that names the settings, never a value, and exits with status 78.
 | `GMSHIELD_GUARD_MAILS_PER_DAY` | mails sent in a rolling 24 h before the requests that mail are refused (default `400`, at most 2000; Gmail allows about 500) |
 | `GMSHIELD_GUARD_INCIDENT_MAILS_PER_DAY` | the incident notices' share of that total: their mails wait while the rolling 24 h hold this many mails (default `300`, from 1 to `GMSHIELD_GUARD_MAILS_PER_DAY`) |
 | `GMSHIELD_MODE` | unset, or `test` |
-| `GMSHIELD_HTTPS_PORT` | the HTTPS listener (L9 part A; both modes): unset, only HTTP `8080` listens. Set (the pipeline contract sets `8443`), the backend also listens there with TLS 1.3 only and its leaf of the private authority, `tls.crt` and `tls.key` in `/run/gmshield/certs`. Not a port from 1024 to 65535, `8080`, or a leaf that is missing, empty or not readable: `setting.invalid`, no start. The restore check starts no listener and needs no leaf (see "HTTPS listener") |
+| `GMSHIELD_HTTPS_PORT` | the HTTPS listener (L9), TLS 1.3 only with the leaf of the private authority, `tls.crt` and `tls.key` in `/run/gmshield/certs` (the pipeline contract sets `8443`). Outside test mode it is required (`setting.missing` without it) and the backend's only listener: nothing listens on `8080` (part B). In test mode it is optional: unset, only HTTP `8080` listens; set, HTTPS listens there too (part A). Not a port from 1024 to 65535, `8080`, or a leaf that is missing, empty or not readable: `setting.invalid`, no start. The restore check starts no listener and needs neither the port nor the leaf (see "HTTPS listener") |
 | `GMSHIELD_RESTORE_CHECK` | the restore check (Story 10.6 part B; outside test mode only, else `setting.invalid` with `GMSHIELD_MODE`): the absolute path of a restored backup's manifest. Set, the backend checks the restored data once and exits (see "Restore check") |
 
 `GMSHIELD_MODE=test` is set only by the pipeline, never in `.gmshield/pipeline.toml`. It uses
@@ -3502,10 +3502,13 @@ The pipeline does not mount the folder yet (F17 part B): until then every secret
 
 ## HTTPS listener
 
-From L9 part A (AD-23) the backend can listen twice: HTTP on `8080`, as before, and HTTPS on `GMSHIELD_HTTPS_PORT`
-(`shared.web.HttpsListener`, a second Tomcat connector). Both serve the same application: the credential, actuator
-and rate filters and every controller answer the same on each. The HTTPS listener speaks TLS 1.3 only and presents
-the backend's leaf, issued by the private authority for the name `gmshield-backend` (GMshield-pipeline
+Since L9 part B (AD-23) the backend serves HTTPS only outside test mode: the server's one Tomcat connector takes
+`GMSHIELD_HTTPS_PORT` and TLS (`shared.web.HttpsListener`), and nothing listens on `8080`, not even on localhost. A
+production start without the port is refused (`setting.missing`, exit 78). In test mode HTTP `8080` stays for the
+pipeline's fixed stand-in addresses (`http://stand-in-backend:8080`), with HTTPS beside it when the port is set, as in
+part A: the staging copy and the end-to-end test open both, with the run's throwaway leaf. Either way the HTTPS listener
+serves the whole application: the credential, actuator and rate filters and every controller. It speaks TLS 1.3 only
+and presents the backend's leaf, issued by the private authority for the name `gmshield-backend` (GMshield-pipeline
 `deploy/certs.sh`). The frontend and the worker verify the chain and that name against `ca.crt`; the backend asks
 them for no certificate, their credentials stay the `Authorization` header.
 
@@ -3514,13 +3517,16 @@ backend (`docker restart gmshield-backend`). Its key never appears in a
 log. A start without the leaf prints the refusal line that names `GMSHIELD_HTTPS_PORT` and exits with 78, and a file
 the server cannot read as a certificate or as a key stops the start as well. One case passes the start: a key that is
 not the certificate's (the server does not compare them). Every handshake then fails, so no caller gets an answer and
-nothing is sent; `deploy/certs.sh issue` checks the pair each time it runs, and `tests/stack_check.sh` checks that
-the listener answers. At start the log has one `https_listener.added` line with the port.
+nothing is sent; `deploy/certs.sh issue` checks the pair each time it runs, the deploy's health check over HTTPS fails
+and rolls the release back, and `tests/stack_check.sh` checks that the listener answers. At start the log has one
+`https_listener.added` line with the port and `httpListener` (`true` in test mode only).
 
-Both listeners exist for one release, so that each application still deploys and rolls back alone: the frontend and
-the worker move to `https://gmshield-backend:8443` through their own settings once this release runs. Part B then
-removes the HTTP listener from production. In test mode the fixed addresses stay `http://stand-in-backend:8080`; the
-pipeline's staging copy opens the HTTPS listener too, with the run's throwaway leaf.
+The contract (`.gmshield/pipeline.toml`) has `port = 8443` and `health_scheme = "https"`: the deploy's health check
+calls `https://gmshield-backend:8443/actuator/health` verified against `ca.crt`, and the post-deploy DAST scans that
+address. Part A (two listeners for one release) let each application deploy and roll back alone; part B's release
+comes after the pipeline's probes moved to HTTPS, and its rollback restores the previous container, which serves both
+ports. The development setup (`dev/`) runs outside test mode too: it makes its own throwaway authority and leaf (see
+`dev/README.md`).
 
 ## Restore check
 

@@ -16,3 +16,7 @@ df5c5a6e2a25ce1f6c64c8728b09c3dc4ef188d9:src/integrationTest/java/io/github/gmsh
 df5c5a6e2a25ce1f6c64c8728b09c3dc4ef188d9:src/test/java/io/github/gmshield/accounts/web/SignUpFlowTest.java:generic-api-key:318
 # Story 8.3: the breached sample password of the recovery flow test (a public weak password from the 8.1 breach list), not a secret.
 a0266802be96b412f984598b3886ef7cdaebdacb:src/test/java/io/github/gmshield/accounts/web/PasswordRecoveryFlowTest.java:generic-api-key:314
+# L9 part B: dev/README.md's curl examples now call HTTPS 8443; the bearer values are the dev setup's throwaway
+# credentials from dev/.env.example (named "...-throwaway"), not secrets.
+c54af31c281129c2ab7539d81087586f2db6027c:dev/README.md:curl-auth-header:73
+c54af31c281129c2ab7539d81087586f2db6027c:dev/README.md:curl-auth-header:81

@@ -67,10 +67,16 @@ class SecretFilesIntegrationTest {
                 Map.entry("GMSHIELD_GOOGLE_CLIENT_SECRET", "google-client-secret"),
                 Map.entry("GMSHIELD_PUBLIC_URL", "http://localhost:3000"),
                 Map.entry("GMSHIELD_FRONTEND_CREDENTIAL", HexFormat.of().formatHex(randomBytes(32))),
-                Map.entry("GMSHIELD_WORKER_CREDENTIAL", HexFormat.of().formatHex(randomBytes(32))));
+                Map.entry("GMSHIELD_WORKER_CREDENTIAL", HexFormat.of().formatHex(randomBytes(32))),
+                Map.entry("GMSHIELD_HTTPS_PORT", "8443"));
+        // L9 part B: a production start needs the HTTPS port and its leaf; the start-up check only looks at the files,
+        // and this application runs without a web server.
+        Path certificates = Files.createDirectory(folder.resolve("certs"));
+        Files.writeString(certificates.resolve("tls.crt"), "certificate");
+        Files.writeString(certificates.resolve("tls.key"), "key");
         ByteArrayOutputStream printed = new ByteArrayOutputStream();
 
-        SpringApplication application = GmshieldApplication.prepare(environment, secrets,
+        SpringApplication application = GmshieldApplication.prepare(environment, secrets, certificates,
                 new PrintStream(printed, true, StandardCharsets.UTF_8)).orElseThrow();
         assertThat(printed.size()).isZero();
         assertThat(application.getAdditionalProfiles()).isEmpty();
