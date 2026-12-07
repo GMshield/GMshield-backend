@@ -1,6 +1,7 @@
 package io.github.gmshield.scope.web;
 
 import io.github.gmshield.scope.service.CampaignScopes;
+import io.github.gmshield.scope.service.MaterialPlace;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.ApiProblem;
 import io.swagger.v3.oas.annotations.Operation;
@@ -43,17 +44,40 @@ class ScopeController {
         this.scopes = scopes;
     }
 
-    @Schema(name = "ScopeMaterial", requiredProperties = {"id", "name", "tier", "on"})
+    @Schema(name = "ScopeMaterialPlace", requiredProperties = {"kind", "name"})
+    record PlaceView(
+            @Schema(description = "campaign (the campaign it belongs to) or system (one of its game systems: the"
+                    + " campaign's own system when it is attached to it, else its oldest)",
+                    allowableValues = {"campaign", "system"}) String kind,
+            @Schema(description = "The campaign's or the system's name") String name) {
+
+        static PlaceView of(MaterialPlace place) {
+            return place == null ? null : new PlaceView(place.kind().word(), place.name());
+        }
+
+        @Override
+        public String toString() {
+            return "PlaceView[kind=" + kind + "]";
+        }
+    }
+
+    @Schema(name = "ScopeMaterial", requiredProperties = {"id", "name", "tier", "on", "addedAt", "place"})
     record MaterialView(
             @Schema(description = "The material's id", format = "uuid") String id,
             @Schema(description = "The material's name") String name,
             @Schema(description = "The tier it falls in", allowableValues = {"campaign", "system", "other"})
             String tier,
-            @Schema(description = "Whether it is switched on (a material is on unless switched off)") boolean on) {
+            @Schema(description = "Whether it is switched on (a material is on unless switched off)") boolean on,
+            @Schema(description = "When the material was added to the library (read only; contract 1.92.0)",
+                    format = "date-time") String addedAt,
+            @Schema(description = "Where the material belongs, so two materials of the same name can be told apart;"
+                    + " null when it belongs to no campaign and no system (read only; contract 1.92.0)",
+                    nullable = true) PlaceView place) {
 
         static MaterialView of(CampaignScopes.Material material) {
             return new MaterialView(material.id().toString(), material.name(), material.tier().word(),
-                    material.on());
+                    material.on(), material.addedAt() == null ? null : material.addedAt().toString(),
+                    PlaceView.of(material.place()));
         }
 
         @Override

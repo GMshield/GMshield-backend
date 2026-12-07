@@ -4623,6 +4623,11 @@
       },
       "ScopeMaterial" : {
         "properties" : {
+          "addedAt" : {
+            "description" : "When the material was added to the library (read only; contract 1.92.0)",
+            "format" : "date-time",
+            "type" : "string"
+          },
           "id" : {
             "description" : "The material's id",
             "format" : "uuid",
@@ -4636,13 +4641,36 @@
             "description" : "Whether it is switched on (a material is on unless switched off)",
             "type" : "boolean"
           },
+          "place" : {
+            "anyOf" : [ {
+              "$ref" : "#/components/schemas/ScopeMaterialPlace"
+            }, {
+              "type" : "null"
+            } ],
+            "description" : "Where the material belongs, so two materials of the same name can be told apart; null when it belongs to no campaign and no system (read only; contract 1.92.0)"
+          },
           "tier" : {
             "description" : "The tier it falls in",
             "enum" : [ "campaign", "system", "other" ],
             "type" : "string"
           }
         },
-        "required" : [ "id", "name", "on", "tier" ],
+        "required" : [ "addedAt", "id", "name", "on", "place", "tier" ],
+        "type" : "object"
+      },
+      "ScopeMaterialPlace" : {
+        "properties" : {
+          "kind" : {
+            "description" : "campaign (the campaign it belongs to) or system (one of its game systems: the campaign's own system when it is attached to it, else its oldest)",
+            "enum" : [ "campaign", "system" ],
+            "type" : "string"
+          },
+          "name" : {
+            "description" : "The campaign's or the system's name",
+            "type" : "string"
+          }
+        },
+        "required" : [ "kind", "name" ],
         "type" : "object"
       },
       "Search" : {
@@ -5677,7 +5705,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.91.0"
+    "version" : "1.92.0"
   },
   "openapi" : "3.1.0",
   "paths" : {

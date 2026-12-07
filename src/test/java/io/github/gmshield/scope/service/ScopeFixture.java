@@ -206,6 +206,14 @@ final class ScopeFixture {
         return clock;
     }
 
+    /** Attaches the owner's material to one more game system, after the ones it has. */
+    void attach(UUID owner, UUID materialId, UUID system) {
+        as(owner, () -> {
+            materials.insertMaterialSystem(new MaterialSystemRow(Ids.newId(), owner, materialId, system, next()));
+            return null;
+        });
+    }
+
     private <T> T as(UUID owner, Supplier<T> work) {
         return OwnerContext.callAs(owner, () -> new TransactionTemplate(transactions).execute(status -> work.get()));
     }

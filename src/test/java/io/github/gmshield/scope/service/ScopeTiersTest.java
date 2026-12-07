@@ -67,7 +67,7 @@ class ScopeTiersTest {
                 beans.getBeanProvider(Clock.class));
         scopes = new Scopes(library, TestMaterials.scopeReads(materials, index, vault,
                 ids -> ids.stream().filter(unended::contains).collect(java.util.stream.Collectors.toSet()),
-                ids -> Set.of(), beans.getBeanProvider(PlatformTransactionManager.class)), TestMaterials.NO_RECORDS,
+                ids -> Set.of(), beans.getBeanProvider(PlatformTransactionManager.class), library), TestMaterials.NO_RECORDS,
                 TestMaterials.CORE_KEYS, TestMaterials.NO_TERMS, artifacts, overrides, vault,
                 beans.getBeanProvider(PlatformTransactionManager.class));
         campaignScopes = new CampaignScopes(store, scopes, library,
@@ -260,6 +260,62 @@ class ScopeTiersTest {
         assertThat(members).extracting(Scopes.Member::materialId).doesNotContain(materialOf(notReady));
         assertThat(members.getFirst().name()).isEqualTo(ScopeFixture.MATERIAL_NAME);
         assertThat(members.getFirst().toString()).doesNotContain(ScopeFixture.MATERIAL_NAME);
+    }
+
+    @Test
+    void eachMemberCarriesWhenItWasAddedAndWhereItBelongsSoTwoOfOneNameDiffer() {
+        World w = world();
+        UUID nowhere = fixture.material(w.gm().owner(), null, null, "ready").getFirst();
+        UUID farSystem = as(w.gm().owner(), () -> library.campaign(w.farCampaign()).orElseThrow().system().id());
+        // Attached to another system first, then to the campaign's own: the campaign's system is named.
+        UUID twoSystems = fixture.material(w.gm().owner(), null, farSystem, "ready").getFirst();
+        fixture.attach(w.gm().owner(), materialOf(twoSystems), w.gm().system());
+        String campaignName = as(w.gm().owner(), () -> library.campaign(w.gm().campaign()).orElseThrow().name());
+        String systemName = as(w.gm().owner(), () -> library.campaign(w.gm().campaign()).orElseThrow().system()
+                .name());
+        String otherCampaignName = as(w.gm().owner(), () -> library.campaign(w.otherCampaign()).orElseThrow().name());
+
+        CampaignScopes.View view = as(w.gm().owner(), () -> campaignScopes.view(w.gm().campaign())).orElseThrow();
+
+        java.util.Map<UUID, CampaignScopes.Material> byId = new java.util.HashMap<>();
+        view.materials().forEach(material -> byId.put(material.id(), material));
+        assertThat(byId.get(materialOf(w.a())).place())
+                .isEqualTo(new MaterialPlace(MaterialPlace.Kind.CAMPAIGN, campaignName));
+        assertThat(byId.get(materialOf(w.b())).place())
+                .isEqualTo(new MaterialPlace(MaterialPlace.Kind.SYSTEM, systemName));
+        assertThat(byId.get(materialOf(w.c())).place())
+                .isEqualTo(new MaterialPlace(MaterialPlace.Kind.CAMPAIGN, otherCampaignName));
+        assertThat(byId.get(materialOf(w.d())).place())
+                .isEqualTo(new MaterialPlace(MaterialPlace.Kind.CAMPAIGN, "Campanha distante"));
+        assertThat(byId.get(materialOf(w.e())).place())
+                .isEqualTo(new MaterialPlace(MaterialPlace.Kind.SYSTEM, "Outro sistema"));
+        assertThat(byId.get(materialOf(twoSystems)).place())
+                .isEqualTo(new MaterialPlace(MaterialPlace.Kind.SYSTEM, systemName));
+        assertThat(byId.get(materialOf(nowhere)).place()).isNull();
+        // Every row has the date its material was added; all share one name, and the places tell them apart.
+        view.materials().forEach(material -> assertThat(material.addedAt())
+                .isEqualTo(materials.materials.get(material.id()).createdAt()));
+        assertThat(view.materials()).extracting(CampaignScopes.Material::name).containsOnly(ScopeFixture.MATERIAL_NAME);
+        assertThat(byId.get(materialOf(w.a())).place().toString()).doesNotContain(campaignName);
+        assertThat(byId.get(materialOf(w.a())).toString()).doesNotContain(campaignName)
+                .doesNotContain(ScopeFixture.MATERIAL_NAME);
+    }
+
+    @Test
+    void aMaterialOnTwoSystemsNeitherTheCampaignsIsPlacedUnderTheOlder() {
+        World w = world();
+        UUID farSystem = as(w.gm().owner(), () -> library.campaign(w.farCampaign()).orElseThrow().system().id());
+        UUID thirdSystem = fixture.system(w.gm().owner(), "Terceiro sistema");
+        UUID twoSystems = fixture.material(w.gm().owner(), null, farSystem, "ready").getFirst();
+        fixture.attach(w.gm().owner(), materialOf(twoSystems), thirdSystem);
+
+        CampaignScopes.View view = as(w.gm().owner(), () -> campaignScopes.view(w.gm().campaign())).orElseThrow();
+
+        assertThat(view.materials()).filteredOn(material -> material.id().equals(materialOf(twoSystems)))
+                .singleElement().satisfies(material -> {
+                    assertThat(material.tier()).isEqualTo(Tier.OTHER);
+                    assertThat(material.place()).isEqualTo(new MaterialPlace(MaterialPlace.Kind.SYSTEM, "Outro sistema"));
+                });
     }
 
     // --- the stored settings
