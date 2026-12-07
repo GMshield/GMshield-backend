@@ -65,10 +65,16 @@ public class GmshieldApplication {
      * after this start-up check.
      */
     static Optional<SpringApplication> prepare(Map<String, String> environment, Path secrets, PrintStream out) {
+        return prepare(environment, secrets, Path.of(StartupSettings.CERTS_DIR), out);
+    }
+
+    /** As {@link #prepare(Map, Path, PrintStream)}, with the folder the HTTPS listener's leaf is read from. */
+    static Optional<SpringApplication> prepare(Map<String, String> environment, Path secrets, Path certificates,
+                                               PrintStream out) {
         SecretFiles.Read files = SecretFiles.read(secrets, StartupSettings.SECRETS, environment);
         StartupSettings settings = files.refused()
                 ? StartupSettings.refusedBy(files.refusalReason(), files.refusedSettings())
-                : StartupSettings.check(files.merged(environment));
+                : StartupSettings.check(files.merged(environment), certificates);
         if (settings.refused()) {
             // Printed before Spring and its logging exist: same one-line JSON shape, names only.
             out.println(settings.refusalLine());

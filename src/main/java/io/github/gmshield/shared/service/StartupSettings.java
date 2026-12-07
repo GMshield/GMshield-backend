@@ -37,11 +37,13 @@ import java.util.stream.Collectors;
  * accepted outside test mode only (test mode's vault keys are random, so nothing restored could be read): the backend
  * then starts with the {@code restore-check} profile, runs the check once and exits.
  *
- * The HTTPS listener {@code GMSHIELD_HTTPS_PORT} (L9 part A), in both modes: unset, there is none; set, it must be a
- * port from 1024 to 65535 other than the HTTP one, and the leaf ({@code tls.crt} and {@code tls.key} in
- * {@code /run/gmshield/certs}) must be there to read, or the start is refused: the backend never starts without a
- * listener it was asked for. What the two files hold is the server's to read (a file that is no certificate or no key
- * stops its start). The restore check starts no listener and asks for no leaf.
+ * The HTTPS listener {@code GMSHIELD_HTTPS_PORT} (L9). Outside test mode it is required ({@code setting.missing}
+ * without it) and is the only listener (part B): the backend serves HTTPS only. In test mode it is optional: unset,
+ * only HTTP 8080 listens; set, HTTPS listens beside it (part A). Set, it must be a port from 1024 to 65535 other than
+ * the HTTP one, and the leaf ({@code tls.crt} and {@code tls.key} in {@code /run/gmshield/certs}) must be there to
+ * read, or the start is refused ({@code setting.invalid}): the backend never starts without a listener it was asked
+ * for. What the two files hold is the server's to read (a file that is no certificate or no key stops its start). The
+ * restore check starts no listener: it needs neither the port nor the leaf.
  *
  * The previous master key {@code GMSHIELD_VAULT_PREVIOUS_MASTER_KEY} (security report F6), outside test mode only and
  * optional: when set (not blank), it must be 32 bytes in Base64 like the other two and differ from both, or the start is
@@ -73,8 +75,9 @@ public record StartupSettings(boolean testMode, boolean redisTls, boolean restor
     public static final String RESTORE_CHECK_PROFILE = "restore-check";
 
     /**
-     * The port of the HTTPS listener (L9 part A), beside the HTTP one: TLS 1.3 with the leaf of the private authority
-     * in {@link #CERTS_DIR}. Set by the pipeline contract ({@code .gmshield/pipeline.toml}); unset, only HTTP listens.
+     * The port of the HTTPS listener (L9): TLS 1.3 with the leaf of the private authority in {@link #CERTS_DIR}. Set by
+     * the pipeline contract ({@code .gmshield/pipeline.toml}). Outside test mode it is required and the only listener
+     * (part B); in test mode it is optional and listens beside HTTP {@link #HTTP_PORT} (part A).
      */
     public static final String HTTPS_PORT = "GMSHIELD_HTTPS_PORT";
     /** Where the pipeline mounts the service's certificates folder (read-only). */
@@ -82,7 +85,7 @@ public record StartupSettings(boolean testMode, boolean redisTls, boolean restor
     /** The backend's leaf certificate and its key, in PEM, inside {@link #CERTS_DIR}. */
     public static final String LEAF_CERTIFICATE = "tls.crt";
     public static final String LEAF_KEY = "tls.key";
-    /** The HTTP listener's port ({@code server.port}): the HTTPS one cannot take it. */
+    /** The HTTP listener's port of test mode ({@code server.port}): the HTTPS one cannot take it. */
     public static final int HTTP_PORT = 8080;
     private static final int LOWEST_HTTPS_PORT = 1024;
     private static final int HIGHEST_PORT = 65535;
@@ -189,6 +192,11 @@ public record StartupSettings(boolean testMode, boolean redisTls, boolean restor
             List<String> required = new ArrayList<>(REQUIRED);
             if (!isBlank(signUp) && "true".equals(signUp.strip())) {
                 required.addAll(PASSWORD_SIGN_UP_REQUIRED);
+            }
+            // L9 part B: outside test mode the backend serves HTTPS only, so it needs the port; the restore check
+            // starts no listener.
+            if (isBlank(environment.get(RESTORE_CHECK))) {
+                required.add(HTTPS_PORT);
             }
             List<String> missing = required.stream().filter(name -> isBlank(environment.get(name))).toList();
             if (!missing.isEmpty()) {

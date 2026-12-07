@@ -29,7 +29,7 @@ data (database, Redis file, Qdrant storage).
 
 | Service | Address on the workstation | Throwaway credential |
 |---|---|---|
-| Backend | http://127.0.0.1:8080 (`/actuator/health`; `/api/v1/*` only with `Authorization: Bearer gmshield-dev-frontend-credential-throwaway`) | the frontend's service credential, same value |
+| Backend | https://localhost:8443, HTTPS only (`/actuator/health`; `/api/v1/*` only with `Authorization: Bearer gmshield-dev-frontend-credential-throwaway`) | the frontend's service credential, same value |
 | PostgreSQL | 127.0.0.1:5432, database `gmshield` | user `gmshield`, password `gmshield-dev` |
 | Redis | 127.0.0.1:6379 | password `gmshield-dev` |
 | Qdrant | http://127.0.0.1:6333 | API key `gmshield-dev` |
@@ -38,7 +38,7 @@ data (database, Redis file, Qdrant storage).
 
 Every port is bound to 127.0.0.1: nothing is reachable from another machine. The credentials are
 for development on this machine only. A port that is taken can be moved for one start, for example
-`GMSHIELD_DEV_BACKEND_PORT=18080 dev/start` (also `GMSHIELD_DEV_POSTGRES_PORT`,
+`GMSHIELD_DEV_BACKEND_PORT=18443 dev/start` (also `GMSHIELD_DEV_POSTGRES_PORT`,
 `GMSHIELD_DEV_REDIS_PORT`, `GMSHIELD_DEV_QDRANT_PORT`, `GMSHIELD_DEV_FRONTEND_PORT`).
 To keep overrides, and the real Google client and model key, without exporting them in the shell,
 copy [`.env.example`](.env.example) to `dev/.env` (git-ignored): Docker Compose reads it on every start.
@@ -46,6 +46,13 @@ copy [`.env.example`](.env.example) to `dev/.env` (git-ignored): Docker Compose 
 The backend, the frontend and the worker run here as they do in production: outside test mode,
 with their settings given in `compose.yaml`, as a non-root user on a read-only root filesystem with
 a tmpfs on `/tmp`.
+
+The backend serves HTTPS only, as in production (L9 part B): TLS 1.3 on 8443, nothing on 8080. `dev/start` makes a
+throwaway authority and a leaf for `backend`, `localhost` and `127.0.0.1` in `dev/.certs/` (git-ignored; it needs
+`openssl`), and makes the leaf again before it expires. The frontend and the worker call `https://backend:8443` and
+verify it against `dev/.certs/client/ca.crt`, mounted as `/run/gmshield/certs/ca.crt`. By hand:
+`curl --cacert dev/.certs/client/ca.crt https://localhost:8443/actuator/health`. `rm -r dev/.certs` makes a new
+authority at the next start.
 
 The worker refuses to start without at least one model provider's key (Story 2.10). `compose.yaml` passes
 `GMSHIELD_AZURE_OPENAI_API_KEY` and `GMSHIELD_AZURE_OPENAI_BASE_URL` (the resource's
@@ -63,7 +70,7 @@ repository. `GMSHIELD_PUBLIC_URL` is set to that frontend address.
 
 The backend answers `/api/v1/*` only with the frontend's service credential (Story 1.10):
 `compose.yaml` gives the backend and the frontend the same throwaway value. To call the backend by
-hand, `curl -H 'Authorization: Bearer gmshield-dev-frontend-credential-throwaway' http://127.0.0.1:8080/api/v1/version`.
+hand, `curl --cacert dev/.certs/client/ca.crt -H 'Authorization: Bearer gmshield-dev-frontend-credential-throwaway' https://localhost:8443/api/v1/version`.
 The session timings default to 15 minutes before renewal, 60 seconds of overlap, 24 hours idle and
 7 days in total; to watch a rotation, shorten them for one start, for example
 `GMSHIELD_SESSION_RENEW_AFTER=20s GMSHIELD_SESSION_OVERLAP=5s GMSHIELD_SESSION_IDLE_TIMEOUT=2m dev/start`.
@@ -71,7 +78,7 @@ The session timings default to 15 minutes before renewal, 60 seconds of overlap,
 The worker reads the work streams in Redis (Story 1.12) as the `default` account with the same
 throwaway password, without TLS, and calls `/internal/v1` with the worker's credential:
 `compose.yaml` gives the backend and the worker the same throwaway value. To call the internal API by
-hand, `curl -H 'Authorization: Bearer gmshield-dev-worker-credential-throwaway' http://127.0.0.1:8080/internal/v1/version`.
+hand, `curl --cacert dev/.certs/client/ca.crt -H 'Authorization: Bearer gmshield-dev-worker-credential-throwaway' https://localhost:8443/internal/v1/version`.
 
 ## It never runs on its own
 

@@ -16,6 +16,10 @@ import tools.jackson.databind.json.JsonMapper;
 /** Mode and settings at start (I/O matrix of Story 1.1: missing setting, mixed mode). */
 class StartupSettingsTest {
 
+    /** The mounted certificates folder of a production start: the backend's leaf (L9). */
+    @TempDir
+    static Path mounted;
+
     private static final String SECRET_VALUE = "s3cr3t-value-never-printed";
     /** 32 bytes of 5 and of 6, in Base64. */
     private static final String MASTER_KEY = "BQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQU=";
@@ -27,7 +31,7 @@ class StartupSettingsTest {
 
     @Test
     void testModeNeedsNoSetting() {
-        StartupSettings settings = StartupSettings.check(Map.of("GMSHIELD_MODE", "test"));
+        StartupSettings settings = check(Map.of("GMSHIELD_MODE", "test"));
 
         assertThat(settings.refused()).isFalse();
         assertThat(settings.testMode()).isTrue();
@@ -35,7 +39,7 @@ class StartupSettingsTest {
 
     @Test
     void outsideTestModeEverySettingPresentIsAllowed() {
-        StartupSettings settings = StartupSettings.check(production());
+        StartupSettings settings = check(production());
 
         assertThat(settings.refused()).isFalse();
         assertThat(settings.testMode()).isFalse();
@@ -47,12 +51,12 @@ class StartupSettingsTest {
             Map<String, String> environment = new HashMap<>(mode);
             for (String accepted : new String[] {"", "  ", "dona@example.test", " Dona.Mesa+gm@Example.test "}) {
                 environment.put("GMSHIELD_FIRST_ADMINISTRATOR", accepted);
-                assertThat(StartupSettings.check(environment).refused()).as(accepted).isFalse();
+                assertThat(check(environment).refused()).as(accepted).isFalse();
             }
             for (String malformed : new String[] {"dona", "dona@", "@example.test", "dona@example", "a b@example.test",
                 "Dona <dona@example.test>", "dona@example.test,outra@example.test", "a".repeat(65) + "@example.test"}) {
                 environment.put("GMSHIELD_FIRST_ADMINISTRATOR", malformed);
-                StartupSettings settings = StartupSettings.check(environment);
+                StartupSettings settings = check(environment);
                 assertThat(settings.refusedSettings()).as(malformed).containsExactly("GMSHIELD_FIRST_ADMINISTRATOR");
                 assertThat(settings.refusalReason()).isEqualTo("setting.invalid");
                 assertThat(settings.refusalLine()).doesNotContain(malformed);
@@ -65,7 +69,7 @@ class StartupSettingsTest {
         Map<String, String> environment = production();
         environment.remove("GMSHIELD_DB_PASSWORD");
 
-        StartupSettings settings = StartupSettings.check(environment);
+        StartupSettings settings = check(environment);
 
         assertThat(settings.refused()).isTrue();
         assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_DB_PASSWORD");
@@ -74,9 +78,11 @@ class StartupSettingsTest {
 
     @Test
     void withoutAnySettingEveryRequiredOneIsNamed() {
-        StartupSettings settings = StartupSettings.check(Map.of());
+        StartupSettings settings = check(Map.of());
 
-        assertThat(settings.refusedSettings()).containsExactlyElementsOf(StartupSettings.REQUIRED);
+        List<String> required = new java.util.ArrayList<>(StartupSettings.REQUIRED);
+        required.add(StartupSettings.HTTPS_PORT);
+        assertThat(settings.refusedSettings()).containsExactlyElementsOf(required);
     }
 
     @Test
@@ -84,13 +90,13 @@ class StartupSettingsTest {
         Map<String, String> environment = production();
         environment.put("GMSHIELD_REDIS_PASSWORD", " ");
 
-        assertThat(StartupSettings.check(environment).refusedSettings()).containsExactly("GMSHIELD_REDIS_PASSWORD");
+        assertThat(check(environment).refusedSettings()).containsExactly("GMSHIELD_REDIS_PASSWORD");
     }
 
     @Test
     void testModeWithAProductionSecretIsRefusedNamingTheConflict() {
         for (String secret : StartupSettings.SECRETS) {
-            StartupSettings settings = StartupSettings.check(Map.of("GMSHIELD_MODE", "test", secret, SECRET_VALUE));
+            StartupSettings settings = check(Map.of("GMSHIELD_MODE", "test", secret, SECRET_VALUE));
 
             assertThat(settings.refused()).isTrue();
             assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_MODE", secret);
@@ -100,16 +106,16 @@ class StartupSettingsTest {
 
     @Test
     void outsideTestModeRedisTlsIsOnUnlessSwitchedOff() {
-        assertThat(StartupSettings.check(production()).redisTls()).isTrue();
-        assertThat(StartupSettings.check(production()).profiles()).containsExactly("redis-tls");
+        assertThat(check(production()).redisTls()).isTrue();
+        assertThat(check(production()).profiles()).containsExactly("redis-tls");
 
         Map<String, String> environment = production();
         environment.put("GMSHIELD_REDIS_TLS", "true");
-        assertThat(StartupSettings.check(environment).profiles()).containsExactly("redis-tls");
+        assertThat(check(environment).profiles()).containsExactly("redis-tls");
 
         environment.put("GMSHIELD_REDIS_TLS", "false");
-        assertThat(StartupSettings.check(environment).redisTls()).isFalse();
-        assertThat(StartupSettings.check(environment).profiles()).isEmpty();
+        assertThat(check(environment).redisTls()).isFalse();
+        assertThat(check(environment).profiles()).isEmpty();
     }
 
     @Test
@@ -117,7 +123,7 @@ class StartupSettingsTest {
         Map<String, String> environment = production();
         environment.put("GMSHIELD_REDIS_TLS", "no");
 
-        StartupSettings settings = StartupSettings.check(environment);
+        StartupSettings settings = check(environment);
 
         assertThat(settings.refused()).isTrue();
         assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_REDIS_TLS");
@@ -126,7 +132,7 @@ class StartupSettingsTest {
 
     @Test
     void testModeUsesPlainConnections() {
-        StartupSettings settings = StartupSettings.check(Map.of("GMSHIELD_MODE", "test"));
+        StartupSettings settings = check(Map.of("GMSHIELD_MODE", "test"));
 
         assertThat(settings.redisTls()).isFalse();
         assertThat(settings.profiles()).containsExactly("test-mode");
@@ -137,7 +143,7 @@ class StartupSettingsTest {
         Map<String, String> environment = production();
         environment.put("GMSHIELD_MODE", "Test");
 
-        StartupSettings settings = StartupSettings.check(environment);
+        StartupSettings settings = check(environment);
 
         assertThat(settings.refused()).isTrue();
         assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_MODE");
@@ -150,7 +156,7 @@ class StartupSettingsTest {
         environment.remove("GMSHIELD_VAULT_MASTER_KEY");
         environment.remove("GMSHIELD_VAULT_INDEX_KEY");
 
-        StartupSettings settings = StartupSettings.check(environment);
+        StartupSettings settings = check(environment);
 
         assertThat(settings.refused()).isTrue();
         assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_VAULT_MASTER_KEY", "GMSHIELD_VAULT_INDEX_KEY");
@@ -166,7 +172,7 @@ class StartupSettingsTest {
             Map<String, String> environment = production();
             environment.put("GMSHIELD_VAULT_INDEX_KEY", bad);
 
-            StartupSettings settings = StartupSettings.check(environment);
+            StartupSettings settings = check(environment);
 
             assertThat(settings.refused()).isTrue();
             assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_VAULT_INDEX_KEY");
@@ -180,7 +186,7 @@ class StartupSettingsTest {
         Map<String, String> environment = production();
         environment.put("GMSHIELD_VAULT_INDEX_KEY", MASTER_KEY);
 
-        StartupSettings settings = StartupSettings.check(environment);
+        StartupSettings settings = check(environment);
 
         assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_VAULT_MASTER_KEY", "GMSHIELD_VAULT_INDEX_KEY");
         assertRefusalLine(settings, "setting.invalid");
@@ -189,7 +195,7 @@ class StartupSettingsTest {
     @Test
     void vaultKeysAreProductionSecretsThatTestModeRefuses() {
         assertThat(StartupSettings.SECRETS).contains("GMSHIELD_VAULT_MASTER_KEY", "GMSHIELD_VAULT_INDEX_KEY");
-        StartupSettings settings = StartupSettings.check(Map.of("GMSHIELD_MODE", "test", "GMSHIELD_VAULT_MASTER_KEY", MASTER_KEY));
+        StartupSettings settings = check(Map.of("GMSHIELD_MODE", "test", "GMSHIELD_VAULT_MASTER_KEY", MASTER_KEY));
 
         assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_MODE", "GMSHIELD_VAULT_MASTER_KEY");
         assertThat(settings.refusalLine()).doesNotContain(MASTER_KEY);
@@ -203,9 +209,9 @@ class StartupSettingsTest {
         Map<String, String> environment = production();
         environment.put("GMSHIELD_VAULT_PREVIOUS_MASTER_KEY", PREVIOUS_KEY);
 
-        assertThat(StartupSettings.check(environment).refused()).isFalse();
+        assertThat(check(environment).refused()).isFalse();
         environment.put("GMSHIELD_VAULT_PREVIOUS_MASTER_KEY", "  ");   // an emptied line once the key is removed
-        assertThat(StartupSettings.check(environment).refused()).isFalse();
+        assertThat(check(environment).refused()).isFalse();
         assertThat(StartupSettings.REQUIRED).doesNotContain("GMSHIELD_VAULT_PREVIOUS_MASTER_KEY");
     }
 
@@ -222,7 +228,7 @@ class StartupSettingsTest {
             Map<String, String> environment = production();
             environment.put("GMSHIELD_VAULT_PREVIOUS_MASTER_KEY", bad);
 
-            StartupSettings settings = StartupSettings.check(environment);
+            StartupSettings settings = check(environment);
 
             assertThat(settings.refused()).isTrue();
             assertThat(settings.refusedSettings()).containsExactlyElementsOf(names);
@@ -233,7 +239,7 @@ class StartupSettingsTest {
 
     @Test
     void thePreviousMasterKeyIsAProductionSecretThatTestModeRefuses() {
-        StartupSettings settings = StartupSettings.check(
+        StartupSettings settings = check(
                 Map.of("GMSHIELD_MODE", "test", "GMSHIELD_VAULT_PREVIOUS_MASTER_KEY", PREVIOUS_KEY));
 
         assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_MODE", "GMSHIELD_VAULT_PREVIOUS_MASTER_KEY");
@@ -255,7 +261,7 @@ class StartupSettingsTest {
         environment.remove("GMSHIELD_GOOGLE_CLIENT_SECRET");
         environment.remove("GMSHIELD_PUBLIC_URL");
 
-        StartupSettings settings = StartupSettings.check(environment);
+        StartupSettings settings = check(environment);
 
         assertThat(settings.refused()).isTrue();
         assertThat(settings.refusedSettings())
@@ -267,13 +273,13 @@ class StartupSettingsTest {
     void theGoogleClientIsAProductionSecretThatTestModeRefuses() {
         for (String secret : new String[] {"GMSHIELD_GOOGLE_CLIENT_ID", "GMSHIELD_GOOGLE_CLIENT_SECRET"}) {
             assertThat(StartupSettings.SECRETS).contains(secret);
-            StartupSettings settings = StartupSettings.check(Map.of("GMSHIELD_MODE", "test", secret, SECRET_VALUE));
+            StartupSettings settings = check(Map.of("GMSHIELD_MODE", "test", secret, SECRET_VALUE));
 
             assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_MODE", secret);
             assertRefusalLine(settings, "mode.test_with_production_secret");
         }
         // The public URL is a plain setting: the pipeline's staging copy has it, and test mode ignores it.
-        assertThat(StartupSettings.check(Map.of("GMSHIELD_MODE", "test", "GMSHIELD_PUBLIC_URL", "http://localhost:3000"))
+        assertThat(check(Map.of("GMSHIELD_MODE", "test", "GMSHIELD_PUBLIC_URL", "http://localhost:3000"))
                 .refused()).isFalse();
     }
 
@@ -283,7 +289,7 @@ class StartupSettingsTest {
                 "https://app.example", "https://app.example/"}) {
             Map<String, String> environment = production();
             environment.put("GMSHIELD_PUBLIC_URL", good);
-            assertThat(StartupSettings.check(environment).refused()).as(good).isFalse();
+            assertThat(check(environment).refused()).as(good).isFalse();
         }
         assertThat(StartupSettings.publicUrl(" https://app.example/ ")).isEqualTo("https://app.example");
         for (String bad : new String[] {"http://app.example", "http://192.168.15.8:3000", "localhost:3000", "ftp://app.example", "https://app.example/path",
@@ -291,7 +297,7 @@ class StartupSettingsTest {
             Map<String, String> environment = production();
             environment.put("GMSHIELD_PUBLIC_URL", bad);
 
-            StartupSettings settings = StartupSettings.check(environment);
+            StartupSettings settings = check(environment);
 
             assertThat(settings.refusedSettings()).as(bad).containsExactly("GMSHIELD_PUBLIC_URL");
             assertRefusalLine(settings, "setting.invalid");
@@ -303,7 +309,7 @@ class StartupSettingsTest {
         Map<String, String> environment = production();
         environment.remove("GMSHIELD_FRONTEND_CREDENTIAL");
 
-        StartupSettings settings = StartupSettings.check(environment);
+        StartupSettings settings = check(environment);
 
         assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_FRONTEND_CREDENTIAL");
         assertRefusalLine(settings, "setting.missing");
@@ -316,7 +322,7 @@ class StartupSettingsTest {
             Map<String, String> environment = production();
             environment.put("GMSHIELD_FRONTEND_CREDENTIAL", bad);
 
-            StartupSettings settings = StartupSettings.check(environment);
+            StartupSettings settings = check(environment);
 
             assertThat(settings.refusedSettings()).as(bad).containsExactly("GMSHIELD_FRONTEND_CREDENTIAL");
             assertThat(settings.refusalLine()).doesNotContain(bad);
@@ -331,7 +337,7 @@ class StartupSettingsTest {
         Map<String, String> environment = production();
         environment.put("GMSHIELD_FRONTEND_CREDENTIAL", StartupSettings.TEST_MODE_FRONTEND_CREDENTIAL);
 
-        StartupSettings settings = StartupSettings.check(environment);
+        StartupSettings settings = check(environment);
 
         assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_FRONTEND_CREDENTIAL");
         assertThat(settings.refusalLine()).doesNotContain(StartupSettings.TEST_MODE_FRONTEND_CREDENTIAL);
@@ -341,7 +347,7 @@ class StartupSettingsTest {
     @Test
     void theFrontendCredentialIsAProductionSecretThatTestModeRefuses() {
         assertThat(StartupSettings.SECRETS).contains("GMSHIELD_FRONTEND_CREDENTIAL");
-        StartupSettings settings = StartupSettings.check(Map.of("GMSHIELD_MODE", "test",
+        StartupSettings settings = check(Map.of("GMSHIELD_MODE", "test",
                 "GMSHIELD_FRONTEND_CREDENTIAL", CREDENTIAL_VALUE));
 
         assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_MODE", "GMSHIELD_FRONTEND_CREDENTIAL");
@@ -353,7 +359,7 @@ class StartupSettingsTest {
         Map<String, String> environment = production();
         environment.remove("GMSHIELD_WORKER_CREDENTIAL");
 
-        StartupSettings settings = StartupSettings.check(environment);
+        StartupSettings settings = check(environment);
 
         assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_WORKER_CREDENTIAL");
         assertRefusalLine(settings, "setting.missing");
@@ -366,7 +372,7 @@ class StartupSettingsTest {
             Map<String, String> environment = production();
             environment.put("GMSHIELD_WORKER_CREDENTIAL", bad);
 
-            StartupSettings settings = StartupSettings.check(environment);
+            StartupSettings settings = check(environment);
 
             assertThat(settings.refusedSettings()).as(bad).containsExactly("GMSHIELD_WORKER_CREDENTIAL");
             assertThat(settings.refusalLine()).doesNotContain(bad);
@@ -377,7 +383,7 @@ class StartupSettingsTest {
     @Test
     void theWorkerCredentialIsAProductionSecretThatTestModeRefuses() {
         assertThat(StartupSettings.SECRETS).contains("GMSHIELD_WORKER_CREDENTIAL");
-        StartupSettings settings = StartupSettings.check(Map.of("GMSHIELD_MODE", "test",
+        StartupSettings settings = check(Map.of("GMSHIELD_MODE", "test",
                 "GMSHIELD_WORKER_CREDENTIAL", WORKER_CREDENTIAL_VALUE));
 
         assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_MODE", "GMSHIELD_WORKER_CREDENTIAL");
@@ -403,8 +409,8 @@ class StartupSettingsTest {
         Map<String, String> testMode = new HashMap<>(shortened);
         testMode.put("GMSHIELD_MODE", "test");
 
-        assertThat(StartupSettings.check(environment).refused()).isFalse();
-        assertThat(StartupSettings.check(testMode).refused()).isFalse();
+        assertThat(check(environment).refused()).isFalse();
+        assertThat(check(testMode).refused()).isFalse();
         assertThat(StartupSettings.sessionTimings(shortened).orElseThrow().idleTimeout()).isEqualTo(java.time.Duration.ofMinutes(2));
         // idle == absolute is allowed.
         Map<String, String> equal = Map.of("GMSHIELD_SESSION_IDLE_TIMEOUT", "7d");
@@ -425,7 +431,7 @@ class StartupSettingsTest {
                 Map<String, String> environment = testMode ? new HashMap<>(Map.of("GMSHIELD_MODE", "test")) : production();
                 environment.put(bad[0], bad[1]);
 
-                StartupSettings settings = StartupSettings.check(environment);
+                StartupSettings settings = check(environment);
 
                 assertThat(settings.refusedSettings()).as(bad[0] + "=" + bad[1]).containsExactly(
                         "GMSHIELD_SESSION_OVERLAP", "GMSHIELD_SESSION_RENEW_AFTER", "GMSHIELD_SESSION_IDLE_TIMEOUT",
@@ -441,7 +447,7 @@ class StartupSettingsTest {
             Map<String, String> environment = production();
             environment.put("GMSHIELD_SESSION_IDLE_TIMEOUT", bad);
 
-            StartupSettings settings = StartupSettings.check(environment);
+            StartupSettings settings = check(environment);
 
             // "15" is 15 ms in Spring's simple form: positive, but then idle < renew-after.
             if (bad.equals("15")) {
@@ -457,37 +463,37 @@ class StartupSettingsTest {
     void passwordSignUpOutsideTestModeNeedsTheMailAppPasswordAndIsOffWhenUnset() {
         Map<String, String> off = production();
         off.put("GMSHIELD_PASSWORD_SIGN_UP", "false");
-        assertThat(StartupSettings.check(off).refused()).isFalse();
-        assertThat(StartupSettings.check(production()).refused()).isFalse();
+        assertThat(check(off).refused()).isFalse();
+        assertThat(check(production()).refused()).isFalse();
 
         Map<String, String> on = production();
         on.put("GMSHIELD_PASSWORD_SIGN_UP", "true");
-        StartupSettings missing = StartupSettings.check(on);
+        StartupSettings missing = check(on);
         assertThat(missing.refusedSettings()).containsExactly("GMSHIELD_MAIL_APP_PASSWORD");
         assertRefusalLine(missing, "setting.missing");
 
         on.put("GMSHIELD_MAIL_APP_PASSWORD", SECRET_VALUE);
-        assertThat(StartupSettings.check(on).refused()).isFalse();
+        assertThat(check(on).refused()).isFalse();
     }
 
     @Test
     void anUnclearPasswordSignUpSwitchIsRefusedInBothModes() {
         Map<String, String> production = production();
         production.put("GMSHIELD_PASSWORD_SIGN_UP", "yes");
-        StartupSettings refused = StartupSettings.check(production);
+        StartupSettings refused = check(production);
         assertThat(refused.refusedSettings()).containsExactly("GMSHIELD_PASSWORD_SIGN_UP");
         assertRefusalLine(refused, "setting.invalid");
 
-        StartupSettings testMode = StartupSettings.check(Map.of("GMSHIELD_MODE", "test", "GMSHIELD_PASSWORD_SIGN_UP", "1"));
+        StartupSettings testMode = check(Map.of("GMSHIELD_MODE", "test", "GMSHIELD_PASSWORD_SIGN_UP", "1"));
         assertThat(testMode.refusedSettings()).containsExactly("GMSHIELD_PASSWORD_SIGN_UP");
-        assertThat(StartupSettings.check(Map.of("GMSHIELD_MODE", "test", "GMSHIELD_PASSWORD_SIGN_UP", "false")).refused())
+        assertThat(check(Map.of("GMSHIELD_MODE", "test", "GMSHIELD_PASSWORD_SIGN_UP", "false")).refused())
                 .isFalse();
     }
 
     @Test
     void theMailAppPasswordIsAProductionSecretThatTestModeRefuses() {
         assertThat(StartupSettings.SECRETS).contains("GMSHIELD_MAIL_APP_PASSWORD");
-        StartupSettings settings = StartupSettings.check(Map.of("GMSHIELD_MODE", "test",
+        StartupSettings settings = check(Map.of("GMSHIELD_MODE", "test",
                 "GMSHIELD_MAIL_APP_PASSWORD", SECRET_VALUE));
 
         assertThat(settings.refusedSettings()).containsExactly("GMSHIELD_MODE", "GMSHIELD_MAIL_APP_PASSWORD");
@@ -511,27 +517,27 @@ class StartupSettingsTest {
         Map<String, String> environment = production();
         environment.put("GMSHIELD_RESTORE_CHECK", "/var/lib/gmshield/restore/backup/manifest.json");
 
-        StartupSettings settings = StartupSettings.check(environment);
+        StartupSettings settings = check(environment);
         assertThat(settings.refused()).isFalse();
         assertThat(settings.restoreCheck()).isTrue();
         assertThat(settings.profiles()).containsExactly("redis-tls", "restore-check");
 
         environment.put("GMSHIELD_REDIS_TLS", "false");
-        assertThat(StartupSettings.check(environment).profiles()).containsExactly("restore-check");
+        assertThat(check(environment).profiles()).containsExactly("restore-check");
 
         environment.put("GMSHIELD_RESTORE_CHECK", "manifest.json");
-        StartupSettings relative = StartupSettings.check(environment);
+        StartupSettings relative = check(environment);
         assertThat(relative.refusalReason()).isEqualTo("setting.invalid");
         assertThat(relative.refusedSettings()).containsExactly("GMSHIELD_RESTORE_CHECK");
 
         environment.put("GMSHIELD_RESTORE_CHECK", "  ");
-        assertThat(StartupSettings.check(environment).restoreCheck()).isFalse();
-        assertThat(StartupSettings.check(production()).restoreCheck()).isFalse();
+        assertThat(check(environment).restoreCheck()).isFalse();
+        assertThat(check(production()).restoreCheck()).isFalse();
     }
 
     @Test
     void theRestoreCheckIsRefusedInTestModeWhoseVaultKeysAreRandom() {
-        StartupSettings settings = StartupSettings.check(Map.of("GMSHIELD_MODE", "test",
+        StartupSettings settings = check(Map.of("GMSHIELD_MODE", "test",
                 "GMSHIELD_RESTORE_CHECK", "/var/lib/gmshield/restore/backup/manifest.json"));
 
         assertThat(settings.refusalReason()).isEqualTo("setting.invalid");
@@ -546,17 +552,36 @@ class StartupSettingsTest {
             Map<String, String> environment = new HashMap<>(mode);
             for (String port : new String[] {"8443", " 8443 ", "1024", "65535"}) {
                 environment.put("GMSHIELD_HTTPS_PORT", port);
-                assertThat(StartupSettings.check(environment, certificates).refused()).as(port).isFalse();
+                assertThat(check(environment, certificates).refused()).as(port).isFalse();
             }
-            // Unset or blank: no listener, so no leaf is looked for.
-            for (String none : new String[] {"", "  "}) {
-                environment.put("GMSHIELD_HTTPS_PORT", none);
-                assertThat(StartupSettings.check(environment, certificates.resolve("none")).refused()).isFalse();
-            }
+        }
+        // Unset or blank in test mode: HTTP only, so no leaf is looked for.
+        Map<String, String> testMode = new HashMap<>(Map.of("GMSHIELD_MODE", "test"));
+        for (String none : new String[] {"", "  "}) {
+            testMode.put("GMSHIELD_HTTPS_PORT", none);
+            assertThat(check(testMode, certificates.resolve("none")).refused()).isFalse();
         }
         assertThat(StartupSettings.httpsPort(" 8443 ")).hasValue(8443);
         assertThat(StartupSettings.httpsPort(null)).isEmpty();
         assertThat(StartupSettings.httpsPort(" ")).isEmpty();
+    }
+
+    @Test
+    void outsideTestModeTheHttpsPortIsRequired() {
+        // L9 part B: the backend serves HTTPS only outside test mode, so a start without the port is refused.
+        for (String none : new String[] {null, "", "  "}) {
+            Map<String, String> environment = production();
+            if (none == null) {
+                environment.remove("GMSHIELD_HTTPS_PORT");
+            } else {
+                environment.put("GMSHIELD_HTTPS_PORT", none);
+            }
+
+            StartupSettings settings = check(environment);
+
+            assertThat(settings.refusedSettings()).as(String.valueOf(none)).containsExactly("GMSHIELD_HTTPS_PORT");
+            assertRefusalLine(settings, "setting.missing");
+        }
     }
 
     @Test
@@ -577,7 +602,7 @@ class StartupSettingsTest {
             Map<String, String> environment = new HashMap<>(mode);
             environment.put("GMSHIELD_HTTPS_PORT", "8443");
             for (Path folder : List.of(noFolder, onlyTheCertificate, onlyTheKey, emptyKey, keyIsAFolder)) {
-                StartupSettings settings = StartupSettings.check(environment, folder);
+                StartupSettings settings = check(environment, folder);
 
                 assertThat(settings.refusedSettings()).as(folder.toString()).containsExactly("GMSHIELD_HTTPS_PORT");
                 assertRefusalLine(settings, "setting.invalid");
@@ -595,7 +620,7 @@ class StartupSettingsTest {
             for (String bad : new String[] {"https", "443", "1023", "8080", " 8080 ", "65536", "99999", "123456",
                 "-8443", "+8443", "8443.0", "8 443", "0x20fb", "８４４３"}) {
                 environment.put("GMSHIELD_HTTPS_PORT", bad);
-                StartupSettings settings = StartupSettings.check(environment, certificates);
+                StartupSettings settings = check(environment, certificates);
 
                 assertThat(settings.refusedSettings()).as(bad).containsExactly("GMSHIELD_HTTPS_PORT");
                 assertThat(settings.refusalReason()).isEqualTo("setting.invalid");
@@ -612,12 +637,29 @@ class StartupSettingsTest {
         environment.put("GMSHIELD_RESTORE_CHECK", "/var/lib/gmshield/restore/backup/manifest.json");
         environment.put("GMSHIELD_HTTPS_PORT", "8443");
 
-        assertThat(StartupSettings.check(environment, certificates.resolve("none")).refused()).isFalse();
+        assertThat(check(environment, certificates.resolve("none")).refused()).isFalse();
+        // Nor the port: the restore check listens nowhere.
+        environment.remove("GMSHIELD_HTTPS_PORT");
+        assertThat(check(environment, certificates.resolve("none")).refused()).isFalse();
 
-        // The port itself is still checked.
+        // A port that is set is still checked.
         environment.put("GMSHIELD_HTTPS_PORT", "8080");
-        assertThat(StartupSettings.check(environment, certificates).refusedSettings())
+        assertThat(check(environment, certificates).refusedSettings())
                 .containsExactly("GMSHIELD_HTTPS_PORT");
+    }
+
+    @org.junit.jupiter.api.BeforeAll
+    static void mountedLeaf() throws java.io.IOException {
+        leaf(mounted);
+    }
+
+    /** {@link StartupSettings#check(Map, Path)} with the mounted leaf of {@link #mounted}. */
+    private static StartupSettings check(Map<String, String> environment) {
+        return StartupSettings.check(environment, mounted);
+    }
+
+    private static StartupSettings check(Map<String, String> environment, Path certificates) {
+        return StartupSettings.check(environment, certificates);
     }
 
     /** Two files that stand for the leaf: the start only looks at them, the listener reads them. */
@@ -638,6 +680,7 @@ class StartupSettingsTest {
         environment.put("GMSHIELD_VAULT_INDEX_KEY", INDEX_KEY);
         environment.put("GMSHIELD_GOOGLE_CLIENT_ID", "client-id.apps.example");
         environment.put("GMSHIELD_GOOGLE_CLIENT_SECRET", SECRET_VALUE);
+        environment.put("GMSHIELD_HTTPS_PORT", "8443");
         environment.put("GMSHIELD_PUBLIC_URL", "http://localhost:3000");
         environment.put("GMSHIELD_FRONTEND_CREDENTIAL", CREDENTIAL_VALUE);
         environment.put("GMSHIELD_WORKER_CREDENTIAL", WORKER_CREDENTIAL_VALUE);
