@@ -32,6 +32,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>A grant that fails is logged and fails neither the start nor the sign-in; the next start tries again. No line holds
  * the address.
+ *
+ * <p>From F15 an administrator administers only in a session signed in with Google. When the account at the address has
+ * no Google identity linked, {@code first_administrator.no_google} is logged as a warning (account id only), when it is
+ * granted and at each later try: it joins the allowlist all the same, and administers once Google is linked.
  */
 @Service
 public class FirstAdministrator {
@@ -111,7 +115,7 @@ public class FirstAdministrator {
                     }
                     audit.append(AUDIT_ALLOWLISTED, id, Map.of("source", SOURCE_INSTALLATION));
                     return granted;
-                })), "a grant decides");
+                })), "a grant decides").map(FirstAdministrator::withoutGoogleWarned);
     }
 
     /** The one account at the address when it can be granted; otherwise a line says why not. */
@@ -131,7 +135,19 @@ public class FirstAdministrator {
         if (!account.confirmed()) {
             return refused("not_confirmed");
         }
-        return account.administrator() ? Optional.empty() : Optional.of(account);
+        if (account.administrator()) {
+            withoutGoogleWarned(account);
+            return Optional.empty();
+        }
+        return Optional.of(account);
+    }
+
+    /** The account, after a warning when it has no Google identity linked (F15): it cannot administer until it has. */
+    private static Account withoutGoogleWarned(Account account) {
+        if (account.googleId() == null) {
+            log.atWarn().addKeyValue("accountId", account.id()).log("first_administrator.no_google");
+        }
+        return account;
     }
 
     private static Optional<Account> refused(String reason) {

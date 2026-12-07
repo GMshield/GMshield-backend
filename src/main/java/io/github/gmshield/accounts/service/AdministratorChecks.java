@@ -36,10 +36,13 @@ final class AdministratorChecks {
         }
     }
 
-    /** Whether an active, confirmed administrator other than this account exists. The caller holds the lock. */
+    /**
+     * Whether an active, confirmed administrator other than this account exists that can administer: from F15 only one
+     * with a Google identity linked counts. The caller holds the lock.
+     */
     static boolean anotherAdministrator(Accounts accounts, UUID accountId) {
         return accounts.allowlisted().stream().anyMatch(other -> !other.id().equals(accountId)
-                && other.administrator() && other.confirmed());
+                && other.administrator() && other.confirmed() && other.googleId() != null);
     }
 
     static ApiException notEligible(String event, UUID actorId, UUID accountId) {

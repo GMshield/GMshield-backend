@@ -35,28 +35,34 @@ class SessionController {
         this.sessions = sessions;
     }
 
-    @Schema(name = "Me", requiredProperties = {"id", "username", "administrator", "termsAccepted", "firstRun"})
+    @Schema(name = "Me", requiredProperties = {"id", "username", "administrator", "termsAccepted", "firstRun",
+            "administrationNeedsGoogle"})
     record Me(
             @Schema(description = "The account's id: the browser keys this account's pending rolls with it (Story 6.4)",
                     example = "01890a5d-ac96-774b-bcce-b302099a8057") UUID id,
             @Schema(description = "The username, as typed", example = "mestre_ana") String username,
-            @Schema(description = "Whether the account is an administrator (Story 9.1)") boolean administrator,
+            @Schema(description = "Whether the account administers in this session (Story 9.1): an administrator in a"
+                    + " session signed in with Google (contract 1.91.0)") boolean administrator,
             @Schema(description = "Whether the account accepted the current terms of use and privacy notice (contract"
                     + " 1.87.0); if not, POST /api/v1/account/terms records it") boolean termsAccepted,
             @Schema(description = "The first-run guidance (contract 1.90.0): open while the conversation screens show it"
                     + " (an account created from Story 10.5 starts so), skipped once the user skipped it or opened the"
                     + " sample library from it, done once the user pressed its \"Fazer a primeira pergunta\" (and for"
                     + " every account created before Story 10.5). PATCH /api/v1/account/preferences changes it",
-                    allowableValues = {"open", "skipped", "done"}, example = "open") String firstRun) {
+                    allowableValues = {"open", "skipped", "done"}, example = "open") String firstRun,
+            @Schema(description = "Whether the account is an administrator that does not administer in this session"
+                    + " because it was not signed in with Google; it administers once signed in with Google (contract"
+                    + " 1.91.0)") boolean administrationNeedsGoogle) {
     }
 
     @GetMapping(path = ME, produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "getMe", summary = "The signed-in account; session.required (401) without a session,"
             + " session.renewal_required (401) when the token must be renewed first")
     ResponseEntity<Me> me(@RequestHeader(name = HEADER, required = false) String sessionToken) {
-        Account account = sessions.account(sessionToken);
+        Sessions.SignedIn signedIn = sessions.signedIn(sessionToken);
+        Account account = signedIn.account();
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new Me(account.id(), account.username(),
-                account.administrator(), account.termsAccepted(), account.firstRun()));
+                signedIn.administers(), account.termsAccepted(), account.firstRun(), signedIn.needsGoogle()));
     }
 
     @PostMapping(path = RENEWAL, produces = MediaType.APPLICATION_JSON_VALUE)

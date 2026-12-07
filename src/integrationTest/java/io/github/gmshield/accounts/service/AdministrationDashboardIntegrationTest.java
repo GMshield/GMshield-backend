@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.gmshield.accounts.data.AccountActivityStore;
+import io.github.gmshield.accounts.data.SignInMethod;
 import io.github.gmshield.administration.service.AccountReads;
 import io.github.gmshield.administration.service.ServerReads;
 import io.github.gmshield.jobs.service.JobCounts;
@@ -165,7 +166,7 @@ class AdministrationDashboardIntegrationTest {
         UUID account = account(1);
         Instant before = Instant.now().truncatedTo(ChronoUnit.MILLIS);
 
-        sessions.start(accounts.byId(account).orElseThrow());
+        sessions.start(accounts.byId(account).orElseThrow(), SignInMethod.PASSWORD);
 
         assertThat(activityStore.of(List.of(account)).get(account)).isAfterOrEqualTo(before);
         accounts.remove(account);

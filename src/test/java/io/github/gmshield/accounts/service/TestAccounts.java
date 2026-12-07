@@ -86,6 +86,15 @@ public final class TestAccounts {
         return new Administrators(accounts);
     }
 
+    /** An active account made at a first Google sign-in, so linked to Google (F15: only such an administrator administers). */
+    public static UUID google(Accounts accounts) {
+        UUID id = UUID.randomUUID();
+        String name = "g" + id.toString().replace("-", "");
+        OwnerContext.callAs(id, () -> accounts.create(id, accounts.encryptGoogleId(id, "sub-" + id),
+                accounts.encryptEmail(id, name + "@example.test"), name, SignIn.TERMS_VERSION, Instant.EPOCH));
+        return id;
+    }
+
     /** Puts an ordinary account on the allowlist. */
     public static void allowlist(Accounts accounts, UUID id) {
         OwnerContext.runAs(id, () -> accounts.allowlist(id, accounts.byId(id).orElseThrow().sealVersion()).orElseThrow());

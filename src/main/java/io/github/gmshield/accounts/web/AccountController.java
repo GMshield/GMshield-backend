@@ -265,10 +265,11 @@ class AccountController {
     ResponseEntity<SignInController.SessionGrant> password(
             @RequestHeader(name = SessionController.HEADER, required = false) String sessionToken,
             @RequestBody PasswordChange request) {
-        Account account = sessions.account(sessionToken);
+        Sessions.SignedIn signedIn = sessions.signedIn(sessionToken);
         Language language = request.language() == null || request.language().isBlank() ? Language.DEFAULT
                 : Language.fromTag(request.language()).orElseThrow(() -> new ApiException(ApiProblem.forStatus(400)));
-        Sessions.Grant grant = settings.changePassword(account, request.currentPassword(), request.newPassword(), language);
+        Sessions.Grant grant = settings.changePassword(signedIn.account(), signedIn.method(), request.currentPassword(),
+                request.newPassword(), language);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(SignInController.SessionGrant.of(grant));
     }
 
@@ -276,6 +277,7 @@ class AccountController {
     @Operation(operationId = "requestEmailChange", summary = "Ask to move the account to a new address: it takes effect"
             + " only when the link mailed to that address is confirmed, within 24 hours; a newer request replaces the"
             + " link. request.email_managed_by_google (400) for an account linked to Google, first; then"
+            + " request.account_allowlisted (409) for an administrator (contract 1.91.0: its address stays); then"
             + " request.email_invalid, request.email_unchanged (the address it has now, ignoring case) and"
             + " request.current_password_wrong (400). Then the same 202 whatever the address: one another account holds"
             + " gets a mail that says so and no link",

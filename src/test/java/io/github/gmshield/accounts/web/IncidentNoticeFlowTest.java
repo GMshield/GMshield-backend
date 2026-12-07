@@ -118,7 +118,7 @@ class IncidentNoticeFlowTest {
 
     @Test
     void aPublishedNoticeIsShownToEverySignedInAccountUntilItIsWithdrawn() throws Exception {
-        String admin = confirmed("dona", ADDRESS);
+        String admin = administrator();
         String other = confirmed("outra", "outra@example.test");
         assertThat(json(call("GET", SHOWN, other, null), 200).path("notice").isNull()).isTrue();
         assertThat(json(call("GET", ADMIN, admin, null), 200).path("notice").isNull()).isTrue();
@@ -168,7 +168,7 @@ class IncidentNoticeFlowTest {
 
     @Test
     void eachTextIsOneLineOfOneTo500CharactersAndARefusalNamesTheField() throws Exception {
-        String admin = confirmed("dona", ADDRESS);
+        String admin = administrator();
         String longest = "a".repeat(500);
         for (String bad : new String[] {"", "   ", "a".repeat(501), "duas\nlinhas", "duas\rlinhas", "duas\u2028linhas",
                 "tab\tbad"}) {
@@ -192,7 +192,7 @@ class IncidentNoticeFlowTest {
 
     @Test
     void onlyAdministratorsReachTheAdministrationRoutesAndOnlySignedInAccountsTheNotice() throws Exception {
-        String admin = confirmed("dona", ADDRESS);
+        String admin = administrator();
         String other = confirmed("outra", "outra@example.test");
         String id = json(call("POST", ADMIN, admin, Map.of("textPtBr", PT, "textEn", EN)), 201).path("id").asString();
 
@@ -202,6 +202,9 @@ class IncidentNoticeFlowTest {
                     ? Map.of("textPtBr", "x", "textEn", "y") : null;
             assertThat(json(call(route[0], route[1], other, body), 404).path("code").asString())
                     .as(route[0] + " " + route[1]).isEqualTo("request.not_found");
+            // F15: the administrator itself, in the session its password started.
+            assertThat(json(call(route[0], route[1], administratorByPassword, body), 404).path("code").asString())
+                    .as("password " + route[0] + " " + route[1]).isEqualTo("request.not_found");
         }
         assertThat(json(call("GET", SHOWN, null, null), 401).path("code").asString()).isEqualTo("session.required");
         assertThat(json(call("DELETE", ADMIN + "/" + UUID.randomUUID(), admin, null), 404).path("code").asString())
@@ -213,7 +216,7 @@ class IncidentNoticeFlowTest {
 
     @Test
     void theMailGoesToConfirmedAccountsInTheirLanguageOrBothAndKeepsTheTextAsText() throws Exception {
-        String admin = confirmed("dona", ADDRESS);
+        String admin = administrator();
         confirmed("ana", "ana@example.test");
         confirmed("bea", "bea@example.test");
         String blockedSession = confirmed("caio", "caio@example.test");
@@ -275,7 +278,7 @@ class IncidentNoticeFlowTest {
 
     @Test
     void sendingWaitsWhileTheIncidentShareIsUsedAndGoesOnWhenTheWindowHasRoom() throws Exception {
-        String admin = confirmed("dona", ADDRESS);
+        String admin = administrator();
         confirmed("ana", "ana@example.test");
         confirmed("bea", "bea@example.test");
         guard.reset();
@@ -316,7 +319,7 @@ class IncidentNoticeFlowTest {
 
     @Test
     void afterAFailureMidRoundSendingGoesOnFromTheLastStoredAccountAndNobodyGetsItTwice() throws Exception {
-        String admin = confirmed("dona", ADDRESS);
+        String admin = administrator();
         confirmed("ana", "ana@example.test");
         confirmed("bea", "bea@example.test");
         guard.incidentFailureIn = 2;
@@ -342,7 +345,7 @@ class IncidentNoticeFlowTest {
 
     @Test
     void aDeliveryThatFailsThreeRoundsCountsAsFailedAndSendingMovesOn() throws Exception {
-        String admin = confirmed("dona", ADDRESS);
+        String admin = administrator();
         confirmed("falha", "falha@refused.example.test");
         confirmed("ana", "ana@example.test");
         ((SignUpFlowTest.RefusingTransport) transport).refusing = true;
@@ -389,7 +392,7 @@ class IncidentNoticeFlowTest {
 
     @Test
     void withdrawingMidSendStopsTheMailsNotSentYet() throws Exception {
-        String admin = confirmed("dona", ADDRESS);
+        String admin = administrator();
         confirmed("ana", "ana@example.test");
         confirmed("bea", "bea@example.test");
         guard.reset();
@@ -417,7 +420,7 @@ class IncidentNoticeFlowTest {
 
     @Test
     void aChangedAddressGetsTheMailAndADeletedAccountIsSkippedNotCounted() throws Exception {
-        String admin = confirmed("dona", ADDRESS);
+        String admin = administrator();
         confirmed("ana", "ana@example.test");
         String bea = confirmed("bea", "bea@example.test");
         json(call("POST", ADMIN, admin, Map.of("textPtBr", PT, "textEn", EN, "mail", true)), 201);
@@ -441,7 +444,7 @@ class IncidentNoticeFlowTest {
 
     @Test
     void anAccountWhoseSealFailsIsSkippedNotCountedAndTheNextOneGetsTheMail() throws Exception {
-        String admin = confirmed("dona", ADDRESS);
+        String admin = administrator();
         confirmed("ana", "ana@example.test");
         confirmed("bea", "bea@example.test");
         AccountRow ana = accounts.findById(idOf("ana")).orElseThrow();
@@ -511,6 +514,8 @@ class IncidentNoticeFlowTest {
     }
 
     private final Map<String, String> signedIn = new HashMap<>();
+    /** The first administrator's session from a password sign-in: it does not administer (F15). */
+    private String administratorByPassword;
 
     private void signUp(String username, String email) throws Exception {
         List<UUID> before = new ArrayList<>(accounts.rows.keySet());
@@ -532,6 +537,22 @@ class IncidentNoticeFlowTest {
         String session = json(call("POST", SignUpController.CONFIRM, null, Map.of("token", token(email),
                 "password", PHRASE)), 200).path("sessionToken").asString();
         signedIn.put(username, session);
+        return session;
+    }
+
+    /**
+     * The first administrator, signed up with a password and then signed in with Google, which links Google to it: F15,
+     * only a session signed in with Google administers. Also signs it in with its password
+     * ({@link #administratorByPassword}).
+     */
+    private String administrator() throws Exception {
+        confirmed("dona", ADDRESS);
+        String session = GoogleSignIns.callback(this::call, "sub-dona", ADDRESS).path("session").path("sessionToken")
+                .asString();
+        signedIn.put("dona", session);
+        // After the link (which raised the seal version), a fresh password sign-in of the same account.
+        administratorByPassword = json(call("POST", SignInController.PASSWORD, null, Map.of("login", "dona",
+                "password", PHRASE)), 200).path("session").path("sessionToken").asString();
         return session;
     }
 

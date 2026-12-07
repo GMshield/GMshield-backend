@@ -3,6 +3,7 @@ package io.github.gmshield.accounts.service;
 import io.github.gmshield.accounts.data.AccountConfirmationStore;
 import io.github.gmshield.accounts.data.SignInAttempt;
 import io.github.gmshield.accounts.data.SignInAttemptStore;
+import io.github.gmshield.accounts.data.SignInMethod;
 import io.github.gmshield.audit.service.AuditLog;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
@@ -167,7 +168,7 @@ public class SignIn {
                 account = firstAdministrator.considered(account);
             }
             log.atInfo().addKeyValue("accountId", account.id()).log("sign_in.returning");
-            return new Outcome(Optional.of(sessions.start(account)));
+            return new Outcome(Optional.of(sessions.start(account, SignInMethod.GOOGLE)));
         }
         Optional<Account> atAddress = accounts.passwordAccountAt(identity.email()).map(blocks::current);
         if (atAddress.isPresent()) {
@@ -215,7 +216,7 @@ public class SignIn {
             throw failed;
         }
         attempts.delete(key);
-        return sessions.start(firstAdministrator.considered(account));
+        return sessions.start(firstAdministrator.considered(account), SignInMethod.GOOGLE);
     }
 
     /**
@@ -285,7 +286,7 @@ public class SignIn {
         mailer.send(mails.googleLinked(linked.get().email(), linked.get(), unconfirmed, language));
         // As for a returning Google account: Google's spelling of the address, then the session at the final seal version.
         Account account = firstAdministrator.considered(accounts.withEmail(linked.get(), identity.email()));
-        return sessions.start(account);
+        return sessions.start(account, SignInMethod.GOOGLE);
     }
 
     private ApiProblem blocked(Account account) {

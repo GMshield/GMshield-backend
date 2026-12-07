@@ -75,6 +75,39 @@ class FirstAdministratorTest {
     }
 
     @Test
+    void anAccountWithoutGoogleJoinsTheAllowlistAndAWarningSaysItCannotAdministerYet() {
+        UUID id = UUID.randomUUID();
+        accounts.createPassword(id, ADDRESS, "mestra", "hash", SignIn.TERMS_VERSION, NOW).orElseThrow();
+        accounts.confirm(id, 1).orElseThrow();
+
+        first(ADDRESS).grantAtStart();
+
+        assertThat(accounts.byId(id).orElseThrow().administrator()).isTrue();
+        assertThat(noGoogleWarnings()).singleElement().satisfies(event -> {
+            assertThat(event.getLevel().toString()).isEqualTo("WARN");
+            assertThat(event.getKeyValuePairs()).singleElement().satisfies(pair -> {
+                assertThat(pair.key).isEqualTo("accountId");
+                assertThat(pair.value).isEqualTo(id);
+            });
+        });
+        // Each later start says it again, while Google is not linked.
+        first(ADDRESS).grantAtStart();
+        assertThat(noGoogleWarnings()).hasSize(2);
+        assertThat(auditRows.rows).hasSize(1);
+    }
+
+    @Test
+    void anAccountWithGoogleGetsNoSuchWarning() {
+        google("mestra", ADDRESS);
+
+        first(ADDRESS).grantAtStart();
+        first(ADDRESS).grantAtStart();
+
+        assertThat(accounts.allowlisted()).hasSize(1);
+        assertThat(noGoogleWarnings()).isEmpty();
+    }
+
+    @Test
     void aSecondStartChangesNothing() {
         Account account = google("mestra", ADDRESS);
         first(ADDRESS).grantAtStart();
@@ -277,6 +310,11 @@ class FirstAdministratorTest {
         store.put(row.withState(state, confirmed, row.sealVersion(), vault.seal(Accounts.ENTITY, row.id(),
                 Accounts.sealed(tier, state, row.googleIdFingerprint(), row.usernameFingerprint(), row.emailFingerprint(),
                         confirmed, row.sealVersion(), row.passwordHash()))));
+    }
+
+    private List<ILoggingEvent> noGoogleWarnings() {
+        return logged.list.stream().filter(event -> "first_administrator.no_google".equals(event.getFormattedMessage()))
+                .toList();
     }
 
     private String lines() {
