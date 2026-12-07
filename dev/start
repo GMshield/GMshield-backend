@@ -21,6 +21,42 @@ if ! docker_error="$(docker info 2>&1 >/dev/null)"; then
     exit 1
 fi
 
+# L9 part B: the backend serves HTTPS only outside test mode, so the setup has its own throwaway authority and a leaf
+# for the names the callers use (backend, localhost, 127.0.0.1), made here once and again before the leaf expires.
+certs=.certs
+if ! command -v openssl >/dev/null 2>&1; then
+    echo "openssl is not installed: it makes the development setup's throwaway certificates (sudo apt install openssl)." >&2
+    exit 1
+fi
+ec=(-newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc)
+install -d -m 755 "${certs}" "${certs}/backend" "${certs}/client"
+install -d -m 700 "${certs}/ca"
+if [[ ! -s "${certs}/ca/ca.key" || ! -s "${certs}/ca/ca.crt" ]] \
+    || ! openssl x509 -in "${certs}/ca/ca.crt" -noout -checkend 2592000 >/dev/null 2>&1; then
+    openssl req -x509 "${ec[@]}" -keyout "${certs}/ca/ca.key" -out "${certs}/ca/ca.crt" -days 365 \
+        -subj "/CN=GMshield development authority (throwaway)" \
+        -addext "basicConstraints=critical,CA:TRUE,pathlen:0" -addext "keyUsage=critical,keyCertSign,cRLSign" \
+        -addext "subjectKeyIdentifier=hash" 2>/dev/null
+    chmod 600 "${certs}/ca/ca.key"
+    rm -f "${certs}/backend/tls.crt"
+    echo "Made a new throwaway authority in $(pwd)/${certs}/ca."
+fi
+if [[ ! -s "${certs}/backend/tls.crt" || ! -s "${certs}/backend/tls.key" ]] \
+    || ! openssl x509 -in "${certs}/backend/tls.crt" -noout -checkend 86400 >/dev/null 2>&1 \
+    || ! openssl verify -CAfile "${certs}/ca/ca.crt" "${certs}/backend/tls.crt" >/dev/null 2>&1; then
+    printf '%s\n' "subjectAltName=DNS:backend,DNS:localhost,IP:127.0.0.1" "basicConstraints=critical,CA:FALSE" \
+        "keyUsage=critical,digitalSignature" "extendedKeyUsage=serverAuth" \
+        "subjectKeyIdentifier=hash" "authorityKeyIdentifier=keyid" > "${certs}/leaf.ext"
+    openssl req "${ec[@]}" -keyout "${certs}/backend/tls.key" -out "${certs}/leaf.csr" -subj "/CN=backend" 2>/dev/null
+    openssl x509 -req -in "${certs}/leaf.csr" -CA "${certs}/ca/ca.crt" -CAkey "${certs}/ca/ca.key" \
+        -set_serial "0x$(openssl rand -hex 16)" -days 30 -extfile "${certs}/leaf.ext" -out "${certs}/backend/tls.crt" 2>/dev/null
+    rm -f "${certs}/leaf.csr" "${certs}/leaf.ext"
+    # The backend runs as uid 10001: a throwaway key it must read, on this machine only.
+    chmod 644 "${certs}/backend/tls.key" "${certs}/backend/tls.crt"
+fi
+install -m 644 "${certs}/ca/ca.crt" "${certs}/backend/ca.crt"
+install -m 644 "${certs}/ca/ca.crt" "${certs}/client/ca.crt"
+
 profiles=()
 for app in frontend worker; do
     if [[ -f "../../GMshield-${app}/Dockerfile" ]]; then
@@ -32,11 +68,11 @@ done
 
 docker compose "${profiles[@]}" up --build --detach --wait "$@"
 
-port="${GMSHIELD_DEV_BACKEND_PORT:-8080}"
+port="${GMSHIELD_DEV_BACKEND_PORT:-8443}"
+ca="$(pwd)/${certs}/client/ca.crt"
 echo
-echo "Backend health: $(wget -q -O - "http://127.0.0.1:${port}/actuator/health" 2>/dev/null \
-    || curl -fsS "http://127.0.0.1:${port}/actuator/health" 2>/dev/null || echo 'no answer')"
-echo "Backend:  http://127.0.0.1:${port}/api/v1/version (with Authorization: Bearer gmshield-dev-frontend-credential-throwaway)"
+echo "Backend health: $(curl -fsS --cacert "${ca}" "https://localhost:${port}/actuator/health" 2>/dev/null || echo 'no answer')"
+echo "Backend:  https://localhost:${port}/api/v1/version (HTTPS only: curl --cacert ${ca}, with Authorization: Bearer gmshield-dev-frontend-credential-throwaway)"
 if [[ " ${profiles[*]} " == *" frontend "* ]]; then
     frontend_port="${GMSHIELD_DEV_FRONTEND_PORT:-3000}"
     echo "Frontend: http://127.0.0.1:${frontend_port}/ (health: http://127.0.0.1:${frontend_port}/api/health)"

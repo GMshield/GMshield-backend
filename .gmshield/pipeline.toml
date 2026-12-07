@@ -3,13 +3,19 @@
 
 [service]
 name = "backend"
-port = 8080                    # HTTP port inside the container (0 = no HTTP, no DAST)
+# L9 part B: production serves HTTPS only, on GMSHIELD_HTTPS_PORT ([deploy] env), with the leaf of the private
+# authority. The deploy's health probe and the post-deploy DAST use https://gmshield-backend:8443, the probe verified
+# against ca.crt; staging (test mode, which keeps HTTP 8080 for the fixed stand-in addresses) is probed the same way
+# with the run's throwaway leaf.
+port = 8443                    # the HTTPS-only port inside the container (0 = no listener probed, no DAST)
+health_scheme = "https"
 health_path = "/actuator/health"
 
 [build]
 test_target = "test"         # Dockerfile stage that runs the unit tests
 
 [dast]
+# Over HTTPS since L9 part B: https://app:8443 in staging, https://gmshield-backend:8443 after a production deploy.
 path = "/"
 openapi = "/v3/api-docs/public"   # ZAP API scan of the public contract (committed as openapi/public.json)
 # Story 1.10: every /api/v1 request needs the frontend's service credential, else 401 service.unauthenticated
@@ -34,10 +40,11 @@ host_port = 0                  # no host port: the frontend and the worker reach
 # Story 1.9: the frontend's origin as the browser sees it; Google redirects to <it>/auth/google/callback.
 # Through Dalton's SSH tunnel until the public domain (Cloudflare Tunnel) replaces it. The Google client id
 # and secret are secrets: ~/gmshield-ci/secrets/backend.env, entered by hand.
-# L9 part A: GMSHIELD_HTTPS_PORT opens the HTTPS listener (TLS 1.3, the leaf tls.crt and tls.key of the certificates
-# folder) beside the HTTP one of [service].port, which the health probe, DAST and the other apps' previous releases
-# still use. Production needs the leaf first (GMshield-pipeline deploy/certs.sh issue), or the start is refused and
-# the deploy rolls back; staging and the end-to-end test get the run's throwaway leaf.
+# L9: GMSHIELD_HTTPS_PORT is the HTTPS listener (TLS 1.3, the leaf tls.crt and tls.key of the certificates folder),
+# [service].port. Outside test mode it is the only listener (part B) and a start without it is refused; in test mode
+# (staging, the end-to-end test) HTTP 8080 stays beside it for the fixed stand-in addresses (part A). Production needs
+# the leaf (GMshield-pipeline deploy/certs.sh issue), or the start is refused and the deploy rolls back; staging and
+# the end-to-end test get the run's throwaway leaf.
 env = { GMSHIELD_PUBLIC_URL = "http://localhost:3000", GMSHIELD_HTTPS_PORT = "8443" }
 # Story 1.6 (AD-14): created on the first network (the health probe joins it), then connected to the rest.
 # Postgres is on gmshield-data, Redis on gmshield-work; gmshield-outbound alone reaches the internet.

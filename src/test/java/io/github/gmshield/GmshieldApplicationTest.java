@@ -41,13 +41,33 @@ class GmshieldApplicationTest {
             Map.entry("GMSHIELD_GOOGLE_CLIENT_SECRET", "value-never-printed"),
             Map.entry("GMSHIELD_PUBLIC_URL", "http://localhost:3000"),
             Map.entry("GMSHIELD_FRONTEND_CREDENTIAL", "f".repeat(64)),
-            Map.entry("GMSHIELD_WORKER_CREDENTIAL", "e".repeat(64)));
+            Map.entry("GMSHIELD_WORKER_CREDENTIAL", "e".repeat(64)),
+            Map.entry("GMSHIELD_HTTPS_PORT", "8443"));
 
     private final ByteArrayOutputStream printed = new ByteArrayOutputStream();
     private final PrintStream out = new PrintStream(printed, true, StandardCharsets.UTF_8);
 
     @TempDir
     private Path secrets;
+
+    /** The mounted certificates folder with the backend's leaf (the start-up check only looks at the files). */
+    @TempDir
+    private Path certificates;
+
+    @org.junit.jupiter.api.BeforeEach
+    void leaf() throws Exception {
+        Files.writeString(certificates.resolve(StartupSettings.LEAF_CERTIFICATE), "certificate");
+        Files.writeString(certificates.resolve(StartupSettings.LEAF_KEY), "key");
+    }
+
+    /** {@link GmshieldApplication#prepare} with the default secrets folder and this test's certificates folder. */
+    private Optional<SpringApplication> prepare(Map<String, String> environment) {
+        return prepare(environment, Path.of(SecretFiles.SECRETS_DIR));
+    }
+
+    private Optional<SpringApplication> prepare(Map<String, String> environment, Path secretsFolder) {
+        return GmshieldApplication.prepare(environment, secretsFolder, certificates, out);
+    }
 
     @Test
     void exitStatusOfARefusedStartIs78() {
@@ -56,7 +76,7 @@ class GmshieldApplicationTest {
 
     @Test
     void missingSettingsPrintOneRefusalLineAndCreateNoApplication() {
-        Optional<SpringApplication> application = GmshieldApplication.prepare(Map.of(), out);
+        Optional<SpringApplication> application = prepare(Map.of());
 
         assertThat(application).isEmpty();
         String[] lines = printed.toString(StandardCharsets.UTF_8).split("\\R");
@@ -64,14 +84,47 @@ class GmshieldApplicationTest {
         JsonNode line = JsonMapper.builder().build().readTree(lines[0]);
         assertThat(line.path("event").asString()).isEqualTo("startup.refused");
         assertThat(line.path("reason").asString()).isEqualTo("setting.missing");
-        assertThat(line.path("settings").valueStream().map(JsonNode::asString))
-                .containsExactlyElementsOf(StartupSettings.REQUIRED);
+        List<String> required = new java.util.ArrayList<>(StartupSettings.REQUIRED);
+        required.add(StartupSettings.HTTPS_PORT);
+        assertThat(line.path("settings").valueStream().map(JsonNode::asString)).containsExactlyElementsOf(required);
+    }
+
+    @Test
+    void productionWithoutTheHttpsPortPrintsOneRefusalLineNamingIt() {
+        // L9 part B: outside test mode the backend serves HTTPS only, so a start without its port is refused.
+        Map<String, String> environment = new HashMap<>(PRODUCTION);
+        environment.remove(StartupSettings.HTTPS_PORT);
+
+        Optional<SpringApplication> application = prepare(environment);
+
+        assertThat(application).isEmpty();
+        String[] lines = printed.toString(StandardCharsets.UTF_8).split("\\R");
+        assertThat(lines).hasSize(1);
+        JsonNode line = JsonMapper.builder().build().readTree(lines[0]);
+        assertThat(line.path("event").asString()).isEqualTo("startup.refused");
+        assertThat(line.path("reason").asString()).isEqualTo(StartupSettings.REASON_MISSING);
+        assertThat(line.path("settings").valueStream().map(JsonNode::asString)).containsExactly("GMSHIELD_HTTPS_PORT");
+        assertThat(lines[0]).doesNotContain("value-never-printed");
+    }
+
+    @Test
+    void theRestoreCheckNeedsNeitherTheHttpsPortNorTheLeaf() {
+        Map<String, String> restore = new HashMap<>(PRODUCTION);
+        restore.remove(StartupSettings.HTTPS_PORT);
+        restore.put("GMSHIELD_RESTORE_CHECK", "/var/lib/gmshield/restore/backup/manifest.json");
+
+        // The default certificates folder: nothing is mounted there in this test.
+        Optional<SpringApplication> application = GmshieldApplication.prepare(restore, out);
+
+        assertThat(application).isPresent();
+        assertThat(application.get().getWebApplicationType()).isEqualTo(WebApplicationType.NONE);
+        assertThat(printed.size()).isZero();
     }
 
     @Test
     void testModeBesideAProductionSecretIsRefusedWithoutPrintingTheValue() {
-        Optional<SpringApplication> application = GmshieldApplication.prepare(
-                Map.of("GMSHIELD_MODE", "test", "GMSHIELD_DB_PASSWORD", "value-never-printed"), out);
+        Optional<SpringApplication> application = prepare(
+                Map.of("GMSHIELD_MODE", "test", "GMSHIELD_DB_PASSWORD", "value-never-printed"));
 
         assertThat(application).isEmpty();
         assertThat(printed.toString(StandardCharsets.UTF_8))
@@ -84,7 +137,7 @@ class GmshieldApplicationTest {
         Map<String, String> environment = new HashMap<>(PRODUCTION);
         environment.put("GMSHIELD_VAULT_PREVIOUS_MASTER_KEY", PRODUCTION.get("GMSHIELD_VAULT_MASTER_KEY"));
 
-        Optional<SpringApplication> application = GmshieldApplication.prepare(environment, out);
+        Optional<SpringApplication> application = prepare(environment);
 
         assertThat(application).isEmpty();
         JsonNode line = JsonMapper.builder().build().readTree(printed.toString(StandardCharsets.UTF_8).strip());
@@ -118,7 +171,7 @@ class GmshieldApplicationTest {
 
     @Test
     void testModeActivatesTheTestModeProfile() {
-        Optional<SpringApplication> application = GmshieldApplication.prepare(Map.of("GMSHIELD_MODE", "test"), out);
+        Optional<SpringApplication> application = prepare(Map.of("GMSHIELD_MODE", "test"));
 
         assertThat(application).isPresent();
         assertThat(application.get().getAdditionalProfiles()).containsExactly("test-mode");
@@ -127,7 +180,7 @@ class GmshieldApplicationTest {
 
     @Test
     void productionSettingsStartWithRedisTlsAndWithoutTheTestModeProfile() {
-        Optional<SpringApplication> application = GmshieldApplication.prepare(PRODUCTION, out);
+        Optional<SpringApplication> application = prepare(PRODUCTION);
 
         assertThat(application).isPresent();
         assertThat(application.get().getAdditionalProfiles()).containsExactly("redis-tls");
@@ -139,7 +192,7 @@ class GmshieldApplicationTest {
         Map<String, String> development = new HashMap<>(PRODUCTION);
         development.put("GMSHIELD_REDIS_TLS", "false");
 
-        Optional<SpringApplication> application = GmshieldApplication.prepare(development, out);
+        Optional<SpringApplication> application = prepare(development);
 
         assertThat(application).isPresent();
         assertThat(application.get().getAdditionalProfiles()).isEmpty();
@@ -150,12 +203,12 @@ class GmshieldApplicationTest {
         Map<String, String> restore = new HashMap<>(PRODUCTION);
         restore.put("GMSHIELD_RESTORE_CHECK", "/var/lib/gmshield/restore/backup/manifest.json");
 
-        Optional<SpringApplication> application = GmshieldApplication.prepare(restore, out);
+        Optional<SpringApplication> application = prepare(restore);
 
         assertThat(application).isPresent();
         assertThat(application.get().getAdditionalProfiles()).containsExactly("redis-tls", "restore-check");
         assertThat(application.get().getWebApplicationType()).isEqualTo(WebApplicationType.NONE);
-        assertThat(GmshieldApplication.prepare(PRODUCTION, out).orElseThrow().getWebApplicationType())
+        assertThat(prepare(PRODUCTION).orElseThrow().getWebApplicationType())
                 .isEqualTo(WebApplicationType.SERVLET);
     }
 
@@ -209,7 +262,7 @@ class GmshieldApplicationTest {
         }
         Files.writeString(secrets.resolve("OTHER"), "ignored");
 
-        Optional<SpringApplication> application = GmshieldApplication.prepare(environment, secrets, out);
+        Optional<SpringApplication> application = prepare(environment, secrets);
 
         assertThat(application).isPresent();
         assertThat(printed.size()).isZero();
@@ -231,7 +284,7 @@ class GmshieldApplicationTest {
 
     @Test
     void withoutSecretFilesNoPropertySourceIsAdded() {
-        Optional<SpringApplication> application = GmshieldApplication.prepare(PRODUCTION, secrets.resolve("absent"), out);
+        Optional<SpringApplication> application = prepare(PRODUCTION, secrets.resolve("absent"));
 
         assertThat(application.orElseThrow().getListeners())
                 .noneMatch(GmshieldApplication.SecretFilesSource.class::isInstance);
@@ -241,7 +294,7 @@ class GmshieldApplicationTest {
     void aSecretInTheEnvironmentAndInAFileIsRefusedNamingIt() throws Exception {
         Files.writeString(secrets.resolve("GMSHIELD_DB_PASSWORD"), "file-value-never-printed\n");
 
-        Optional<SpringApplication> application = GmshieldApplication.prepare(PRODUCTION, secrets, out);
+        Optional<SpringApplication> application = prepare(PRODUCTION, secrets);
 
         assertThat(application).isEmpty();
         JsonNode line = JsonMapper.builder().build().readTree(printed.toString(StandardCharsets.UTF_8).strip());
@@ -258,7 +311,7 @@ class GmshieldApplicationTest {
         environment.remove("GMSHIELD_VAULT_INDEX_KEY");
         Files.writeString(secrets.resolve("GMSHIELD_VAULT_INDEX_KEY"), "a".repeat(SecretFiles.MAX_BYTES + 1));
 
-        Optional<SpringApplication> application = GmshieldApplication.prepare(environment, secrets, out);
+        Optional<SpringApplication> application = prepare(environment, secrets);
 
         assertThat(application).isEmpty();
         JsonNode line = JsonMapper.builder().build().readTree(printed.toString(StandardCharsets.UTF_8).strip());
@@ -274,7 +327,7 @@ class GmshieldApplicationTest {
         environment.remove("GMSHIELD_REDIS_PASSWORD");
         Files.writeString(secrets.resolve("GMSHIELD_REDIS_PASSWORD"), "");
 
-        Optional<SpringApplication> application = GmshieldApplication.prepare(environment, secrets, out);
+        Optional<SpringApplication> application = prepare(environment, secrets);
 
         assertThat(application).isEmpty();
         JsonNode line = JsonMapper.builder().build().readTree(printed.toString(StandardCharsets.UTF_8).strip());
@@ -289,7 +342,7 @@ class GmshieldApplicationTest {
         environment.remove("GMSHIELD_VAULT_MASTER_KEY");
         Files.writeString(secrets.resolve("GMSHIELD_VAULT_MASTER_KEY"), "not-a-key-never-printed\r\n");
 
-        Optional<SpringApplication> application = GmshieldApplication.prepare(environment, secrets, out);
+        Optional<SpringApplication> application = prepare(environment, secrets);
 
         assertThat(application).isEmpty();
         assertThat(printed.toString(StandardCharsets.UTF_8)).contains(StartupSettings.REASON_INVALID,
@@ -301,7 +354,7 @@ class GmshieldApplicationTest {
         Files.writeString(secrets.resolve("GMSHIELD_WORKER_CREDENTIAL"), "value-never-printed");
 
         Optional<SpringApplication> application =
-                GmshieldApplication.prepare(Map.of("GMSHIELD_MODE", "test"), secrets, out);
+                prepare(Map.of("GMSHIELD_MODE", "test"), secrets);
 
         assertThat(application).isEmpty();
         assertThat(printed.toString(StandardCharsets.UTF_8))
