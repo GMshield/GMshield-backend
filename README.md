@@ -22,9 +22,9 @@ image are the newest release at least two weeks old that day, and images are als
 | Gradle | 9.8.2 (released 2026-10-19), wrapper committed with the distribution checksum | `gradle/wrapper/gradle-wrapper.properties` |
 | Build image | `eclipse-temurin:27.0.1.0-jdk-alpine` (JDK released 2026-10-24) | `Dockerfile` |
 | Runtime image | `eclipse-temurin:27.0.1.0-jre-alpine` | `Dockerfile` |
-| PostgreSQL (development) | `postgres:18.6-alpine` (released 2026-08) | `dev/compose.yaml` |
-| Redis (development) | `redis:8.10.3-alpine` (released 2026-10-26) | `dev/compose.yaml` |
-| Qdrant (development) | `qdrant/qdrant:v1.20.0` (released 2026-10-22) | `dev/compose.yaml` |
+| PostgreSQL (development) | `postgres:18.7-alpine` (image published 2026-11-21, pinned 2026-12-07) | `dev/compose.yaml` |
+| Redis (development) | `redis:8.10.4-alpine` (image published 2026-12-05, pinned 2026-12-07 for its openssl fixes) | `dev/compose.yaml` |
+| Qdrant (development) | `qdrant/qdrant:v1.20.2` (image published 2026-11-16, pinned 2026-12-07) | `dev/compose.yaml` |
 
 Everything else (Tomcat, Flyway, the PostgreSQL driver, Lettuce, Jackson, JUnit) is the version
 that Spring Boot 4.2.0-RC2 manages.
@@ -3608,8 +3608,8 @@ does not run them. To run the image by hand:
 ```sh
 docker network create gm-it
 docker run -d --name gm-it-pg --network gm-it --network-alias postgres -e POSTGRES_DB=gmshield \
-  -e POSTGRES_USER=gmshield -e POSTGRES_PASSWORD=gmshield-test-mode postgres:18.6-alpine
-docker run -d --name gm-it-redis --network gm-it --network-alias redis redis:8.10.3-alpine
+  -e POSTGRES_USER=gmshield -e POSTGRES_PASSWORD=gmshield-test-mode postgres:18.7-alpine
+docker run -d --name gm-it-redis --network gm-it --network-alias redis redis:8.10.4-alpine
 docker run --rm --network gm-it -e GMSHIELD_MODE=test gmshield-backend-it   # exit 0: passed
 ```
 
