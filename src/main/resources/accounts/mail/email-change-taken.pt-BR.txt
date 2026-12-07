@@ -1,0 +1,9 @@
+Pedido de troca de e-mail no GMshield
+
+Olá, {username}!
+
+Alguém pediu para mudar o e-mail de uma conta do GMshield para este endereço, mas ele já pertence à sua conta. Nada mudou: sua conta continua com este endereço, e nenhuma outra conta passou a usá-lo.
+
+Se não foi você, ignore este e-mail.
+
+GMshield

@@ -21,8 +21,18 @@ spring:
 # The vault's keys are random for each start and held in memory only (vault.service.VaultConfiguration).
 # The file store is the run's throwaway volume, mounted by the pipeline at the production path.
 gmshield:
+  vault:
+    # The master-key pass at start (F6, vault.service.MasterKeyRewrap) is off: test mode's keys are random at each start
+    # and never open the rows an earlier start left in a shared database. The tests that exercise it turn it on.
+    master-rewrap:
+      enabled: false
   files:
     dir: /var/lib/gmshield/files
+  # The deletion ledger (Story 8.7) is where the pipeline mounts the volume, as the files are: the develop pipeline's
+  # staging copy runs in test mode with its ledger volume there, and NFR-1 searches that volume. The integration image
+  # creates the folder for its user; test mode only warns when it cannot write there.
+  accounts:
+    ledger-dir: /var/lib/gmshield/ledger
   # The fixed service credential of test mode, the same as the frontend's test mode (src/server/settings.ts).
   # Public on purpose: test mode refuses to start beside a real GMSHIELD_FRONTEND_CREDENTIAL. The session
   # timings still come from GMSHIELD_SESSION_* (application.yaml), so a run can shorten them.
@@ -30,3 +40,23 @@ gmshield:
   # The fixed worker credential of test mode (Story 1.12), the same as the worker's test mode (settings.py).
   # Public on purpose: test mode refuses to start beside a real GMSHIELD_WORKER_CREDENTIAL.
   worker-credential: gmshield-test-mode-worker-credential-not-a-secret
+  # Password sign-up is on in test mode (Story 8.1); GMSHIELD_PASSWORD_SIGN_UP=false turns it off for a run that checks
+  # the closed state. Its mails go to the in-memory outbox (GET /api/v1/test-mode/mail/latest), never to Gmail.
+  sign-up:
+    password: ${GMSHIELD_PASSWORD_SIGN_UP:true}
+  # Limits (Story 9.3): the pipeline's SM-1 leak gate asks over 80 questions as one new (ordinary) account, and a test
+  # must not depend on how full the machine's disk is. A test of a limit sets its own value.
+  limits:
+    questions-per-day: ${GMSHIELD_LIMIT_QUESTIONS_PER_DAY:1000}
+    server-disk-percent: ${GMSHIELD_LIMIT_SERVER_DISK_PERCENT:100}
+  # Automatic blocks (Story 9.8): out of reach, so a test that is refused often is not blocked. A test of a block sets its
+  # own values.
+  automatic-blocks:
+    limit-count: ${GMSHIELD_BLOCK_LIMIT_COUNT:1000000}
+    upload-count: ${GMSHIELD_BLOCK_UPLOAD_COUNT:1000000}
+    rate-count: ${GMSHIELD_BLOCK_RATE_COUNT:1000000}
+  # Request rates (Story 9.4): very high, so the pipeline's scans and leak gates are never refused. A test of a rate sets
+  # its own value.
+  request-rates:
+    account-per-minute: ${GMSHIELD_RATE_ACCOUNT_PER_MINUTE:1000000}
+    address-per-minute: ${GMSHIELD_RATE_ADDRESS_PER_MINUTE:1000000}

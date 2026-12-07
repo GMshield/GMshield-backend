@@ -41,6 +41,13 @@ public interface JobStore {
      */
     List<UUID> unended(Collection<UUID> ids, UUID owner);
 
+    /**
+     * Whether one of {@code ids} is a job of {@code owner} that ended ({@code done}, {@code failed} or
+     * {@code cancelled}) after {@code since} (Story 10.6 part A): an ended job never changes again, so its last change is
+     * when it ended.
+     */
+    boolean endedSince(Collection<UUID> ids, UUID owner, Instant since);
+
     /** Those of {@code ids} that are jobs of {@code owner} that ended {@code failed} (indexing at worker start). */
     List<UUID> failed(Collection<UUID> ids, UUID owner);
 
@@ -52,6 +59,30 @@ public interface JobStore {
      * visits each owner as that owner (indexing at worker start).
      */
     List<UUID> ownersWithFailed(String kind);
+
+    /**
+     * The ids of {@code owner}'s jobs that have not ended ({@code waiting}, {@code offered} or {@code running}), but
+     * those of {@code exceptKind} (Story 8.7: an account's deletion cancels every job of the owner).
+     */
+    List<UUID> unendedOfOwner(UUID owner, String exceptKind);
+
+    /** Every job of {@code owner} of {@code kind}, in any state, oldest first (Story 8.7). */
+    List<JobRow> ofKind(UUID owner, String kind);
+
+    /**
+     * Deletes every job of {@code owner} but those of {@code exceptKind}, with their outputs' rows (Story 8.7: an
+     * account's deletion; the files go with the owner's folder); answers how many jobs went.
+     */
+    int deleteOfOwner(UUID owner, String exceptKind);
+
+    /** Deletes every job of {@code owner} of {@code kind}, with their outputs' rows (Story 8.7); answers how many. */
+    int deleteOfKind(UUID owner, String kind);
+
+    /** How many jobs of the lane are in one of {@code states} (Story 9.5: the counts administrators read). */
+    long count(String lane, Collection<String> states);
+
+    /** How many jobs of the lane ended {@code failed} at or after {@code since} (Story 9.5). */
+    long failedSince(String lane, Instant since);
 
     /** Whether a job of the lane is {@code offered} or {@code running}. */
     boolean busy(String lane);

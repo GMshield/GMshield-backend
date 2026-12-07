@@ -58,7 +58,7 @@ class JpaIndexStore implements IndexStore {
             return List.of();
         }
         return em().createQuery("select c from IndexChange c where c.jobId in :ids and c.retries < :most"
-                        + " order by c.versionId, c.firstOrdinal", IndexChangeEntity.class)
+                        + " order by c.versionId, c.records, c.firstOrdinal", IndexChangeEntity.class)
                 .setParameter("ids", List.copyOf(jobIds)).setParameter("most", (short) IndexChangeRow.MAX_RETRIES)
                 .getResultList().stream().map(IndexChangeEntity::row).toList();
     }
@@ -71,7 +71,7 @@ class JpaIndexStore implements IndexStore {
         }
         IndexChangeRow before = found.get().row();
         IndexChangeRow moved = new IndexChangeRow(newJobId, before.ownerId(), before.versionId(), before.firstOrdinal(),
-                before.lastOrdinal(), null, before.retries() + 1);
+                before.lastOrdinal(), null, before.retries() + 1, before.records());
         EntityManager em = em();
         em.remove(found.get());
         em.flush();
@@ -83,6 +83,15 @@ class JpaIndexStore implements IndexStore {
     @Override
     public int deleteChanges(UUID versionId) {
         List<IndexChangeEntity> found = changeEntities(versionId);
+        found.forEach(em()::remove);
+        em().flush();
+        return found.size();
+    }
+
+    @Override
+    public int deleteRecordChanges(UUID versionId) {
+        List<IndexChangeEntity> found = changeEntities(versionId).stream().filter(change -> change.row().records())
+                .toList();
         found.forEach(em()::remove);
         em().flush();
         return found.size();
@@ -134,6 +143,51 @@ class JpaIndexStore implements IndexStore {
         return Optional.of(moved);
     }
 
+    @Override
+    public void insertRecordRemoval(RecordRemovalRow row) {
+        EntityManager em = em();
+        em.persist(new RecordRemovalEntity(row));
+        em.flush();
+    }
+
+    @Override
+    public Optional<RecordRemovalRow> findRecordRemoval(UUID jobId) {
+        return recordRemoval(jobId).map(RecordRemovalEntity::row);
+    }
+
+    @Override
+    public List<RecordRemovalRow> recordRemovals(Collection<UUID> jobIds) {
+        if (jobIds.isEmpty()) {
+            return List.of();
+        }
+        return em().createQuery("select r from RecordRemoval r where r.jobId in :ids order by r.jobId",
+                        RecordRemovalEntity.class)
+                .setParameter("ids", List.copyOf(jobIds)).getResultList().stream().map(RecordRemovalEntity::row)
+                .toList();
+    }
+
+    @Override
+    public Optional<RecordRemovalRow> moveRecordRemoval(UUID jobId, UUID newJobId) {
+        Optional<RecordRemovalEntity> found = recordRemoval(jobId);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        RecordRemovalRow before = found.get().row();
+        RecordRemovalRow moved = new RecordRemovalRow(newJobId, before.ownerId(), before.versionId(),
+                before.recordId());
+        EntityManager em = em();
+        em.remove(found.get());
+        em.flush();
+        em.persist(new RecordRemovalEntity(moved));
+        em.flush();
+        return Optional.of(moved);
+    }
+
+    private Optional<RecordRemovalEntity> recordRemoval(UUID jobId) {
+        return em().createQuery("select r from RecordRemoval r where r.jobId = :job", RecordRemovalEntity.class)
+                .setParameter("job", jobId).getResultList().stream().findFirst();
+    }
+
     private Optional<IndexChangeEntity> change(UUID jobId) {
         return em().createQuery("select c from IndexChange c where c.jobId = :job", IndexChangeEntity.class)
                 .setParameter("job", jobId).getResultList().stream().findFirst();
@@ -141,7 +195,7 @@ class JpaIndexStore implements IndexStore {
 
     private List<IndexChangeEntity> changeEntities(UUID versionId) {
         return em().createQuery("select c from IndexChange c where c.versionId = :version"
-                + " order by c.firstOrdinal", IndexChangeEntity.class).setParameter("version", versionId)
+                + " order by c.records, c.firstOrdinal", IndexChangeEntity.class).setParameter("version", versionId)
                 .getResultList();
     }
 

@@ -3,6 +3,9 @@ package io.github.gmshield.conversations.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
+import io.github.gmshield.artifacts.service.Artifacts;
 import io.github.gmshield.conversations.data.ConversationConflict;
 import io.github.gmshield.conversations.data.ConversationStore;
 import io.github.gmshield.conversations.data.TurnRow;
@@ -10,12 +13,19 @@ import io.github.gmshield.jobs.service.CallUsage;
 import io.github.gmshield.jobs.service.JobClaims;
 import io.github.gmshield.jobs.service.JobEvent;
 import io.github.gmshield.jobs.service.JobEventBatch;
+import io.github.gmshield.jobs.service.JobRecord;
+import io.github.gmshield.jobs.service.JobRecordReads;
+import io.github.gmshield.knowledge.service.Proposals;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.library.service.SystemDeletion;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.PassageRow;
 import io.github.gmshield.materials.data.VersionRow;
+import io.github.gmshield.materials.service.ExtractedRecords;
+import io.github.gmshield.materials.service.OntologyProposals;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
@@ -23,11 +33,15 @@ import io.github.gmshield.vault.service.Binding;
 import io.github.gmshield.vault.service.Vault;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.function.Supplier;
+import org.assertj.core.groups.Tuple;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -36,6 +50,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.node.JsonNodeFactory;
 
 /**
  * Story 2.4 against a real PostgreSQL and Redis (test mode): a question recorded with its job in one transaction, the
@@ -68,18 +83,34 @@ import org.springframework.transaction.support.TransactionTemplate;
  * campaign's name, area, conversation name and excerpt; a running turn refused and another owner's never listed nor
  * saved; a dismissed answer and an archived campaign's left out until they come back with the same time; an unsave; and
  * a conversation being deleted leaving the list at once.
+ * Story 4.3 part C (V38): an answer job reads a record with its fields, cites it, and the record becomes a reference of
+ * its own in {@code turn_reference}, its name and fields encrypted ({@code record_name}, {@code record_fields}) beside
+ * its plain id and type, read back as written after the record is replaced, the four columns set together.
+ * Story 5.3 part A (V47): a draft's turn of kind {@code draft} with its {@code content.draft} job, the default
+ * {@code question} for a row written without the column, the column's check, the kind read back, and a draft outside
+ * the questions area recording nothing.
+ * Story 5.3 part B (V48): a draft's claim with its {@code recordTypeNames}, its proposal stored with the done event, the
+ * name encrypted at rest ({@code turn}/{@code proposal_name}) beside the plain type, read back in its ending and its
+ * stored turns, and the check that sets the type only with a name.
+ * Story 5.4 part A (V49): a saved draft's artifact records its conversation, the turn names the artifact, the draft's
+ * references are copied into {@code artifact_reference} sealed under the artifact, a second save rolls back whole, the
+ * artifact's deletion sets the turn's link to null and takes the references (the turn reads declined), and the
+ * conversation's deletion keeps a saved artifact with its link set to null.
  */
 @SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
     "gmshield.materials.upload-sweep.enabled=false",
     "gmshield.materials.version-removal-sweep.enabled=false",
-    "gmshield.library.deletion-sweep.enabled=false",
+    "gmshield.library.deletion-sweep.enabled=false", "gmshield.exports.sweep.enabled=false",
     "gmshield.materials.index-retry-sweep.enabled=false",
+    "gmshield.materials.index-count.enabled=false",
     "gmshield.files.dir=${java.io.tmpdir}/gmshield-conversation-it"})
 @ActiveProfiles("test-mode")
 class ConversationIntegrationTest {
 
     private static final String QUESTION = "Quanto dano causa Fire Bolt?";
 
+    @Autowired
+    private Accounts accounts;
     @Autowired
     private Library library;
     @Autowired
@@ -93,17 +124,124 @@ class ConversationIntegrationTest {
     @Autowired
     private JobClaims claims;
     @Autowired
+    private JobRecordReads recordReads;
+    @Autowired
+    private ExtractedRecords extracted;
+    @Autowired
     private JdbcClient jdbc;
     @Autowired
     private Vault vault;
     @Autowired
     private PlatformTransactionManager transactions;
+    @Autowired
+    private OntologyProposals proposals;
+    @Autowired
+    private Proposals decisions;
+    @Autowired
+    private Artifacts artifacts;
+    @Autowired
+    private SystemDeletion deletion;
+
+    @Test
+    void anOrdinaryAndAnAllowlistedAccountsQuestionsNameTheirTierAndModelOnTheJobRow() {
+        for (String tier : List.of("lightweight", "full")) {
+            UUID owner = TestAccounts.ordinary(accounts);
+            if ("full".equals(tier)) {
+                TestAccounts.allowlist(accounts, owner);
+            }
+            UUID campaign = as(owner, () -> {
+                TestLibraries.starter(library, Language.PT_BR);
+                return library.currentCampaign().orElseThrow().id();
+            });
+            readyVersion(owner, campaign);
+            Conversations.Asked asked = OwnerContext.callAs(owner, () -> conversations.ask(campaign, QUESTION));
+            UUID job = jdbc.sql("select job_id from turn where id = ?").param(asked.turnId()).query(UUID.class).single();
+
+            JobClaims.Claim claim = claims.claim(job, null, List.of("azure-openai"));
+
+            assertThat(claim.model().tier()).isEqualTo(tier);
+            assertThat(jdbc.sql("select model_provider || ' ' || model_id || ' ' || model_tier from job where id = ?")
+                    .param(job).query(String.class).single()).isEqualTo("azure-openai gpt-6.1-terra " + tier);
+            claims.report(job, claim.claimId(), claim.grant(), "done", null, null);
+        }
+    }
+
+    /** Story 9.10. */
+    @Test
+    void theReachedCeilingGivesAnAllowlistedAccountsNextClaimTheLightweightModelUntilItIsRaised() {
+        UUID owner = TestAccounts.ordinary(accounts);
+        TestAccounts.allowlist(accounts, owner);
+        UUID campaign = as(owner, () -> {
+            TestLibraries.starter(library, Language.PT_BR);
+            return library.currentCampaign().orElseThrow().id();
+        });
+        readyVersion(owner, campaign);
+
+        spent(9_999_999, 1);
+        assertThat(claimedTier(owner, campaign)).isEqualTo("full");
+        spent(10_000_000, 1);
+        assertThat(claimedTier(owner, campaign)).isEqualTo("lightweight");
+        spent(10_000_000, 2);
+        assertThat(claimedTier(owner, campaign)).isEqualTo("full");
+        assertThat(accounts.sealedTier(owner)).contains("allowlisted");
+    }
+
+    @Test
+    void aClaimWhoseCeilingCannotBeReadFailsAndTheJobStaysOffered() {
+        UUID owner = TestAccounts.ordinary(accounts);
+        TestAccounts.allowlist(accounts, owner);
+        UUID campaign = as(owner, () -> {
+            TestLibraries.starter(library, Language.PT_BR);
+            return library.currentCampaign().orElseThrow().id();
+        });
+        readyVersion(owner, campaign);
+        UUID job = asked(owner, campaign);
+        spent(10_000_000, 0);
+
+        assertThatThrownBy(() -> claims.claim(job, null, List.of("azure-openai")))
+                .isInstanceOf(IllegalStateException.class).isNotInstanceOf(ApiException.class);
+
+        assertThat(jdbc.sql("select state || ' ' || attempt from job where id = ?").param(job).query(String.class).single())
+                .isEqualTo("offered 0");
+        spent(10_000_000, 1);
+        assertThat(claims.claim(job, null, List.of("azure-openai")).model().tier()).isEqualTo("lightweight");
+    }
+
+    /** Asks a question, claims its job and ends it: the tier of the claim, which the job row names too. */
+    private String claimedTier(UUID owner, UUID campaign) {
+        UUID job = asked(owner, campaign);
+        JobClaims.Claim claim = claims.claim(job, null, List.of("azure-openai"));
+        assertThat(jdbc.sql("select model_id || ' ' || model_tier from job where id = ?").param(job).query(String.class)
+                .single()).isEqualTo(claim.model().model() + " " + claim.model().tier());
+        claims.report(job, claim.claimId(), claim.grant(), "done", null, null);
+        return claim.model().tier();
+    }
+
+    private UUID asked(UUID owner, UUID campaign) {
+        Conversations.Asked asked = OwnerContext.callAs(owner, () -> conversations.ask(campaign, QUESTION));
+        return jdbc.sql("select job_id from turn where id = ?").param(asked.turnId()).query(UUID.class).single();
+    }
+
+    /** This month's cost and the ceiling; a cent is 10,000,000 nano-dollars (Story 9.10). */
+    private void spent(long nanos, long ceilingCents) {
+        jdbc.sql("insert into installation_month_cost (month, cost_nanos) values (?, ?)"
+                + " on conflict (month) do update set cost_nanos = excluded.cost_nanos")
+                .params(LocalDate.now(ZoneOffset.UTC).withDayOfMonth(1), nanos).update();
+        jdbc.sql("insert into setting (name, value, version) values ('spending_ceiling', ?, 1)"
+                + " on conflict (name) do update set value = excluded.value").param(ceilingCents).update();
+    }
+
+    /** The database is shared by every test: no ceiling may stay. */
+    @AfterEach
+    void removeTheCeiling() {
+        jdbc.sql("delete from setting").update();
+    }
 
     @Test
     void aQuestionItsBatchesItsUsageAndItsEndAreStoredOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
-            library.createStarter(Language.PT_BR);
+            TestLibraries.starter(library, Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
         });
         assertThat(as(owner, () -> conversations.current()).hasSources()).isFalse();
@@ -125,8 +263,10 @@ class ConversationIntegrationTest {
         assertThat(jdbc.sql("select kind from job where id = :id").param("id", jobId).query(String.class).single())
                 .isEqualTo(AnswerJobs.KIND);
 
-        JobClaims.Claim claim = claims.claim(jobId, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(jobId);
         assertThat(claim.input().path("question").asString()).isEqualTo(QUESTION);
+        long installationBefore = jdbc.sql("select coalesce(sum(cost_nanos), 0) from installation_month_cost")
+                .query(Long.class).single();
         UUID call = Ids.newId();
         UUID passage = Ids.newId();
         JobEventBatch first = new JobEventBatch(claim.claimId(), 1, List.of(JobEvent.delta("Fire Bolt causa "),
@@ -159,7 +299,14 @@ class ConversationIntegrationTest {
         assertThat(recorded.get("job_id")).isEqualTo(jobId);
         assertThat(recorded.get("owner_id")).isEqualTo(owner);
         assertThat(recorded.get("provider")).isEqualTo("azure-openai");
-        assertThat(recorded.get("tier")).isEqualTo("full");
+        assertThat(recorded.get("tier")).isEqualTo("lightweight");
+        long cost = 90 * 1000 + 10 * 50 + 7 * 5000;
+        assertThat(jdbc.sql("select cost_nanos from model_call_usage where call_id = ?").param(call).query(Long.class)
+                .single()).isEqualTo(cost);
+        assertThat(jdbc.sql("select cost_nanos from account_month_cost where owner_id = ?").param(owner)
+                .query(Long.class).single()).isEqualTo(cost);
+        assertThat(jdbc.sql("select coalesce(sum(cost_nanos), 0) from installation_month_cost").query(Long.class)
+                .single() - installationBefore).isEqualTo(cost);
         assertThat(recorded.get("response_id")).isEqualTo("chatcmpl-it");
         assertThat(((Number) recorded.get("input_tokens")).longValue()).isEqualTo(100);
         assertThat(((Number) recorded.get("output_tokens")).longValue()).isEqualTo(7);
@@ -167,7 +314,7 @@ class ConversationIntegrationTest {
         // Another owner sees nothing and records nothing.
         UUID other = Ids.newId();
         as(other, () -> {
-            library.createStarter(Language.EN);
+            TestLibraries.starter(library, Language.EN);
             return null;
         });
         assertThat(as(other, () -> conversations.turn(asked.turnId()))).isEmpty();
@@ -179,7 +326,7 @@ class ConversationIntegrationTest {
         // Leave no job behind: the second question's job ends.
         UUID secondJob = jdbc.sql("select job_id from turn where id = :id").param("id", again.turnId())
                 .query(UUID.class).single();
-        JobClaims.Claim other2 = claims.claim(secondJob, null, List.of("azure-openai"));
+        JobClaims.Claim other2 = modelClaim(secondJob);
         claims.report(secondJob, other2.claimId(), other2.grant(), "failed", "model.refused", false, null);
         assertThat(as(owner, () -> conversations.eventsAfter(again.turnId(), 0))).extracting(TurnEvent::type,
                 TurnEvent::code).containsExactly(org.assertj.core.groups.Tuple.tuple("error", "model.refused"));
@@ -187,9 +334,9 @@ class ConversationIntegrationTest {
 
     @Test
     void aCompletedTurnsReferencesAreStoredByValueOnPostgresAndShowRemovedLater() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
-            library.createStarter(Language.PT_BR);
+            TestLibraries.starter(library, Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
         });
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
@@ -207,7 +354,7 @@ class ConversationIntegrationTest {
         Conversations.Asked asked = OwnerContext.callAs(owner, () -> conversations.ask(campaign, QUESTION));
         UUID jobId = jdbc.sql("select job_id from turn where id = :id").param("id", asked.turnId())
                 .query(UUID.class).single();
-        JobClaims.Claim claim = claims.claim(jobId, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(jobId);
         claims.events(jobId, claim.claimId(), claim.grant(), new JobEventBatch(claim.claimId(), 1, List.of(
                 JobEvent.tier("campaign", 0), JobEvent.delta("Fire Bolt causa 1d10."),
                 JobEvent.citation(passages.get(2), 9), JobEvent.tier("system", 20),
@@ -270,10 +417,98 @@ class ConversationIntegrationTest {
     }
 
     @Test
-    void aStopEndsTheTurnAtOnceOnPostgresAndTheNextBatchIsToldToStop() {
-        UUID owner = Ids.newId();
+    void aCitedRecordIsStoredByValueAsAReferenceOfItsOwnOnPostgres() {
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
-            library.createStarter(Language.PT_BR);
+            TestLibraries.starter(library, Language.PT_BR);
+            return library.currentCampaign().orElseThrow().id();
+        });
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        UUID material = Ids.newId();
+        UUID version = Ids.newId();
+        UUID first = Ids.newId();
+        UUID second = Ids.newId();
+        as(owner, () -> {
+            materials.insertMaterial(new MaterialRow(material, owner, vault.encryptText(new Binding("material", "name",
+                    material, owner), "SRD 5.2.1"), now, "rulebook", null, campaign));
+            materials.insertVersion(new VersionRow(version, owner, material, "ready", "pdf", 1000L, now, now));
+            materials.insertPassages(List.of(passage(owner, version, first, 0, 4), passage(owner, version, second, 1,
+                    4)));
+            return extracted.replaceRange(version, 1, 9, List.of(new ExtractedRecords.Extracted("spell",
+                    "Bola de Fogo", List.of(new ExtractedRecords.Field("Alcance", "45 m"),
+                    new ExtractedRecords.Field("Nível", "3")), List.of(first, second), 4)));
+        });
+        UUID record = jdbc.sql("select id from record where version_id = :version").param("version", version)
+                .query(UUID.class).single();
+        Conversations.Asked asked = OwnerContext.callAs(owner, () -> conversations.ask(campaign, QUESTION));
+        UUID jobId = jdbc.sql("select job_id from turn where id = :id").param("id", asked.turnId())
+                .query(UUID.class).single();
+        JobClaims.Claim claim = modelClaim(jobId);
+
+        List<JobRecord> read = recordReads.read(jobId, claim.claimId(), claim.grant(), List.of(record));
+        assertThat(read).singleElement().satisfies(one -> {
+            assertThat(one.name()).isEqualTo("Bola de Fogo");
+            assertThat(one.type()).isEqualTo("spell");
+            assertThat(one.tier()).isEqualTo("campaign");
+            assertThat(one.page()).isEqualTo(4);
+            assertThat(one.sectionPath()).containsExactly("Magias", "Fire Bolt");
+            assertThat(one.fields()).extracting(JobRecord.Field::name, JobRecord.Field::value).containsExactly(
+                    org.assertj.core.groups.Tuple.tuple("Alcance", "45 m"),
+                    org.assertj.core.groups.Tuple.tuple("Nível", "3"));
+        });
+        assertThatThrownBy(() -> recordReads.read(jobId, claim.claimId(), claim.grant(), List.of(record, first)))
+                .isInstanceOfSatisfying(ApiException.class, refused ->
+                        assertThat(refused.problem().code()).isEqualTo("scope.passage_refused"));
+        claims.events(jobId, claim.claimId(), claim.grant(), new JobEventBatch(claim.claimId(), 1, List.of(
+                JobEvent.delta("O alcance é 45 m."), JobEvent.citation(first, 5), JobEvent.recordCitation(record, 16))),
+                List.of());
+        claims.report(jobId, claim.claimId(), claim.grant(), "done", null, null);
+
+        // The record's material is reprocessed: its records go; the reference keeps what the answer was written from.
+        as(owner, () -> extracted.replaceRange(version, 1, 9, List.of()));
+        List<TurnReference> references = as(owner, () -> conversations.references(asked.turnId()));
+
+        assertThat(references).extracting(TurnReference::number, TurnReference::kind, TurnReference::page)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple(1, "passage", 4),
+                        org.assertj.core.groups.Tuple.tuple(2, "record", 4));
+        TurnReference cited = references.get(1);
+        assertThat(cited.record().id()).isEqualTo(record);
+        assertThat(cited.record().type()).isEqualTo("spell");
+        assertThat(cited.record().name()).isEqualTo("Bola de Fogo");
+        assertThat(cited.record().fields()).extracting(TurnReference.Field::name, TurnReference.Field::value)
+                .containsExactly(org.assertj.core.groups.Tuple.tuple("Alcance", "45 m"),
+                        org.assertj.core.groups.Tuple.tuple("Nível", "3"));
+        assertThat(cited.passageIds()).containsExactlyInAnyOrder(first, second);
+        assertThat(cited.materialName()).isEqualTo("SRD 5.2.1");
+        assertThat(cited.tier()).isEqualTo("campaign");
+        assertThat(references.getFirst().record()).isNull();
+        Map<String, Object> row = jdbc.sql("select record_id, record_type, record_name, record_fields from"
+                + " turn_reference where turn_id = :turn and number = 2").param("turn", asked.turnId()).query()
+                .singleRow();
+        assertThat(row.get("record_id")).isEqualTo(record);
+        assertThat(row.get("record_type")).isEqualTo("spell");
+        assertThat(new String((byte[]) row.get("record_name"), StandardCharsets.ISO_8859_1)).doesNotContain("Bola");
+        assertThat(new String((byte[]) row.get("record_fields"), StandardCharsets.ISO_8859_1))
+                .doesNotContain("Alcance").doesNotContain("45 m");
+        assertThat(jdbc.sql("select count(*) from turn_reference where turn_id = :turn and number = 1 and record_id is"
+                + " null and record_type is null and record_name is null and record_fields is null")
+                .param("turn", asked.turnId()).query(Long.class).single()).isEqualTo(1L);
+        // The four are set together, and the type is a key's text (any key from V40, never upper case).
+        assertThatThrownBy(() -> jdbc.sql("update turn_reference set record_name = null where turn_id = :turn and"
+                + " number = 2").param("turn", asked.turnId()).update()).isInstanceOf(RuntimeException.class)
+                .hasStackTraceContaining("turn_reference_record_check");
+        assertThatThrownBy(() -> jdbc.sql("update turn_reference set record_type = 'Dragon' where turn_id = :turn and"
+                + " number = 2").param("turn", asked.turnId()).update()).isInstanceOf(RuntimeException.class)
+                .hasStackTraceContaining("turn_reference_record_type_check");
+        // Another owner reads no reference.
+        assertThat(as(Ids.newId(), () -> conversations.references(asked.turnId()))).isEmpty();
+    }
+
+    @Test
+    void aStopEndsTheTurnAtOnceOnPostgresAndTheNextBatchIsToldToStop() {
+        UUID owner = TestAccounts.ordinary(accounts);
+        UUID campaign = as(owner, () -> {
+            TestLibraries.starter(library, Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
         });
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
@@ -290,7 +525,7 @@ class ConversationIntegrationTest {
         Conversations.Asked asked = OwnerContext.callAs(owner, () -> conversations.ask(campaign, QUESTION));
         UUID jobId = jdbc.sql("select job_id from turn where id = :id").param("id", asked.turnId())
                 .query(UUID.class).single();
-        JobClaims.Claim claim = claims.claim(jobId, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(jobId);
         assertThat(claims.events(jobId, claim.claimId(), claim.grant(), new JobEventBatch(claim.claimId(), 1,
                 List.of(JobEvent.delta("Fire Bolt causa"), JobEvent.citation(cited, 9))), List.of())).isFalse();
 
@@ -334,9 +569,9 @@ class ConversationIntegrationTest {
 
     @Test
     void aModelMarkerIsStoredOnlyForATurnWhoseModelKnowledgeIsOnAndItsEndingSaysSo() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
-            library.createStarter(Language.PT_BR);
+            TestLibraries.starter(library, Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
         });
         Conversations.Asked asked = OwnerContext.callAs(owner, () -> conversations.ask(campaign, QUESTION));
@@ -344,7 +579,7 @@ class ConversationIntegrationTest {
         jdbc.sql("update turn set model_knowledge = true where id = :id").param("id", asked.turnId()).update();
         UUID jobId = jdbc.sql("select job_id from turn where id = :id").param("id", asked.turnId())
                 .query(UUID.class).single();
-        JobClaims.Claim claim = claims.claim(jobId, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(jobId);
         claims.events(jobId, claim.claimId(), claim.grant(), new JobEventBatch(claim.claimId(), 1, List.of(
                 JobEvent.tier("model", 0), JobEvent.delta("Em geral, 1d10."), JobEvent.tier("system", 15))), List.of());
         claims.report(jobId, claim.claimId(), claim.grant(), "done", null, null);
@@ -365,9 +600,9 @@ class ConversationIntegrationTest {
 
     @Test
     void aSearchItsResultsAndItsPruningAreStoredOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
-            library.createStarter(Language.PT_BR);
+            TestLibraries.starter(library, Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
         });
         Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
@@ -457,10 +692,65 @@ class ConversationIntegrationTest {
     }
 
     @Test
+    void aRecordOfAnApprovedTypeIsStoredWithItsKeyAndFoundByASearchFilteredByItOnPostgres() {
+        UUID owner = TestAccounts.ordinary(accounts);
+        UUID[] campaignAndSystem = as(owner, () -> {
+            TestLibraries.starter(library, Language.PT_BR);
+            Library.Campaign current = library.currentCampaign().orElseThrow();
+            return new UUID[] {current.id(), current.system().id()};
+        });
+        UUID campaign = campaignAndSystem[0];
+        UUID system = campaignAndSystem[1];
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        UUID material = Ids.newId();
+        UUID version = Ids.newId();
+        UUID passage = Ids.newId();
+        as(owner, () -> {
+            materials.insertMaterial(new MaterialRow(material, owner, vault.encryptText(new Binding("material", "name",
+                    material, owner), "Livro"), now, "rulebook", null, campaign));
+            materials.insertVersion(new VersionRow(version, owner, material, "ready", "pdf", 1000L, now, now));
+            materials.insertPassages(List.of(passage(owner, version, passage, 0, 4)));
+            return proposals.store(material, version, List.of(system), List.of(new OntologyProposals.Proposed(
+                    "record_type", "Talento", null, List.of(new OntologyProposals.Example(4, "Fire Bolt")))));
+        });
+        UUID proposal = jdbc.sql("select id from proposal where owner_id = :owner").param("owner", owner)
+                .query(UUID.class).single();
+        OwnerContext.callAs(owner, () -> decisions.approve(proposal, 0, null)).orElseThrow();
+        assertThat(jdbc.sql("select key from record_type where owner_id = :owner and core is null")
+                .param("owner", owner).query(String.class).single()).isEqualTo("talento");
+        as(owner, () -> extracted.replaceRange(version, 1, 9, List.of(new ExtractedRecords.Extracted("talento",
+                "Ataque Poderoso", List.of(new ExtractedRecords.Field("Custo", "1 PM")), List.of(passage), 4))));
+        UUID record = jdbc.sql("select id from record where version_id = :version and type = 'talento'")
+                .param("version", version).query(UUID.class).single();
+
+        UUID searchId = OwnerContext.callAs(owner, () -> searches.create(campaign, "Golpe", null, null, "talento"));
+        assertThat(jdbc.sql("select record_type from search where id = :id").param("id", searchId).query(String.class)
+                .single()).isEqualTo("talento");
+        UUID jobId = jdbc.sql("select job_id from search where id = :id").param("id", searchId).query(UUID.class)
+                .single();
+        JobClaims.Claim claim = claims.claim(jobId, null, List.of());
+        assertThat(claim.input().path("recordType").asString()).isEqualTo("talento");
+        assertThat(claim.input().path("recordTypes").toString()).contains("\"talento\"").contains("\"spell\"");
+        claims.report(jobId, claim.claimId(), claim.grant(), "done", null, JsonNodeFactory.instance.objectNode()
+                .set("ids", JsonNodeFactory.instance.arrayNode().add(record.toString())));
+
+        Searches.Found found = as(owner, () -> searches.find(searchId)).orElseThrow();
+        assertThat(found.state()).isEqualTo("done");
+        assertThat(found.recordType()).isEqualTo("talento");
+        assertThat(found.results()).extracting(Searches.Result::recordId, Searches.Result::recordType,
+                Searches.Result::name).containsExactly(Tuple.tuple(record, "talento", "Ataque Poderoso"));
+        assertThat(jdbc.sql("select record_id from search_result where search_id = :id").param("id", searchId)
+                .query(UUID.class).single()).isEqualTo(record);
+        // The record's type is a key's text; anything else is refused by V40's check.
+        assertThatThrownBy(() -> jdbc.sql("update record set type = 'Talento' where id = :id").param("id", record)
+                .update()).isInstanceOf(RuntimeException.class).hasStackTraceContaining("record_type_check");
+    }
+
+    @Test
     void conversationsByAreaAreListedRenamedAndCarryTheirHistoryOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
-            library.createStarter(Language.PT_BR);
+            TestLibraries.starter(library, Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
         });
         // V30: the unique key on (owner, campaign) is gone, and the list's index is there.
@@ -517,14 +807,14 @@ class ConversationIntegrationTest {
         // The history: the done turn's question and answer, through the claim of the next question.
         UUID firstJob = jdbc.sql("select job_id from turn where id = :id").param("id", first.turnId())
                 .query(UUID.class).single();
-        JobClaims.Claim opening = claims.claim(firstJob, null, List.of("azure-openai"));
+        JobClaims.Claim opening = modelClaim(firstJob);
         assertThat(opening.input().path("history")).isEmpty();
         claims.events(firstJob, opening.claimId(), opening.grant(), new JobEventBatch(opening.claimId(), 1,
                 List.of(JobEvent.delta("Duas regras: "), JobEvent.delta("forja e alquimia."))), List.of());
         claims.report(firstJob, opening.claimId(), opening.grant(), "done", null, null);
         UUID secondJob = jdbc.sql("select job_id from turn where id = :id").param("id", again.turnId())
                 .query(UUID.class).single();
-        JobClaims.Claim next = claims.claim(secondJob, null, List.of("azure-openai"));
+        JobClaims.Claim next = modelClaim(secondJob);
         assertThat(next.input().path("history")).hasSize(1);
         assertThat(next.input().path("history").get(0).path("question").asString())
                 .isEqualTo("Que regras já existem sobre fabricar itens?");
@@ -539,9 +829,9 @@ class ConversationIntegrationTest {
 
     @Test
     void aDismissedTurnLeavesTheTurnsTheCountsAndTheHistoryOnPostgresUntilItsUndo() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
-            library.createStarter(Language.PT_BR);
+            TestLibraries.starter(library, Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
         });
         Conversations.Asked first = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Pergunta 1?", null,
@@ -584,9 +874,9 @@ class ConversationIntegrationTest {
 
     @Test
     void theSavedAnswersAreListedAcrossCampaignsNewestFirstLeavingOutArchivedAndDismissedOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         Library.Campaign starter = as(owner, () -> {
-            library.createStarter(Language.PT_BR);
+            TestLibraries.starter(library, Language.PT_BR);
             return library.currentCampaign().orElseThrow();
         });
         UUID campaign = starter.id();
@@ -610,9 +900,9 @@ class ConversationIntegrationTest {
         Conversations.Asked running = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Ainda?",
                 first.conversationId(), null));
         // Another owner's saved answer is never listed.
-        UUID stranger = Ids.newId();
+        UUID stranger = TestAccounts.ordinary(accounts);
         UUID theirCampaign = as(stranger, () -> {
-            library.createStarter(Language.EN);
+            TestLibraries.starter(library, Language.EN);
             return library.currentCampaign().orElseThrow().id();
         });
         UUID theirPassage = citedPassage(stranger, theirCampaign);
@@ -690,6 +980,334 @@ class ConversationIntegrationTest {
                 .containsExactly(theirs);
     }
 
+    @Test
+    void aDraftIsATurnOfKindDraftWithAContentDraftJobAndAQuestionDefaultsToQuestionOnPostgres() {
+        UUID owner = TestAccounts.ordinary(accounts);
+        UUID campaign = as(owner, () -> {
+            TestLibraries.starter(library, Language.PT_BR);
+            return library.currentCampaign().orElseThrow().id();
+        });
+        readyVersion(owner, campaign);
+
+        Conversations.Asked question = OwnerContext.callAs(owner, () -> conversations.ask(campaign, QUESTION));
+        Conversations.Asked draft = OwnerContext.callAs(owner, () -> conversations.ask(campaign,
+                "Um encontro para a cripta", question.conversationId(), null, TurnKind.DRAFT));
+
+        // V47: the kind is stored with the turn, and its job is the draft's.
+        Map<String, Object> drafted = jdbc.sql("select t.kind as turn_kind, j.kind as job_kind from turn t"
+                + " join job j on j.id = t.job_id where t.id = :id").param("id", draft.turnId()).query().singleRow();
+        assertThat(drafted).containsEntry("turn_kind", "draft").containsEntry("job_kind", DraftJobs.KIND);
+        assertThat(jdbc.sql("select kind from turn where id = :id").param("id", question.turnId())
+                .query(String.class).single()).isEqualTo("question");
+        // A row written without the column (the previous release's insert) gets the default, read back as a question.
+        UUID oldTurn = Ids.newId();
+        jdbc.sql("insert into turn (id, owner_id, conversation_id, job_id, question, language, campaign_tier,"
+                + " system_tier, other_tier, model_knowledge, created_at) select :id, owner_id, conversation_id, :job,"
+                + " question, language, campaign_tier, system_tier, other_tier, model_knowledge, created_at + interval"
+                + " '1 second' from turn where id = :from").param("id", oldTurn).param("job", Ids.newId())
+                .param("from", question.turnId())
+                .update();
+        assertThat(jdbc.sql("select kind from turn where id = :id").param("id", oldTurn).query(String.class).single())
+                .isEqualTo("question");
+        assertThat(as(owner, () -> store.findTurn(oldTurn)).orElseThrow().kind()).isEqualTo(TurnRow.QUESTION);
+        assertThatThrownBy(() -> jdbc.sql("update turn set kind = 'proposal' where id = :id")
+                .param("id", draft.turnId()).update()).isInstanceOf(RuntimeException.class)
+                .hasStackTraceContaining("turn_kind_check");
+        jdbc.sql("delete from turn where id = :id").param("id", oldTurn).update();
+
+        // The draft's claim reads the same input as a question's; it is read back with its kind.
+        answer(draft.turnId(), "## Encontro na cripta");
+        List<Conversations.StoredTurn> turns = as(owner, () -> conversations.turns(question.conversationId()))
+                .orElseThrow();
+        assertThat(turns).extracting(Conversations.StoredTurn::id, Conversations.StoredTurn::kind)
+                .containsExactly(Tuple.tuple(question.turnId(), TurnKind.QUESTION),
+                        Tuple.tuple(draft.turnId(), TurnKind.DRAFT));
+        // A draft outside the questions area records nothing.
+        Conversations.Asked rules = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Regras?", null,
+                Area.RULES));
+        long before = jdbc.sql("select count(*) from turn where owner_id = :owner").param("owner", owner)
+                .query(Long.class).single();
+        assertThatThrownBy(() -> OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Um item",
+                rules.conversationId(), null, TurnKind.DRAFT))).isInstanceOfSatisfying(ApiException.class, refused -> {
+                    assertThat(refused.problem().code()).isEqualTo("request.invalid");
+                    assertThat(refused.problem().params()).containsEntry("field", "kind");
+                });
+        assertThat(jdbc.sql("select count(*) from turn where owner_id = :owner").param("owner", owner)
+                .query(Long.class).single()).isEqualTo(before);
+        // Leave no job behind.
+        answer(question.turnId(), "Resposta.");
+        answer(rules.turnId(), "Resposta.");
+    }
+
+    @Test
+    void aTurnFreezesTheCampaignsPartyEncryptedOnPostgresAndAQuestionsAndADraftsClaimCarryIt() {
+        UUID owner = TestAccounts.ordinary(accounts);
+        UUID campaign = as(owner, () -> {
+            TestLibraries.starter(library, Language.PT_BR);
+            Library.Campaign current = library.currentCampaign().orElseThrow();
+            library.changeParty(current.id(), current.version(), 4, 5).orElseThrow();
+            return current.id();
+        });
+        citedPassage(owner, campaign);
+        Conversations.Asked question = OwnerContext.callAs(owner, () -> conversations.ask(campaign, QUESTION));
+        Conversations.Asked draft = OwnerContext.callAs(owner, () -> conversations.ask(campaign,
+                "Um encontro para a cripta", null, null, TurnKind.DRAFT));
+
+        for (Conversations.Asked asked : List.of(question, draft)) {
+            // Story 7.1: turn.party_size and turn.party_level, each a ciphertext of its own turn binding.
+            Map<String, Object> row = jdbc.sql("select job_id, party_size, party_level from turn where id = :id")
+                    .param("id", asked.turnId()).query().singleRow();
+            assertThat(vault.decryptText(new Binding("turn", "party_size", asked.turnId(), owner),
+                    (byte[]) row.get("party_size"))).isEqualTo("4");
+            assertThat(vault.decryptText(new Binding("turn", "party_level", asked.turnId(), owner),
+                    (byte[]) row.get("party_level"))).isEqualTo("5");
+            // Read back through TurnEntity: the claim's input carries the frozen party.
+            JobClaims.Claim claim = modelClaim((UUID) row.get("job_id"));
+            assertThat(claim.input().path("party").toString()).isEqualTo("{\"size\":4,\"level\":5}");
+        }
+    }
+
+    @Test
+    void aDraftsProposalIsStoredWithItsDoneEventTheNameEncryptedAtRestAndReadBackOnPostgres() {
+        UUID owner = TestAccounts.ordinary(accounts);
+        UUID campaign = as(owner, () -> {
+            TestLibraries.starter(library, Language.PT_BR);
+            return library.currentCampaign().orElseThrow().id();
+        });
+        UUID passage = citedPassage(owner, campaign);
+        Conversations.Asked draft = OwnerContext.callAs(owner, () -> conversations.ask(campaign,
+                "Um encontro para a cripta", null, null, TurnKind.DRAFT));
+        UUID job = jdbc.sql("select job_id from turn where id = :id").param("id", draft.turnId())
+                .query(UUID.class).single();
+
+        JobClaims.Claim claim = modelClaim(job);
+        // Each recordTypes key with its system's type's name.
+        assertThat(claim.input().path("recordTypeNames").path("encounter").asString()).isEqualTo("encounter");
+        assertThat(claim.input().path("recordTypeNames").propertyNames())
+                .containsExactlyInAnyOrderElementsOf(claim.input().path("recordTypes").valueStream()
+                        .map(key -> key.asString()).toList());
+        claims.events(job, claim.claimId(), claim.grant(), new JobEventBatch(claim.claimId(), 1,
+                List.of(JobEvent.delta("## Encontro na cripta"), JobEvent.citation(passage, 0))), List.of());
+        tools.jackson.databind.node.ObjectNode result = JsonNodeFactory.instance.objectNode();
+        result.putObject("proposal").put("name", "Emboscada na Cripta").put("recordType", "encounter");
+        claims.report(job, claim.claimId(), claim.grant(), "done", null, result);
+
+        // V48: the type plain, the name a ciphertext of its own binding.
+        Map<String, Object> row = jdbc.sql("select proposal_name, proposal_type from turn where id = :id")
+                .param("id", draft.turnId()).query().singleRow();
+        assertThat(row).containsEntry("proposal_type", "encounter");
+        byte[] name = (byte[]) row.get("proposal_name");
+        assertThat(new String(name, StandardCharsets.ISO_8859_1)).doesNotContain("Emboscada");
+        assertThat(vault.decryptText(new Binding("turn", "proposal_name", draft.turnId(), owner), name))
+                .isEqualTo("Emboscada na Cripta");
+        TurnRow stored = as(owner, () -> store.findTurn(draft.turnId())).orElseThrow();
+        assertThat(stored.proposalType()).isEqualTo("encounter");
+        assertThat(stored.proposed()).isTrue();
+        // Read back: the ending the stream sends, and the stored turns.
+        assertThat(as(owner, () -> conversations.ending(draft.turnId())).proposal())
+                .isEqualTo(new Conversations.Proposal("Emboscada na Cripta", "encounter"));
+        List<Conversations.StoredTurn> turns = as(owner, () -> conversations.turns(draft.conversationId()))
+                .orElseThrow();
+        Conversations.StoredEvent done = turns.getFirst().events().getLast();
+        assertThat(done.type()).isEqualTo("done");
+        assertThat(done.data().path("proposal").path("name").asString()).isEqualTo("Emboscada na Cripta");
+        assertThat(done.data().path("proposal").path("recordType").asString()).isEqualTo("encounter");
+        // The check: a type is set only with a name.
+        assertThatThrownBy(() -> jdbc.sql("update turn set proposal_name = null where id = :id")
+                .param("id", draft.turnId()).update()).isInstanceOf(RuntimeException.class)
+                .hasStackTraceContaining("turn_proposal_type_check");
+    }
+
+    @Test
+    void aSavedDraftIsAnArtifactOfItsConversationWithItsReferencesSealedAndBothLinksGoToNullOnPostgres() {
+        UUID owner = TestAccounts.ordinary(accounts);
+        UUID campaign = as(owner, () -> {
+            TestLibraries.starter(library, Language.PT_BR);
+            return library.currentCampaign().orElseThrow().id();
+        });
+        UUID passage = citedPassage(owner, campaign);
+        Conversations.Asked draft = OwnerContext.callAs(owner, () -> conversations.ask(campaign,
+                "Um encontro para a cripta", null, null, TurnKind.DRAFT));
+        answer(draft.turnId(), "## Encontro na cripta\n\nTrês esqueletos.", passage);
+        assertThat(saving(owner, draft).state()).isEqualTo(Conversations.SaveState.OFFERED);
+
+        Artifacts.Artifact saved = OwnerContext.callAs(owner, () -> artifacts.saveDraft(draft.turnId(),
+                "Emboscada na Cripta", "encounter", null)).orElseThrow();
+
+        // V49: the artifact records its conversation; the turn names the artifact, its card closed.
+        assertThat(jdbc.sql("select conversation_id from record where id = :id").param("id", saved.id())
+                .query(UUID.class).single()).isEqualTo(draft.conversationId());
+        Map<String, Object> turn = jdbc.sql("select saved_record_id, save_declined_at from turn where id = :id")
+                .param("id", draft.turnId()).query().singleRow();
+        assertThat(turn.get("saved_record_id")).isEqualTo(saved.id());
+        assertThat(turn.get("save_declined_at")).isNotNull();
+        assertThat(saved.content()).isEqualTo("## Encontro na cripta\n\nTrês esqueletos.");
+        assertThat(saving(owner, draft)).isEqualTo(new Conversations.Saving(Conversations.SaveState.SAVED,
+                saved.id()));
+        // The references by value, each value sealed again under the artifact.
+        Map<String, Object> reference = jdbc.sql("select * from artifact_reference where record_id = :id")
+                .param("id", saved.id()).query().singleRow();
+        assertThat(reference).containsEntry("number", 1).containsEntry("page", 4).containsEntry("tier", "campaign");
+        byte[] materialName = (byte[]) reference.get("material_name");
+        assertThat(new String(materialName, StandardCharsets.ISO_8859_1)).doesNotContain("Livro");
+        assertThat(vault.decryptText(new Binding("artifact_reference", "material_name:1", saved.id(), owner),
+                materialName)).isEqualTo("Livro");
+        assertThat(as(owner, () -> artifacts.get(campaign, saved.id())).orElseThrow().references())
+                .singleElement().satisfies(read -> {
+                    assertThat(read.materialName()).isEqualTo("Livro");
+                    assertThat(read.passageIds()).containsExactly(passage);
+                    assertThat(read.removed()).isFalse();
+                });
+        // One draft, one artifact: a second save rolls back whole.
+        assertThatThrownBy(() -> OwnerContext.callAs(owner, () -> artifacts.saveDraft(draft.turnId(), "Outra",
+                "encounter", null))).isInstanceOfSatisfying(ApiException.class, refused ->
+                assertThat(refused.problem().code()).isEqualTo("conversation.turn_saved"));
+        assertThat(jdbc.sql("select count(*) from record where owner_id = :owner and campaign_id is not null")
+                .param("owner", owner).query(Long.class).single()).isOne();
+
+        // The artifact deleted (its row removed by the pass): the turn's link goes to null, its references with it,
+        // and the turn reads declined.
+        assertThat(as(owner, () -> artifacts.delete(campaign, saved.id()))).isTrue();
+        assertThat(deletion.sweep()).isGreaterThanOrEqualTo(1);
+        assertThat(jdbc.sql("select count(*) from record where id = :id").param("id", saved.id()).query(Long.class)
+                .single()).isZero();
+        assertThat(jdbc.sql("select count(*) from artifact_reference where record_id = :id").param("id", saved.id())
+                .query(Long.class).single()).isZero();
+        assertThat(jdbc.sql("select saved_record_id from turn where id = :id").param("id", draft.turnId())
+                .query(UUID.class).optional()).isEmpty();
+        assertThat(saving(owner, draft).state()).isEqualTo(Conversations.SaveState.DECLINED);
+
+        // Offered again and saved again; then the conversation's deletion keeps the artifact, its link set to null.
+        OwnerContext.runAs(owner, () -> conversations.reopenSave(draft.turnId()));
+        Artifacts.Artifact again = OwnerContext.callAs(owner, () -> artifacts.saveDraft(draft.turnId(), "Cripta",
+                "encounter", "Editado.")).orElseThrow();
+        assertThat(as(owner, () -> conversations.delete(draft.conversationId()))).isTrue();
+        assertThat(deletion.sweep()).isGreaterThanOrEqualTo(1);
+        assertThat(jdbc.sql("select count(*) from conversation where id = :id").param("id", draft.conversationId())
+                .query(Long.class).single()).isZero();
+        assertThat(jdbc.sql("select conversation_id from record where id = :id").param("id", again.id())
+                .query(UUID.class).optional()).isEmpty();
+        Artifacts.Artifact kept = as(owner, () -> artifacts.get(campaign, again.id())).orElseThrow();
+        assertThat(kept.conversationId()).isNull();
+        assertThat(kept.content()).isEqualTo("Editado.");
+        assertThat(kept.references()).hasSize(1);
+        // The checks: a conversation only on an artifact; a reference of one kind.
+        assertThatThrownBy(() -> jdbc.sql("insert into artifact_reference (record_id, owner_id, number, created_at)"
+                + " values (:record, :owner, 9, now())").param("record", again.id()).param("owner", owner).update())
+                .hasStackTraceContaining("artifact_reference_kind_check");
+    }
+
+    @Test
+    void aSavedDraftCitingAnArtifactCopiesItsReferenceAndTheRowsGoWithTheArtifactsRowOnPostgres() {
+        UUID owner = TestAccounts.ordinary(accounts);
+        UUID campaign = as(owner, () -> {
+            TestLibraries.starter(library, Language.PT_BR);
+            return library.currentCampaign().orElseThrow().id();
+        });
+        UUID passage = citedPassage(owner, campaign);
+        UUID cited = OwnerContext.callAs(owner, () -> artifacts.create(campaign, new Artifacts.Written("item",
+                "Espada de Kael", List.of(new Artifacts.Field("Dano", "1d8 cortante")), null))).orElseThrow().id();
+        Conversations.Asked draft = OwnerContext.callAs(owner, () -> conversations.ask(campaign,
+                "Uma ficha para a espada", null, null, TurnKind.DRAFT));
+        UUID job = jdbc.sql("select job_id from turn where id = :id").param("id", draft.turnId())
+                .query(UUID.class).single();
+        JobClaims.Claim claim = modelClaim(job);
+        claims.events(job, claim.claimId(), claim.grant(), new JobEventBatch(claim.claimId(), 1,
+                List.of(JobEvent.delta("## Espada\n\nCausa 1d8."), JobEvent.citation(passage, 9),
+                        JobEvent.recordCitation(cited, 19))), List.of());
+        claims.report(job, claim.claimId(), claim.grant(), "done", null, null);
+        List<TurnReference> turnReferences = as(owner, () -> conversations.references(draft.turnId()));
+        assertThat(turnReferences).extracting(TurnReference::kind).containsExactly("passage", "artifact");
+
+        Artifacts.Artifact saved = OwnerContext.callAs(owner, () -> artifacts.saveDraft(draft.turnId(), "Espada",
+                "item", null)).orElseThrow();
+
+        // Both kinds pass the table's check, and read back as the turn's references.
+        assertThat(saved.references()).isEqualTo(turnReferences);
+        Map<String, Object> copied = jdbc.sql("select artifact_id, artifact_version, cited_record_id, version_id,"
+                + " record_type, record_name from artifact_reference where record_id = :id and number = 2")
+                .param("id", saved.id()).query().singleRow();
+        assertThat(copied).containsEntry("artifact_id", cited).containsEntry("artifact_version", 1)
+                .containsEntry("record_type", "item");
+        assertThat(copied.get("cited_record_id")).isNull();
+        assertThat(copied.get("version_id")).isNull();
+        assertThat(vault.decryptText(new Binding("artifact_reference", "record_name:2", saved.id(), owner),
+                (byte[]) copied.get("record_name"))).isEqualTo("Espada de Kael");
+        assertThat(as(owner, () -> artifacts.get(campaign, saved.id())).orElseThrow().references())
+                .isEqualTo(turnReferences);
+
+        // The artifact's row removed (its index rows and versions first): its references go with it (ON DELETE
+        // CASCADE), and the turn's link goes to null.
+        jdbc.sql("delete from artifact_index where record_id = :id").param("id", saved.id()).update();
+        jdbc.sql("delete from record_version where record_id = :id").param("id", saved.id()).update();
+        jdbc.sql("delete from record where id = :id").param("id", saved.id()).update();
+        assertThat(jdbc.sql("select count(*) from artifact_reference where record_id = :id").param("id", saved.id())
+                .query(Long.class).single()).isZero();
+        assertThat(jdbc.sql("select saved_record_id from turn where id = :id").param("id", draft.turnId())
+                .query(UUID.class).optional()).isEmpty();
+    }
+
+    @Test
+    void aDeclineIsKeptOnceAndADeletingSavedArtifactIsLetGoByAReopenOrANewSaveOnPostgres() {
+        UUID owner = TestAccounts.ordinary(accounts);
+        UUID campaign = as(owner, () -> {
+            TestLibraries.starter(library, Language.PT_BR);
+            return library.currentCampaign().orElseThrow().id();
+        });
+        UUID passage = citedPassage(owner, campaign);
+
+        // "Agora não" twice: the first time is kept.
+        Conversations.Asked declined = doneDraft(owner, campaign, passage);
+        OwnerContext.runAs(owner, () -> conversations.declineSave(declined.turnId()));
+        Object first = jdbc.sql("select save_declined_at from turn where id = :id").param("id", declined.turnId())
+                .query().singleValue();
+        assertThat(first).isNotNull();
+        OwnerContext.runAs(owner, () -> conversations.declineSave(declined.turnId()));
+        assertThat(jdbc.sql("select save_declined_at from turn where id = :id").param("id", declined.turnId())
+                .query().singleValue()).isEqualTo(first);
+        assertThat(saving(owner, declined).state()).isEqualTo(Conversations.SaveState.DECLINED);
+
+        // Saved, then its artifact deleted but not yet removed: "Salvar como artefato" clears both columns.
+        Conversations.Asked reopened = doneDraft(owner, campaign, passage);
+        UUID gone = OwnerContext.callAs(owner, () -> artifacts.saveDraft(reopened.turnId(), "Cripta", "encounter",
+                null)).orElseThrow().id();
+        assertThat(as(owner, () -> artifacts.delete(campaign, gone))).isTrue();
+        assertThat(jdbc.sql("select saved_record_id from turn where id = :id").param("id", reopened.turnId())
+                .query(UUID.class).single()).isEqualTo(gone);
+        assertThat(saving(owner, reopened).state()).isEqualTo(Conversations.SaveState.DECLINED);
+        OwnerContext.runAs(owner, () -> conversations.reopenSave(reopened.turnId()));
+        Map<String, Object> cleared = jdbc.sql("select saved_record_id, save_declined_at from turn where id = :id")
+                .param("id", reopened.turnId()).query().singleRow();
+        assertThat(cleared.get("saved_record_id")).isNull();
+        assertThat(cleared.get("save_declined_at")).isNull();
+        assertThat(saving(owner, reopened).state()).isEqualTo(Conversations.SaveState.OFFERED);
+
+        // Saved, its artifact deleted but not yet removed, then saved again straight from declined: the new one.
+        Conversations.Asked again = doneDraft(owner, campaign, passage);
+        UUID old = OwnerContext.callAs(owner, () -> artifacts.saveDraft(again.turnId(), "Cripta", "encounter", null))
+                .orElseThrow().id();
+        assertThat(as(owner, () -> artifacts.delete(campaign, old))).isTrue();
+        UUID fresh = OwnerContext.callAs(owner, () -> artifacts.saveDraft(again.turnId(), "Cripta II", "encounter",
+                null)).orElseThrow().id();
+        assertThat(fresh).isNotEqualTo(old);
+        assertThat(jdbc.sql("select saved_record_id from turn where id = :id").param("id", again.turnId())
+                .query(UUID.class).single()).isEqualTo(fresh);
+        assertThat(saving(owner, again)).isEqualTo(new Conversations.Saving(Conversations.SaveState.SAVED, fresh));
+    }
+
+    /** A draft of the owner's campaign, claimed, streamed with a citation of {@code passage} and reported done. */
+    private Conversations.Asked doneDraft(UUID owner, UUID campaign, UUID passage) {
+        Conversations.Asked draft = OwnerContext.callAs(owner, () -> conversations.ask(campaign,
+                "Um encontro para a cripta", null, null, TurnKind.DRAFT));
+        answer(draft.turnId(), "## Encontro na cripta", passage);
+        return draft;
+    }
+
+    private Conversations.Saving saving(UUID owner, Conversations.Asked asked) {
+        return as(owner, () -> conversations.turns(asked.conversationId())).orElseThrow().stream()
+                .filter(turn -> turn.id().equals(asked.turnId())).findFirst().orElseThrow().saving();
+    }
+
     private static void sleep() {
         try {
             Thread.sleep(2);
@@ -723,7 +1341,7 @@ class ConversationIntegrationTest {
     /** As {@link #answer(UUID, String)}, citing {@code passage} at the text's start: an answer with a reference. */
     private void answer(UUID turnId, String text, UUID passage) {
         UUID job = jdbc.sql("select job_id from turn where id = :id").param("id", turnId).query(UUID.class).single();
-        JobClaims.Claim claim = claims.claim(job, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(job);
         claims.events(job, claim.claimId(), claim.grant(), new JobEventBatch(claim.claimId(), 1,
                 List.of(JobEvent.delta(text), JobEvent.citation(passage, 0))), List.of());
         claims.report(job, claim.claimId(), claim.grant(), "done", null, null);
@@ -732,7 +1350,7 @@ class ConversationIntegrationTest {
     /** Claims the turn's job, posts {@code text} as its answer and reports it done. */
     private void answer(UUID turnId, String text) {
         UUID job = jdbc.sql("select job_id from turn where id = :id").param("id", turnId).query(UUID.class).single();
-        JobClaims.Claim claim = claims.claim(job, null, List.of("azure-openai"));
+        JobClaims.Claim claim = modelClaim(job);
         claims.events(job, claim.claimId(), claim.grant(), new JobEventBatch(claim.claimId(), 1,
                 List.of(JobEvent.delta(text))), List.of());
         claims.report(job, claim.claimId(), claim.grant(), "done", null, null);
@@ -742,7 +1360,7 @@ class ConversationIntegrationTest {
     private List<String> historyOf(UUID turnId) {
         UUID job = jdbc.sql("select job_id from turn where id = :id").param("id", turnId).query(UUID.class).single();
         List<String> questions = new java.util.ArrayList<>();
-        claims.claim(job, null, List.of("azure-openai")).input().path("history")
+        modelClaim(job).input().path("history")
                 .forEach(item -> questions.add(item.path("question").asString()));
         return questions;
     }
@@ -761,14 +1379,15 @@ class ConversationIntegrationTest {
         Conversations.OfCampaign ofCampaign = as(owner, () -> conversations.ofCampaign(campaign)).orElseThrow();
         assertThat(ofCampaign.id()).isEqualTo(conversation);
         assertThat(ofCampaign.questions()).isEqualTo(questions);
-        assertThat(as(owner, () -> conversations.deletion(conversation)).orElseThrow()).isEqualTo(questions);
+        assertThat(as(owner, () -> conversations.deletion(conversation)).orElseThrow().questions())
+                .isEqualTo(questions);
     }
 
     @Test
     void theListIsMostRecentlyAskedFirstOnPostgresAndAnAreaLessQuestionContinuesTheMostRecentlyAskedOne() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
-            library.createStarter(Language.PT_BR);
+            TestLibraries.starter(library, Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
         });
         Conversations.Asked older = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Primeira?", null,
@@ -791,9 +1410,9 @@ class ConversationIntegrationTest {
 
     @Test
     void aConversationsTurnsAreItsNewest200OldestFirstOnPostgres() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
-            library.createStarter(Language.PT_BR);
+            TestLibraries.starter(library, Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
         });
         UUID conversation = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Pergunta 0", null,
@@ -807,7 +1426,8 @@ class ConversationIntegrationTest {
                 UUID turnId = Ids.newId();
                 store.insertTurn(new TurnRow(turnId, owner, conversation, Ids.newId(), vault.encryptText(
                         Conversations.question(turnId, owner), "Pergunta " + number), "pt-BR", true, true, false, false,
-                        java.util.Set.of(), start.plusSeconds(number), null, null, null));
+                        java.util.Set.of(), start.plusSeconds(number), null, null, null, null, null, null, null, null,
+                        null, null));
                 ids.add(turnId);
             }
             return ids;
@@ -823,9 +1443,9 @@ class ConversationIntegrationTest {
 
     @Test
     void aRenameWhoseRowMovedAfterItWasReadIsAConflictAtTheFlushAndChangesNothing() {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         UUID campaign = as(owner, () -> {
-            library.createStarter(Language.PT_BR);
+            TestLibraries.starter(library, Language.PT_BR);
             return library.currentCampaign().orElseThrow().id();
         });
         UUID conversation = OwnerContext.callAs(owner, () -> conversations.ask(campaign, QUESTION, null,
@@ -876,5 +1496,12 @@ class ConversationIntegrationTest {
 
     private <T> T as(UUID owner, Supplier<T> work) {
         return OwnerContext.callAs(owner, () -> new TransactionTemplate(transactions).execute(status -> work.get()));
+    }
+
+    /** A claim of a job that calls a model: its owner needs an account, whose tier picks the model (Story 9.2). */
+    private JobClaims.Claim modelClaim(UUID jobId) {
+        TestAccounts.ordinary(accounts, jdbc.sql("select owner_id from job where id = ?").param(jobId)
+                .query(UUID.class).single());
+        return claims.claim(jobId, null, List.of("azure-openai"));
     }
 }

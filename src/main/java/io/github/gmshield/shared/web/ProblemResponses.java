@@ -21,8 +21,9 @@ final class ProblemResponses {
     static ResponseEntity<ProblemBody> of(ApiProblem problem, String traceId, HttpHeaders extraHeaders) {
         ResponseEntity.BodyBuilder response = ResponseEntity.status(problem.status());
         if (extraHeaders != null) {
-            // Only what a client needs to correct its request, for example Allow on a 405.
-            for (String name : new String[] {HttpHeaders.ALLOW, HttpHeaders.ACCEPT, HttpHeaders.ACCEPT_PATCH}) {
+            // Only what a client needs to correct its request, for example Allow on a 405 or Retry-After on a 429.
+            for (String name : new String[] {HttpHeaders.ALLOW, HttpHeaders.ACCEPT, HttpHeaders.ACCEPT_PATCH,
+                HttpHeaders.RETRY_AFTER}) {
                 if (extraHeaders.containsHeader(name)) {
                     response.header(name, extraHeaders.getValuesAsList(name).toArray(String[]::new));
                 }

@@ -1,9 +1,11 @@
 package io.github.gmshield.library.service;
 
 import io.github.gmshield.library.data.CampaignChange;
+import io.github.gmshield.library.data.CampaignPartyChange;
 import io.github.gmshield.library.data.CampaignRow;
 import io.github.gmshield.library.data.LibraryConflict;
 import io.github.gmshield.library.data.LibraryStore;
+import io.github.gmshield.library.data.ShieldRow;
 import io.github.gmshield.library.data.SystemChange;
 import io.github.gmshield.library.data.SystemRow;
 import io.github.gmshield.shared.service.ApiException;
@@ -12,6 +14,7 @@ import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
 import io.github.gmshield.vault.service.Binding;
 import io.github.gmshield.vault.service.Vault;
+import java.math.BigInteger;
 import java.text.Normalizer;
 import java.time.Clock;
 import java.time.Instant;
@@ -29,9 +32,9 @@ import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.context.ApplicationEventPublisher;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
-import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
@@ -66,6 +69,14 @@ import org.springframework.transaction.support.TransactionTemplate;
  * restore names the version it was made on ({@code request.stale_version}, 409, when it is stale). The current campaign
  * is the ready, not archived campaign the GM chose last ({@link #chooseCampaign}), else the oldest ready, not archived
  * one; none when there is none. Choosing never raises a campaign's version, and archiving forgets that it was chosen.
+ *
+ * <p>Story 4.1: every path that creates a system ({@link #createSystem} and the sample library's) publishes
+ * {@link SystemCreated} inside the transaction that inserts it (so did a first sign-in's starter system, until Story 10.5
+ * removed it), so a listener's rows (the core record types of
+ * {@code knowledge}) exist with the system or not at all.
+ *
+ * <p>Story 6.1: every path that creates a campaign ({@link #createCampaign} and the sample library's) inserts its first
+ * Shield, unnamed, in the same transaction, so a campaign never exists without one ({@link Shields}).
  */
 @Service
 public class Library {
@@ -75,48 +86,77 @@ public class Library {
     static final String FIELD_NAME = "name";
     static final String FIELD_EDITION = "edition";
     static final String FIELD_DESCRIPTION = "description";
+    static final String FIELD_PARTY_SIZE = "party_size";
+    static final String FIELD_PARTY_LEVEL = "party_level";
     /** A system's limits, in code points after trimming (Story 3.1). */
     public static final int NAME_MAX = 120;
     public static final int EDITION_MAX = 60;
     public static final int DESCRIPTION_MAX = 2000;
+    /** The largest party size (Story 7.1): players at one table. */
+    public static final int PARTY_SIZE_MAX = 20;
+    /**
+     * The largest party level (Story 7.1). No system-shaped cap: GMshield serves many systems and homebrew (a supplement
+     * may go to level 40), so this only catches garbage.
+     */
+    public static final int PARTY_LEVEL_MAX = 999;
     /** A list page's size: {@value #DEFAULT_LIMIT} unless asked, at most {@value #MAX_LIMIT}. */
     public static final int DEFAULT_LIMIT = 20;
     public static final int MAX_LIMIT = 50;
     /** The furthest position a list page may start at (a page's {@code offset}): far past any library. */
     public static final int MAX_OFFSET = 100_000;
-    /** The starter library's names, decided by Dalton on 2026-11-16. */
-    static final Map<Language, String[]> STARTER_NAMES = Map.of(
-            Language.PT_BR, new String[] {"Sistema sem nome", "Primeira campanha"},
-            Language.EN, new String[] {"Untitled system", "First campaign"});
     private static final Logger log = LoggerFactory.getLogger(Library.class);
 
     private final LibraryStore store;
     private final Vault vault;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final Clock clock;
+    private final ApplicationEventPublisher events;
 
     Library(LibraryStore store, Vault vault, ObjectProvider<PlatformTransactionManager> transactions,
-            ObjectProvider<Clock> clock) {
+            ObjectProvider<Clock> clock, ApplicationEventPublisher events) {
         this.store = store;
         this.vault = vault;
         this.transactions = transactions;
         this.clock = clock.getIfAvailable(Clock::systemUTC);
+        this.events = events;
     }
 
     /** A system with its name, edition and description, decrypted (null when none), and its version. */
-    public record GameSystem(UUID id, String name, String edition, String description, long version) {
+    public record GameSystem(UUID id, String name, String edition, String description, long version, boolean sample) {
+
+        /** A system that is not a sample library's stand-in. */
+        public GameSystem(UUID id, String name, String edition, String description, long version) {
+            this(id, name, edition, description, version, false);
+        }
+
         @Override
         public String toString() {
-            return "GameSystem[id=" + id + ", version=" + version + "]";
+            return "GameSystem[id=" + id + ", version=" + version + ", sample=" + sample + "]";
         }
     }
 
-    /** A campaign with its system, whether it is archived, and its version (Story 3.2). */
-    public record Campaign(UUID id, String name, GameSystem system, boolean archived, long version) {
+    /**
+     * A campaign with its system, whether it is archived, and its version (Story 3.2); from Story 7.1 its party size and
+     * level, each null while not set.
+     */
+    public record Campaign(UUID id, String name, GameSystem system, boolean archived, long version, Integer partySize,
+                           Integer partyLevel, boolean sample) {
+
+        /** A campaign that is not a sample library's. */
+        public Campaign(UUID id, String name, GameSystem system, boolean archived, long version, Integer partySize,
+                        Integer partyLevel) {
+            this(id, name, system, archived, version, partySize, partyLevel, false);
+        }
+
         @Override
         public String toString() {
-            return "Campaign[id=" + id + ", system=" + system + ", archived=" + archived + ", version=" + version + "]";
+            return "Campaign[id=" + id + ", system=" + system + ", archived=" + archived + ", version=" + version
+                    + ", sample=" + sample + "]";
         }
+    }
+
+    /** The sample library's reserved owner and the system of the SRD it owns (Story 10.4). */
+    public record SampleSource(UUID ownerId, UUID systemId) {
     }
 
     /**
@@ -144,29 +184,6 @@ public class Library {
     /** Campaigns (each with its system) and systems by id (Story 3.3), as {@link #places} finds them. */
     public record Places(Map<UUID, Campaign> campaigns, Map<UUID, GameSystem> systems) {
         public static final Places NONE = new Places(Map.of(), Map.of());
-    }
-
-    /**
-     * A first sign-in's starter library: one system and one campaign of it, named in the account's language,
-     * for the owner of the work. Runs only inside the caller's transaction, so that the account and its starter
-     * library exist together or not at all.
-     */
-    public void createStarter(Language language) {
-        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
-            throw new IllegalStateException("library.transaction_required");
-        }
-        UUID owner = OwnerContext.require();
-        String[] names = STARTER_NAMES.get(language == null ? Language.DEFAULT : language);
-        Instant now = now();
-        UUID systemId = Ids.newId();
-        store.insertSystem(new SystemRow(systemId, owner, vault.encryptText(binding(SYSTEM, FIELD_NAME, systemId, owner),
-                names[0]), nameFingerprint(names[0], null), now));
-        UUID campaignId = Ids.newId();
-        store.insertCampaign(new CampaignRow(campaignId, owner, systemId,
-                vault.encryptText(binding(CAMPAIGN, FIELD_NAME, campaignId, owner), names[1]),
-                campaignFingerprint(names[1]), null, null, 0, now));
-        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("systemId", systemId).addKeyValue("campaignId", campaignId)
-                .log("library.starter_created");
     }
 
     /**
@@ -288,7 +305,8 @@ public class Library {
      * {@code request.system_name_invalid}, {@code request.system_edition_invalid} or
      * {@code request.system_description_invalid} (400) for a field outside its limits, and
      * {@code request.system_name_taken} (409) when another system of the owner has the same name and edition;
-     * nothing is stored then.
+     * nothing is stored then. Publishes {@link SystemCreated} in the transaction that inserts it (Story 4.1): a listener
+     * that fails rolls the system back.
      */
     public GameSystem createSystem(SystemFields fields) {
         String name = name(fields.name(), LibraryProblems.SYSTEM_NAME_INVALID);
@@ -308,6 +326,7 @@ public class Library {
                 store.insertSystem(row);
                 return row;
             });
+            events.publishEvent(new SystemCreated(owner, id));
             return new GameSystem(id, name, edition, description, row.version());
         });
         log.atInfo().addKeyValue("ownerId", owner).addKeyValue("systemId", id).log("library.system_created");
@@ -328,7 +347,8 @@ public class Library {
                 : optional(fields.edition(), EDITION_MAX, LibraryProblems.SYSTEM_EDITION_INVALID);
         String newDescription = fields.description() == null ? null
                 : optional(fields.description(), DESCRIPTION_MAX, LibraryProblems.SYSTEM_DESCRIPTION_INVALID);
-        Optional<GameSystem> changed = writing(() -> store.findSystem(id).map(row -> {
+        // Story 10.4: a sample library's stand-in system is read-only, as an unknown one.
+        Optional<GameSystem> changed = writing(() -> store.findSystem(id).filter(row -> !row.sample()).map(row -> {
             if (row.version() != version) {
                 throw new ApiException(LibraryProblems.STALE_VERSION);
             }
@@ -355,7 +375,8 @@ public class Library {
 
     /**
      * A new campaign of the owner's system {@code systemId} (Story 3.2), named {@code typedName}: it becomes the current
-     * campaign. Empty, and nothing is stored, for an unknown system, another owner's or one being deleted. Throws
+     * campaign, with its first Shield, unnamed (Story 6.1). Empty, and nothing is stored, for an unknown system, another
+     * owner's or one being deleted. Throws
      * {@code request.campaign_name_invalid} (400) for a name outside its limits and {@code request.campaign_name_taken}
      * (409) when another campaign of the system has the same name; nothing is stored then.
      */
@@ -364,7 +385,9 @@ public class Library {
         UUID owner = OwnerContext.require();
         UUID id = Ids.newId();
         byte[] fingerprint = campaignFingerprint(name);
-        Optional<Campaign> created = writing(() -> store.findSystem(systemId).map(system -> {
+        // Story 10.4: a sample library's stand-in system holds its one sample campaign only.
+        Optional<Campaign> created = writing(() -> store.findSystem(systemId).filter(system -> !system.sample())
+                .map(system -> {
             if (campaignNameTaken(system.id(), name, fingerprint, id)) {
                 throw new ApiException(LibraryProblems.CAMPAIGN_NAME_TAKEN);
             }
@@ -375,7 +398,8 @@ public class Library {
                 store.insertCampaign(row);
                 return row;
             });
-            return new Campaign(id, name, open(system), false, row.version());
+            store.insertShield(ShieldRow.unnamed(Ids.newId(), owner, id, now));
+            return new Campaign(id, name, open(system), false, row.version(), null, null);
         }));
         created.ifPresent(campaign -> log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", id)
                 .addKeyValue("systemId", systemId).log("library.campaign_created"));
@@ -421,6 +445,56 @@ public class Library {
     }
 
     /**
+     * Replaces the party size and level of the owner's campaign {@code id} (Story 7.1) on the version {@code version}:
+     * each is a whole number (size 1 to {@value #PARTY_SIZE_MAX}, level 1 to {@value #PARTY_LEVEL_MAX}), or null, which
+     * clears it. Each is stored encrypted under its own binding. Answers the campaign as stored, its version raised by
+     * one; empty for an unknown campaign, another owner's or one being deleted. Throws
+     * {@code request.party_size_invalid} or {@code request.party_level_invalid} (400) for a value that is not a whole
+     * number in its range (a fraction, or {@link Double#NaN} for a value that is not a number at all), and
+     * {@code request.stale_version} (409) when the campaign is no longer at {@code version}; nothing changes then. A
+     * question asked before the change keeps the values frozen on its turn.
+     */
+    public Optional<Campaign> changeParty(UUID id, long version, Number size, Number level) {
+        Integer newSize = partyNumber(size, PARTY_SIZE_MAX, LibraryProblems.PARTY_SIZE_INVALID);
+        Integer newLevel = partyNumber(level, PARTY_LEVEL_MAX, LibraryProblems.PARTY_LEVEL_INVALID);
+        Optional<Campaign> changed = writing(() -> store.findCampaign(id).map(row -> {
+            if (row.version() != version) {
+                throw new ApiException(LibraryProblems.STALE_VERSION);
+            }
+            UUID owner = row.ownerId();
+            CampaignPartyChange change = new CampaignPartyChange(id, version,
+                    encryptParty(FIELD_PARTY_SIZE, id, owner, newSize), encryptParty(FIELD_PARTY_LEVEL, id, owner, newLevel),
+                    now());
+            CampaignRow stored = conflicts(() -> store.updateCampaignParty(change))
+                    .orElseThrow(() -> new IllegalStateException("library.campaign_vanished"));
+            return open(stored, systemOf(stored.systemId()));
+        }));
+        changed.ifPresent(campaign -> log.atInfo().addKeyValue("ownerId", OwnerContext.require()).addKeyValue("campaignId", id)
+                .addKeyValue("version", campaign.version()).addKeyValue("partySize", newSize != null)
+                .addKeyValue("partyLevel", newLevel != null).log("library.campaign_party_changed"));
+        return changed;
+    }
+
+    /** A party value as typed: null stays null; a whole number from 1 to {@code max}, else {@code invalid}. */
+    private static Integer partyNumber(Number value, int max, ApiProblem invalid) {
+        if (value == null) {
+            return null;
+        }
+        long whole;
+        if (value instanceof Integer || value instanceof Long || value instanceof Short || value instanceof Byte) {
+            whole = value.longValue();
+        } else if (value instanceof BigInteger big && big.bitLength() < Long.SIZE) {
+            whole = big.longValue();
+        } else {
+            throw new ApiException(invalid);
+        }
+        if (whole < 1 || whole > max) {
+            throw new ApiException(invalid);
+        }
+        return (int) whole;
+    }
+
+    /**
      * The owner's campaign {@code id} becomes the current one (Story 3.2); its version stays. Answers it; empty, and
      * nothing changes, for an archived campaign, an unknown one, another owner's or one of a system being deleted.
      */
@@ -430,6 +504,146 @@ public class Library {
         chosen.ifPresent(campaign -> log.atInfo().addKeyValue("ownerId", OwnerContext.require()).addKeyValue("campaignId", id)
                 .log("library.campaign_chosen"));
         return chosen;
+    }
+
+    /** Story 10.4: the names of a user's sample system and campaign, by language. */
+    static final Map<Language, String[]> SAMPLE_NAMES = Map.of(
+            Language.PT_BR, new String[] {"D&D SRD 5.2.1 (exemplo)", "Biblioteca de exemplo"},
+            Language.EN, new String[] {"D&D SRD 5.2.1 (sample)", "Sample library"});
+    static final String SAMPLE_FILE = "sample_library_file";
+    static final String FIELD_SHA256 = "sha256";
+
+    /**
+     * The sample library's reserved owner and system (Story 10.4), whoever the owner of the work is: the one row the
+     * setup stored; empty until it ran.
+     */
+    public Optional<SampleSource> sampleSource() {
+        return reading(() -> store.sampleLibrary().map(row -> new SampleSource(row.ownerId(), row.systemId())));
+    }
+
+    /**
+     * The sample library's system (Story 10.4) for the owner of the work, which must be the reserved owner: the one the
+     * setup stored, else a new system named {@code name} and {@code edition} (with its core record types, as any new
+     * system), stored as the sample library's. Idempotent.
+     */
+    public SampleSource setUpSampleSystem(String name, String edition) {
+        UUID owner = OwnerContext.require();
+        Optional<SampleSource> existing = sampleSource();
+        if (existing.isPresent()) {
+            if (!existing.get().ownerId().equals(owner)) {
+                throw new IllegalStateException("library.sample_owner_mismatch");
+            }
+            return existing.get();
+        }
+        GameSystem system = createSystem(new SystemFields(name, edition, null));
+        LibraryStore.SampleLibraryRow stored = writing(() -> store.saveSampleLibrary(
+                new LibraryStore.SampleLibraryRow(owner, system.id())));
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("systemId", stored.systemId())
+                .log("library.sample_system_set_up");
+        return new SampleSource(stored.ownerId(), stored.systemId());
+    }
+
+    /** The material the setup took in for the file whose SHA-256 is {@code sha256} (Story 10.4), if any. */
+    public Optional<UUID> sampleFile(byte[] sha256) {
+        byte[] fingerprint = vault.fingerprint(SAMPLE_FILE, FIELD_SHA256, sha256);
+        return reading(() -> store.sampleFile(fingerprint));
+    }
+
+    /**
+     * Marks the material the setup took in for the file whose SHA-256 is {@code sha256} (Story 10.4): its version is
+     * accepted and its proposals approved when it reaches review. False when that file or material has a mark already.
+     */
+    public boolean markSampleFile(byte[] sha256, UUID materialId) {
+        byte[] fingerprint = vault.fingerprint(SAMPLE_FILE, FIELD_SHA256, sha256);
+        return Boolean.TRUE.equals(writing(() -> store.saveSampleFile(fingerprint, materialId)));
+    }
+
+    /** Whether the setup took this material in (Story 10.4: its version is accepted on review), in the caller's work. */
+    public boolean sampleFileMaterial(UUID materialId) {
+        return Boolean.TRUE.equals(reading(() -> store.sampleFileMaterial(materialId)));
+    }
+
+    /** The owner's sample campaign (Story 10.4), if they opened the sample library and kept it. */
+    public Optional<Campaign> sampleCampaign() {
+        OwnerContext.require();
+        return reading(() -> store.sampleCampaign().map(this::open));
+    }
+
+    /**
+     * The owner's sample campaign (Story 10.4), chosen as the current one: the one that exists, else a new sample system
+     * ({@link #SAMPLE_NAMES}, in {@code language}) with a sample campaign in it and its first Shield, created once
+     * (with the system's core record types, as any new system). When the owner has a system or campaign of that name
+     * already, a number is added. The caller has checked that the sample library is set up. An archived sample campaign
+     * is restored before it is chosen. When a concurrent first open stored its own first (a unique index or a name
+     * check refuses this one), that campaign is read again in a new transaction and chosen.
+     */
+    public Campaign openSample(Language language) {
+        UUID owner = OwnerContext.require();
+        Optional<Campaign> existing = chooseSample();
+        if (existing.isPresent()) {
+            return existing.get();
+        }
+        String[] names = SAMPLE_NAMES.get(language == null ? Language.DEFAULT : language);
+        Campaign created;
+        try {
+            created = createSample(owner, names);
+        } catch (RuntimeException conflict) {
+            // system_one_sample, campaign_one_sample or a name taken by the concurrent open: its campaign is chosen.
+            return chooseSample().orElseThrow(() -> conflict);
+        }
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", created.id())
+                .addKeyValue("systemId", created.system().id()).log("library.sample_opened");
+        return created;
+    }
+
+    /** The owner's sample campaign, restored when archived and chosen as the current one, in one transaction. */
+    private Optional<Campaign> chooseSample() {
+        Optional<Campaign> chosen = writing(() -> store.sampleCampaign().map(row -> {
+            CampaignRow current = row;
+            if (row.archived()) {
+                current = conflicts(() -> store.updateCampaign(new CampaignChange(row.id(), row.version(), row.name(),
+                        row.nameFingerprint(), false, now()))).orElseThrow(
+                        () -> new IllegalStateException("library.campaign_vanished"));
+            }
+            store.chooseCampaign(current.id(), now());
+            return open(current, systemOf(current.systemId()));
+        }));
+        chosen.ifPresent(campaign -> log.atInfo().addKeyValue("ownerId", OwnerContext.require())
+                .addKeyValue("campaignId", campaign.id()).log("library.sample_chosen"));
+        return chosen;
+    }
+
+    private Campaign createSample(UUID owner, String[] names) {
+        return writing(() -> {
+            if (store.sampleCampaign().isPresent()) {
+                // Opened meanwhile: openSample chooses that one in a transaction of its own.
+                throw new IllegalStateException("library.sample_raced");
+            }
+            Instant now = now();
+            UUID systemId = Ids.newId();
+            String systemName = names[0];
+            for (int attempt = 2; store.systemNameTaken(nameFingerprint(systemName, null), systemId); attempt++) {
+                systemName = names[0] + " " + attempt;
+            }
+            SystemRow system = new SystemRow(systemId, owner, vault.encryptText(binding(SYSTEM, FIELD_NAME, systemId,
+                    owner), systemName), nameFingerprint(systemName, null), null, null, 0, now, true);
+            conflicts(() -> {
+                store.insertSystem(system);
+                return system;
+            });
+            events.publishEvent(new SystemCreated(owner, systemId));
+            UUID campaignId = Ids.newId();
+            CampaignRow campaign = new CampaignRow(campaignId, owner, systemId,
+                    vault.encryptText(binding(CAMPAIGN, FIELD_NAME, campaignId, owner), names[1]),
+                    campaignFingerprint(names[1]), null, now, 0, now, null, null, true);
+            conflicts(() -> {
+                store.insertCampaign(campaign);
+                return campaign;
+            });
+            store.insertShield(ShieldRow.unnamed(Ids.newId(), owner, campaignId, now));
+            store.chooseCampaign(campaignId, now);
+            return open(campaign, open(system));
+        });
     }
 
     /**
@@ -490,8 +704,8 @@ public class Library {
         return vault.fingerprint(SYSTEM, FIELD_NAME, form);
     }
 
-    /** A system's or a campaign's name, trimmed, or {@code invalid}. */
-    private static String name(String typed, ApiProblem invalid) {
+    /** A system's, a campaign's or a Shield's name, trimmed, or {@code invalid}. */
+    static String name(String typed, ApiProblem invalid) {
         String name = typed == null ? "" : typed.strip();
         int length = name.codePointCount(0, name.length());
         if (length < 1 || length > NAME_MAX) {
@@ -509,14 +723,14 @@ public class Library {
         return value.isEmpty() ? null : value;
     }
 
-    private static void checkLimit(int limit) {
+    static void checkLimit(int limit) {
         if (limit < 1 || limit > MAX_LIMIT) {
             throw new IllegalArgumentException("library.limit_invalid");
         }
     }
 
     /** A list starts at a cursor or at a position, never both, and no position is below zero or past the cap. */
-    private static void checkOffset(UUID cursor, int offset) {
+    static void checkOffset(UUID cursor, int offset) {
         if (offset < 0 || offset > MAX_OFFSET || (offset > 0 && cursor != null)) {
             throw new IllegalArgumentException("library.offset_invalid");
         }
@@ -530,12 +744,25 @@ public class Library {
         return stored == null ? null : vault.decryptText(binding(SYSTEM, field, row.id(), row.ownerId()), stored);
     }
 
+    /** A party value, encrypted as its decimal text under its campaign binding (Story 7.1); null stays null. */
+    private byte[] encryptParty(String field, UUID id, UUID owner, Integer value) {
+        return value == null ? null : vault.encryptText(binding(CAMPAIGN, field, id, owner), value.toString());
+    }
+
+    /** A stored party value, decrypted (Story 7.1); null while not set. */
+    private Integer partyValue(String field, CampaignRow row, byte[] stored) {
+        return stored == null ? null
+                : Integer.valueOf(vault.decryptText(binding(CAMPAIGN, field, row.id(), row.ownerId()), stored));
+    }
+
     private Campaign open(CampaignRow row) {
         return open(row, systemOf(row.systemId()));
     }
 
     private Campaign open(CampaignRow row, GameSystem system) {
-        return new Campaign(row.id(), campaignName(row), system, row.archived(), row.version());
+        return new Campaign(row.id(), campaignName(row), system, row.archived(), row.version(),
+                partyValue(FIELD_PARTY_SIZE, row, row.partySize()), partyValue(FIELD_PARTY_LEVEL, row, row.partyLevel()),
+                row.sample());
     }
 
     /** A campaign's system: the database keeps it within its owner, so a missing one is a broken row, not a 404. */
@@ -549,7 +776,8 @@ public class Library {
 
     private GameSystem open(SystemRow row) {
         return new GameSystem(row.id(), vault.decryptText(binding(SYSTEM, FIELD_NAME, row.id(), row.ownerId()), row.name()),
-                decrypt(FIELD_EDITION, row, row.edition()), decrypt(FIELD_DESCRIPTION, row, row.description()), row.version());
+                decrypt(FIELD_EDITION, row, row.edition()), decrypt(FIELD_DESCRIPTION, row, row.description()), row.version(),
+                row.sample());
     }
 
     /** A store write whose conflict becomes its problem: a taken name, or a version that moved meanwhile. */
@@ -561,6 +789,8 @@ public class Library {
                 case NAME_TAKEN -> LibraryProblems.SYSTEM_NAME_TAKEN;
                 case CAMPAIGN_NAME_TAKEN -> LibraryProblems.CAMPAIGN_NAME_TAKEN;
                 case STALE_VERSION -> LibraryProblems.STALE_VERSION;
+                case SHIELD_NAME_TAKEN -> LibraryProblems.SHIELD_NAME_TAKEN;
+                case UNNAMED_SHIELD_TAKEN -> throw conflict;
             });
         }
     }

@@ -131,6 +131,17 @@ class JdbcUploadStorage implements UploadStorage {
         }
 
         @Override
+        public long lengths(UUID owner, Collection<UUID> versionIds) {
+            if (versionIds.isEmpty()) {
+                return 0;
+            }
+            Long total = jdbc.get().sql("select coalesce(sum(length), 0) from upload where owner_id = :owner"
+                            + " and version_id in (:versions) and state in ('open', 'complete')")
+                    .param("owner", owner).param("versions", List.copyOf(versionIds)).query(Long.class).single();
+            return total == null ? 0 : total;
+        }
+
+        @Override
         public boolean takeLease(UUID id, UUID owner, long offset, UUID token, Instant until, Instant now) {
             return jdbc.get().sql("update upload set busy_token = :token, busy_until = :until, updated_at = :now"
                             + " where id = :id and owner_id = :owner and state = 'open' and expires_at > :now"

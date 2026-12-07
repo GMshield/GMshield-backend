@@ -14,7 +14,7 @@ import java.util.UUID;
  *   <li>{@code gmshield:session:token:<hex of a token's vault hash>}: the id of the session the token belongs
  *       to, for the current token and for every token a renewal retired;</li>
  *   <li>{@code gmshield:session:account:<account id>}: the ids of an account's sessions, so that all can end
- *       at once (a method here when Epic 8 or 9 needs it).</li>
+ *       at once ({@link #endAll}, Story 8.3).</li>
  * </ul>
  *
  * Every replacement of an existing session is a compare-and-set on its {@code version}: two writers can never
@@ -76,6 +76,14 @@ public interface SessionStore {
      * renewal wrote may outlive it until its time to live, leading nowhere.
      */
     boolean delete(Session session);
+
+    /**
+     * Ends every session of the account in one atomic step (Story 8.3): for each id in the account's set, the session's
+     * record and the pointers of its current and previous tokens, then the set itself. Answers the ids of the sessions
+     * whose record was still there. A pointer that a renewal retired earlier may outlive it until its time to live,
+     * leading nowhere.
+     */
+    List<UUID> endAll(UUID accountId);
 
     static void positive(Duration timeToLive) {
         if (timeToLive == null || timeToLive.isNegative() || timeToLive.isZero()) {

@@ -10,6 +10,7 @@ import io.github.gmshield.library.data.SystemRow;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.service.TestLibraries;
+import io.github.gmshield.limits.service.TestLimits;
 import io.github.gmshield.materials.data.InMemoryMaterialStore;
 import io.github.gmshield.materials.data.InMemoryUploadStorage;
 import io.github.gmshield.materials.data.MaterialSystemRow;
@@ -101,14 +102,16 @@ class MaterialBelongingsTest {
                 beans.getBeanProvider(Clock.class));
         service = new Uploads(materials, uploads, vault, TestVaults.files(vault, root), library,
                 beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class),
-                (version, upload) -> { });
+                (version, upload) -> { }, TestMaterials.NO_RECORDS, TestMaterials.NO_PROPOSALS, TestLimits.none(),
+                TestLimits.noEvents());
         reads = new Materials(materials, uploads, vault, TestVaults.files(vault, root), ids -> java.util.Set.of(),
-                library, new IngestionSettings(4), beans.getBeanProvider(PlatformTransactionManager.class));
+                library, new IngestionSettings(4), TestMaterials.NO_RECORDS, TestLimits.none(),
+                beans.getBeanProvider(PlatformTransactionManager.class));
         belongings = new MaterialBelongings(materials, service, reads,
                 beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class));
         for (UUID gm : List.of(owner, other)) {
             as(gm, () -> new TransactionTemplate(transactions).execute(status -> {
-                library.createStarter(Language.EN);
+                TestLibraries.starter(library, Language.EN);
                 return null;
             }));
         }

@@ -5,10 +5,13 @@ import io.github.gmshield.conversations.service.Area;
 import io.github.gmshield.conversations.service.ConversationProblems;
 import io.github.gmshield.conversations.service.Conversations;
 import io.github.gmshield.conversations.service.Searches;
+import io.github.gmshield.conversations.service.TurnKind;
 import io.github.gmshield.conversations.service.TurnStreams;
 import io.github.gmshield.scope.service.SourcePage;
 import io.github.gmshield.scope.service.SourcePicture;
 import io.github.gmshield.scope.service.Tier;
+import io.github.gmshield.shared.service.ApiException;
+import io.github.gmshield.shared.service.ApiProblem;
 import io.github.gmshield.shared.service.OwnerContext;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
@@ -21,9 +24,11 @@ import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.io.OutputStream;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.regex.Pattern;
 import org.springframework.http.CacheControl;
@@ -43,7 +48,9 @@ import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+import tools.jackson.core.JacksonException;
 import tools.jackson.core.type.TypeReference;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -62,6 +69,14 @@ import tools.jackson.databind.json.JsonMapper;
  * counts and the history sent with a later question. From Story 3.12, the GM's bookmark of a done turn's answer (PUT)
  * and its removal (DELETE) on {@code /turns/{turnId}/bookmark}, whether each stored turn is saved, and the GM's saved
  * answers across all their campaigns ({@code /saved-answers}, paged by offset, the newest saved first).
+ * From Story 5.3 part A, a turn's kind: a question, or a draft asked in the questions area, recorded with its
+ * {@code content.draft} job and read back with its kind.
+ * From Story 5.4 part A, an offered draft's save state on each stored turn, and the GM's "Agora não" (PUT) and
+ * "Salvar como artefato" (DELETE) on {@code /turns/{turnId}/save-decline}; the save itself is the {@code artifacts}
+ * module's ({@code POST /turns/{turnId}/artifact}).
+ * From Story 5.4 part B, what goes with a conversation also lists the artifacts saved from it, and
+ * {@code POST /conversations/{conversationId}/deletion} deletes it with the ones the GM ticked, in one transaction
+ * ({@code DELETE /conversations/{conversationId}} keeps them all).
  * The owner is the session's account, set by the request edge ({@code accounts.web}); another owner's id, an unknown id
  * and a malformed id are the same {@code request.not_found} (404). Every answer is {@code no-store}.
  */
@@ -76,6 +91,7 @@ class ConversationController {
     static final String STOP = "/api/v1/turns/{turnId}/stop";
     static final String DISMISSAL = "/api/v1/turns/{turnId}/dismissal";
     static final String BOOKMARK = "/api/v1/turns/{turnId}/bookmark";
+    static final String SAVE_DECLINE = "/api/v1/turns/{turnId}/save-decline";
     static final String SAVED_ANSWERS = "/api/v1/saved-answers";
     static final String REFERENCE_PAGE = "/api/v1/turns/{turnId}/references/{number}/pages/{page}";
     static final String REFERENCE_PICTURE = "/api/v1/turns/{turnId}/references/{number}/pages/{page}/picture";
@@ -99,6 +115,10 @@ class ConversationController {
     static final String LAST_EVENT_ID = "Last-Event-ID";
     private static final Pattern UUID_TEXT = Pattern.compile("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
     private static final Pattern SEQUENCE = Pattern.compile("\\d{1,18}");
+    /** The most artifact ids a conversation's deletion takes (Story 5.4 part B). */
+    static final int MAX_DELETED_ARTIFACTS = 64;
+    /** The problem's {@code field} for a conversation deletion's artifact ids (Story 5.4 part B). */
+    static final String ARTIFACT_IDS = "artifactIds";
 
     private final Conversations conversations;
     private final Searches searches;
@@ -168,11 +188,17 @@ class ConversationController {
             @Schema(description = "The area of a new conversation (contract 1.29.0); with conversationId it must be"
                     + " that conversation's. Absent or null with no conversationId: the campaign's latest questions"
                     + " conversation is continued (made when it has none)", types = {"string", "null"},
-                    allowableValues = {"questions", "rules"}) String area) {
+                    allowableValues = {"questions", "rules"}) String area,
+            @Schema(description = "What the GM asks for (contract 1.46.0): question (absent or null: a question) is"
+                    + " answered; draft has the agent write the content asked for (an encounter, an item, a creature, a"
+                    + " character sheet...) from the same sources, streamed as an answer is, with nothing written to"
+                    + " the library. A draft is asked only in the questions area: one whose area, or whose"
+                    + " conversation's area, is another is request.invalid with the field kind",
+                    types = {"string", "null"}, allowableValues = {"question", "draft"}) String kind) {
 
         @Override
         public String toString() {
-            return "NewTurn[conversationId=" + conversationId + ", area=" + area + "]";
+            return "NewTurn[conversationId=" + conversationId + ", area=" + area + ", kind=" + kind + "]";
         }
     }
 
@@ -236,12 +262,57 @@ class ConversationController {
         }
     }
 
-    @Schema(name = "ConversationDeletion", requiredProperties = "questions",
-            description = "What goes with a conversation if it is deleted (contract 1.30.0)")
+    @Schema(name = "ConversationDeletion", requiredProperties = {"questions", "artifacts"},
+            description = "What goes with a conversation if it is deleted (contract 1.30.0; artifacts from 1.49.0)")
     record ConversationDeletionView(
             @Schema(description = "How many questions it shows (from contract 1.31.0 a dismissed one is not counted,"
                     + " though it goes too): each goes with its answer, events and source references", format = "int64",
-                    minimum = "0", example = "3") long questions) {
+                    minimum = "0", example = "3") long questions,
+            @ArraySchema(arraySchema = @Schema(description = "The artifacts saved from it that are not being deleted,"
+                    + " oldest first (contract 1.49.0); possibly none. Each stays unless its id is sent in the"
+                    + " deletion's artifactIds"),
+                    schema = @Schema(implementation = ConversationDeletionArtifactView.class))
+            List<ConversationDeletionArtifactView> artifacts) {
+
+        static ConversationDeletionView of(Conversations.Deletion deletion) {
+            return new ConversationDeletionView(deletion.questions(), deletion.artifacts().stream()
+                    .map(artifact -> new ConversationDeletionArtifactView(artifact.id(), artifact.name(),
+                            artifact.recordType(), artifact.overrides(), artifact.shared())).toList());
+        }
+
+        @Override
+        public String toString() {
+            return "ConversationDeletionView[questions=" + questions + ", artifacts=" + artifacts.size() + "]";
+        }
+    }
+
+    @Schema(name = "ConversationDeletionArtifact", requiredProperties = {"id", "name", "recordType", "overrides",
+        "shared"}, description = "An artifact saved from a conversation, as its deletion's dialog lists it (contract"
+                    + " 1.49.0; overrides from 1.50.0; shared from 1.53.0)")
+    record ConversationDeletionArtifactView(
+            @Schema(description = "The artifact's id", format = "uuid") UUID id,
+            @Schema(description = "Its newest version's name", example = "Emboscada na Cripta") String name,
+            @Schema(description = "Its record type's key", pattern = "^[a-z][a-z0-9_]{0,31}$", example = "encounter")
+            String recordType,
+            @Schema(description = "Whether it overrides a record of its campaign's system (contract 1.50.0); deleting"
+                    + " it ends that override") boolean overrides,
+            @Schema(description = "Whether it is shared with at least one other campaign of the account (contract"
+                    + " 1.53.0), as the artifact's sharedWith lists them; deleting it takes it out of those campaigns"
+                    + " too") boolean shared) {
+
+        @Override
+        public String toString() {
+            return "ConversationDeletionArtifactView[id=" + id + "]";
+        }
+    }
+
+    @Schema(name = "ConversationDeletionRequest", requiredProperties = "artifactIds",
+            description = "A conversation's deletion with the artifacts saved from it that go too (contract 1.49.0)")
+    record ConversationDeletionRequest(
+            @ArraySchema(arraySchema = @Schema(description = "The ids of the artifacts saved from the conversation that"
+                    + " are deleted with it, 0 to 64; empty keeps them all. An id that is not one of its artifacts"
+                    + " not being deleted is ignored"), maxItems = MAX_DELETED_ARTIFACTS,
+                    schema = @Schema(type = "string", format = "uuid")) List<String> artifactIds) {
     }
 
     @Schema(name = "ConversationChange", requiredProperties = {"version", "name"},
@@ -275,7 +346,8 @@ class ConversationController {
     }
 
     @Schema(name = "StoredTurn", requiredProperties = {"id", "question", "language", "createdAt", "events",
-        "bookmarked"}, description = "A turn of a conversation with its stored events (contract 1.29.0). A turn whose"
+        "bookmarked", "kind", "partySet"},
+            description = "A turn of a conversation with its stored events (contract 1.29.0). A turn whose"
             + " answer is still being written has no done or error event yet: its stream continues after the last"
             + " sequence")
     record StoredTurnView(
@@ -286,18 +358,40 @@ class ConversationController {
             @Schema(format = "date-time") String createdAt,
             @ArraySchema(arraySchema = @Schema(description = "Its stored events, by sequence"),
                     schema = @Schema(implementation = StoredEventView.class)) List<StoredEventView> events,
-            @Schema(description = "Whether the GM saved its answer (contract 1.32.0)") boolean bookmarked) {
+            @Schema(description = "Whether the GM saved its answer (contract 1.32.0)") boolean bookmarked,
+            @Schema(description = "What the GM asked for (contract 1.46.0): a question, or a draft written from the"
+                    + " campaign's sources", allowableValues = {"question", "draft"}) String kind,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            @Schema(description = "Where the draft's save confirmation stands (contract 1.48.0). Present only on a"
+                    + " draft that is done and neither stopped nor silent (the one kind of turn offered for saving);"
+                    + " absent on every other turn") SavingView saving,
+            @Schema(description = "Whether the campaign's party (its size or its level) was set when the turn was"
+                    + " asked (contract 1.63.0), read from the party frozen with the turn; false for a turn asked"
+                    + " before contract 1.61.0. A draft without it was not fitted to the party") boolean partySet) {
 
         static StoredTurnView of(Conversations.StoredTurn turn) {
             return new StoredTurnView(turn.id(), turn.question(), turn.language(), turn.createdAt().toString(),
                     turn.events().stream().map(event -> new StoredEventView(event.sequence(), event.type(),
-                            JSON.convertValue(event.data(), OBJECT))).toList(), turn.bookmarked());
+                            JSON.convertValue(event.data(), OBJECT))).toList(), turn.bookmarked(),
+                    turn.kind().word(), turn.saving() == null ? null : new SavingView(turn.saving().state().word(),
+                            turn.saving().artifactId()), turn.partySet());
         }
 
         @Override
         public String toString() {
             return "StoredTurnView[id=" + id + "]";
         }
+    }
+
+    @Schema(name = "TurnSaving", requiredProperties = {"state", "artifactId"},
+            description = "An offered draft's save state (contract 1.48.0), worked out when read")
+    record SavingView(
+            @Schema(description = "offered: the card is shown under the draft; declined: the GM chose \"Agora não\","
+                    + " or the artifact it was saved as was deleted since (\"Salvar como artefato\" offers it again);"
+                    + " saved: the draft is the artifact artifactId", allowableValues = {"offered", "declined", "saved"})
+            String state,
+            @Schema(description = "The artifact the draft was saved as, of the conversation's campaign; null unless"
+                    + " saved", types = {"string", "null"}, format = "uuid") UUID artifactId) {
     }
 
     @Schema(name = "ConversationTurns", requiredProperties = "items",
@@ -357,10 +451,13 @@ class ConversationController {
     record DeltaEvent(@Schema(description = "Display text, to append") String text) {
     }
 
-    @Schema(name = "TurnCitationEvent", requiredProperties = {"passageId", "offset"},
-            description = "The data of a citation event: a passage cited at a place of the answer's text")
+    @Schema(name = "TurnCitationEvent", requiredProperties = "offset",
+            description = "The data of a citation event: a passage cited at a place of the answer's text, or (contract"
+                    + " 1.37.0) a record: exactly one of passageId and recordId")
     record CitationEvent(
-            @Schema(format = "uuid") UUID passageId,
+            @Schema(description = "The cited passage; absent when recordId is given", format = "uuid") UUID passageId,
+            @Schema(description = "The cited record (contract 1.37.0); absent when passageId is given",
+                    format = "uuid") UUID recordId,
             @Schema(description = "Where the citation stands, in code points of the answer's text", format = "int32",
                     minimum = "0") int offset) {
     }
@@ -377,26 +474,64 @@ class ConversationController {
                     format = "int32", minimum = "0") int offset) {
     }
 
-    @Schema(name = "TurnSourceReference", requiredProperties = {"number", "materialName", "sectionPath", "page",
-        "passageIds", "removed"}, description = "A source reference of a completed answer, stored by value with the"
-            + " turn: one distinct place (material version, section path, page) the answer cited")
+    @Schema(name = "TurnSourceReference", requiredProperties = {"number", "kind", "removed"},
+            description = "A source reference of a completed answer, stored by value with the turn: one distinct place"
+            + " (material version, section path, page) the answer cited, or (contract 1.37.0) one record the answer"
+            + " cited, with its name, type and fields as they were when the answer was written, placed at its first"
+            + " page, or (contract 1.43.0) one of the campaign's artifacts the answer cited, with its id, the version"
+            + " cited, its type, name and fields as they were then. A passage's and a record's reference always carry"
+            + " materialName, sectionPath, page and passageIds; an artifact's carries none of them (it opens the"
+            + " artifact's page, never a source view)")
     record SourceReference(
             @Schema(description = "Its number, 1..n by first citation: unique within the turn and contiguous from 1",
                     format = "int32", minimum = "1") int number,
-            @Schema(description = "The material's name") String materialName,
-            @ArraySchema(arraySchema = @Schema(description = "The section path, outermost first; may be empty"),
-                    schema = @Schema(type = "string")) List<String> sectionPath,
-            @Schema(description = "The page", format = "int32", minimum = "1") int page,
+            @Schema(description = "passage for a cited place, record for a cited record (contract 1.37.0), artifact for"
+                    + " a cited artifact (contract 1.43.0)", allowableValues = {"passage", "record", "artifact"})
+            String kind,
+            @Schema(description = "The material's name; absent for an artifact") String materialName,
+            @ArraySchema(arraySchema = @Schema(description = "The section path, outermost first; may be empty. For a"
+                    + " record, its first passage's on its first page; absent for an artifact"),
+                    schema = @Schema(type = "string"))
+            List<String> sectionPath,
+            @Schema(description = "The page; for a record, its first page; absent for an artifact", format = "int32",
+                    minimum = "1") Integer page,
             @ArraySchema(arraySchema = @Schema(description = "The cited passages at this place, in the order first"
-                    + " cited; a passage id appears in at most one reference of the turn"), minItems = 1,
-                    schema = @Schema(type = "string", format = "uuid"))
+                    + " cited; a passage id appears in at most one passage reference of the turn. For a record, its"
+                    + " passages on its first page, so the source view marks them: record references may share them."
+                    + " Absent for an artifact"),
+                    minItems = 1, schema = @Schema(type = "string", format = "uuid"))
             List<UUID> passageIds,
+            @Schema(description = "The cited record's id; only for a record (contract 1.37.0)", format = "uuid")
+            UUID recordId,
+            @Schema(description = "The cited artifact's id; only for an artifact (contract 1.43.0). Its page is"
+                    + " /campaigns/{campaignId}/artifacts/{artifactId} of the conversation's campaign", format = "uuid")
+            UUID artifactId,
+            @Schema(description = "The number of the artifact's version the answer cited; only for an artifact"
+                    + " (contract 1.43.0)", format = "int32", minimum = "1") Integer artifactVersion,
+            @Schema(description = "The record's type key; only for a record (contract 1.37.0) or an artifact (contract"
+                    + " 1.43.0). A client shows its own translation of a core key, and from contract 1.39.0 the name of"
+                    + " the campaign system's record type with that key (the key itself when none matches)",
+                    pattern = "^[a-z][a-z0-9_]{0,31}$")
+            String recordType,
+            @Schema(description = "The record's or the artifact's name, as it was when the answer was written; only for"
+                    + " a record (contract 1.37.0) or an artifact (contract 1.43.0)") String name,
+            @ArraySchema(arraySchema = @Schema(description = "The record's or the artifact's fields in order, as they"
+                    + " were when the answer was written; may be empty; only for a record (contract 1.37.0) or an"
+                    + " artifact (contract 1.43.0), whose content is never among them"),
+                    schema = @Schema(implementation = ReferenceField.class)) List<ReferenceField> fields,
             @Schema(description = "Whether its source has been removed since (its version gone, discarded or pending"
                     + " removal, or its material gone), as of when the event is sent. A version superseded by a newer"
-                    + " accepted one is not removed") boolean removed,
+                    + " accepted one is not removed. From contract 1.45.0 an artifact's is true once the artifact is"
+                    + " deleted (being deleted or gone)") boolean removed,
             @Schema(description = "The tier its source had in the turn's scope when the answer was written (Story"
                     + " 3.7), kept when the source leaves the scope; absent for a reference stored before then",
                     allowableValues = {"campaign", "system", "other"}) String tier) {
+    }
+
+    @Schema(name = "TurnReferenceField", requiredProperties = {"name", "value"},
+            description = "One field of a cited record (contract 1.37.0)")
+    record ReferenceField(@Schema(description = "The field's name") String name,
+                          @Schema(description = "The field's value") String value) {
     }
 
     @Schema(name = "TurnDoneEvent", requiredProperties = {"stopped", "silent", "modelKnowledge", "references"},
@@ -410,7 +545,22 @@ class ConversationController {
             @Schema(description = "Whether the model could answer from its own knowledge on this turn: the switch as"
                     + " frozen when the question was asked (Story 3.8)") boolean modelKnowledge,
             @ArraySchema(arraySchema = @Schema(description = "The source references, by number (1..n, each once)"),
-                    schema = @Schema(implementation = SourceReference.class)) List<SourceReference> references) {
+                    schema = @Schema(implementation = SourceReference.class)) List<SourceReference> references,
+            @Schema(description = "What a finished draft is (contract 1.47.0): the name and record type the worker"
+                    + " proposed for it, to suggest when it is saved. Only on a draft's done that is neither stopped"
+                    + " nor silent, and only when the worker proposed one; never on an answer")
+            DraftProposal proposal) {
+    }
+
+    @Schema(name = "TurnDraftProposal", requiredProperties = {"name", "recordType"},
+            description = "A finished draft's proposal (contract 1.47.0): a suggestion only; nothing is saved")
+    record DraftProposal(
+            @Schema(description = "The suggested name, in the request's language: 1 to 120 code points, not blank",
+                    minLength = 1, maxLength = 120) String name,
+            @Schema(description = "The suggested record type key, one of the campaign system's record types when the"
+                    + " draft finished; null for none. A client shows its own translation of a core key, and the name"
+                    + " of the system's record type with that key otherwise", types = {"string", "null"},
+                    pattern = "^[a-z][a-z0-9_]{0,31}$") String recordType) {
     }
 
     @Schema(name = "TurnErrorEvent", requiredProperties = "code",
@@ -426,11 +576,16 @@ class ConversationController {
             @Schema(description = "Only this tier's sources; absent or null for every tier on",
                     types = {"string", "null"}, allowableValues = {"campaign", "system", "other"}) String tier,
             @Schema(description = "Only this material's version; absent or null for every material on",
-                    types = {"string", "null"}, format = "uuid") String materialId) {
+                    types = {"string", "null"}, format = "uuid") String materialId,
+            @Schema(description = "Only records of this record type key, and no passage (contract 1.36.0). From"
+                    + " contract 1.39.0 any key of the pattern is accepted; one the campaign's system has no record"
+                    + " type for finds nothing. Absent or null for passages and records of every type",
+                    types = {"string", "null"}, pattern = "^[a-z][a-z0-9_]{0,31}$")
+            String recordType) {
 
         @Override
         public String toString() {
-            return "NewSearch[tier=" + tier + "]";
+            return "NewSearch[tier=" + tier + ", recordType=" + recordType + "]";
         }
     }
 
@@ -438,24 +593,51 @@ class ConversationController {
     record SearchCreated(@Schema(description = "The search's id", format = "uuid") UUID id) {
     }
 
-    @Schema(name = "SearchResult", requiredProperties = {"passageId", "versionId", "materialName", "sectionPath", "page",
-        "firstWords", "tier"}, description = "A passage found, as it stands in the campaign's current scope")
+    @Schema(name = "SearchResult", requiredProperties = {"kind", "versionId", "materialName", "sectionPath", "page",
+        "tier"}, description = "A passage or (contract 1.36.0) a record found, as it stands in the campaign's current"
+            + " scope. A passage has passageId and firstWords; a record has recordId, name, recordType and passageIds")
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     record SearchResultView(
-            @Schema(format = "uuid") UUID passageId,
+            @Schema(description = "passage or record (contract 1.36.0)", allowableValues = {"passage", "record"})
+            String kind,
+            @Schema(description = "The passage's id; only for a passage", format = "uuid") UUID passageId,
+            @Schema(description = "The record's id; only for a record (contract 1.36.0)", format = "uuid")
+            UUID recordId,
             @Schema(description = "Its material version: the source page opens on the ground of the current scope",
                     format = "uuid") UUID versionId,
             @Schema(description = "The material's name") String materialName,
-            @ArraySchema(arraySchema = @Schema(description = "The section path, outermost first; may be empty"),
-                    schema = @Schema(type = "string")) List<String> sectionPath,
-            @Schema(description = "The page", format = "int32", minimum = "1") int page,
+            @ArraySchema(arraySchema = @Schema(description = "The section path, outermost first; may be empty. For a"
+                    + " record, its first passage's on its first page"), schema = @Schema(type = "string"))
+            List<String> sectionPath,
+            @Schema(description = "The page; for a record, its first page", format = "int32", minimum = "1") int page,
             @Schema(description = "The passage's first 160 code points (its white space made single spaces), cut at a"
-                    + " word boundary") String firstWords,
+                    + " word boundary; only for a passage") String firstWords,
+            @Schema(description = "The record's name, as it was extracted; only for a record (contract 1.36.0)")
+            String name,
+            @Schema(description = "The record's type key; only for a record (contract 1.36.0). A client shows its own"
+                    + " translation of a core key, and from contract 1.39.0 the name of the campaign system's record"
+                    + " type with that key (the key itself when none matches)", pattern = "^[a-z][a-z0-9_]{0,31}$")
+            String recordType,
+            @ArraySchema(arraySchema = @Schema(description = "The ids of the record's passages on its first page, so the"
+                    + " source view marks them; only for a record (contract 1.36.0)"),
+                    schema = @Schema(type = "string", format = "uuid")) List<UUID> passageIds,
             @Schema(description = "The tier of its source in the campaign's current scope",
                     allowableValues = {"campaign", "system", "other"}) String tier) {
+
+        static SearchResultView of(Searches.Result result) {
+            return new SearchResultView(result.kind(), result.passageId(), result.recordId(), result.versionId(),
+                    result.materialName(), result.sectionPath(), result.page(), result.firstWords(), result.name(),
+                    result.recordType(), result.isRecord() ? result.passageIds() : null, result.tier().word());
+        }
+
+        @Override
+        public String toString() {
+            return "SearchResultView[kind=" + kind + ", passageId=" + passageId + ", recordId=" + recordId + "]";
+        }
     }
 
-    @Schema(name = "Search", requiredProperties = {"id", "campaignId", "query", "tier", "materialId", "state",
-        "results"}, description = "A search of the library (contract 1.28.0)")
+    @Schema(name = "Search", requiredProperties = {"id", "campaignId", "query", "tier", "materialId", "recordType",
+        "state", "results"}, description = "A search of the library (contract 1.28.0)")
     record SearchView(
             @Schema(format = "uuid") UUID id,
             @Schema(format = "uuid") UUID campaignId,
@@ -464,6 +646,9 @@ class ConversationController {
                     allowableValues = {"campaign", "system", "other"}) String tier,
             @Schema(description = "The material filter, null for none", types = {"string", "null"}, format = "uuid")
             UUID materialId,
+            @Schema(description = "The record-type filter, a record type key (any key from contract 1.39.0), null for"
+                    + " none (contract 1.36.0)", types = {"string", "null"}, pattern = "^[a-z][a-z0-9_]{0,31}$")
+            String recordType,
             @Schema(description = "pending until its job ends: done with its results, or failed with a code",
                     allowableValues = {"pending", "done", "failed"}) String state,
             @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -471,15 +656,15 @@ class ConversationController {
                     + " failed") String code,
             @ArraySchema(arraySchema = @Schema(description = "Up to 20 results, best first; empty unless done. Each is"
                     + " re-checked against the campaign's current scope when read: one that left it since is not"
-                    + " listed"), maxItems = 20, schema = @Schema(implementation = SearchResultView.class))
+                    + " listed. From contract 1.36.0 passages and records are mixed by rank, and records whose name"
+                    + " equals the query (case, accents' composition and surrounding space aside) come first"),
+                    maxItems = 20, schema = @Schema(implementation = SearchResultView.class))
             List<SearchResultView> results) {
 
         static SearchView of(Searches.Found found) {
             return new SearchView(found.id(), found.campaignId(), found.query(),
-                    found.tier() == null ? null : found.tier().word(), found.materialId(), found.state(), found.code(),
-                    found.results().stream().map(result -> new SearchResultView(result.passageId(), result.versionId(),
-                            result.materialName(), result.sectionPath(), result.page(), result.firstWords(),
-                            result.tier().word())).toList());
+                    found.tier() == null ? null : found.tier().word(), found.materialId(), found.recordType(),
+                    found.state(), found.code(), found.results().stream().map(SearchResultView::of).toList());
         }
 
         @Override
@@ -560,7 +745,11 @@ class ConversationController {
             + " question becomes this one. request.invalid (400) for a blank question or one past 4,000 code points, an"
             + " area that is not one, or an area other than the conversation's; request.not_found (404) for a campaign"
             + " that is not the account's or a conversationId that is not one of its conversations; nothing is"
-            + " recorded then",
+            + " recorded then. From contract 1.46.0, kind draft records a draft turn with a content.draft job instead"
+            + " (its events stream as an answer's do); a kind that is not one, or a draft outside the questions area"
+            + " (by area or by the conversation's), is request.invalid (400) with the field kind."
+            + " From contract 1.79.0: limit.questions (429, params limit, value, used, resetsAt and retryAfterSeconds)"
+            + " when an ordinary account has asked its questions of the day; nothing is recorded then",
             parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER,
                     description = "The session token", schema = @Schema(type = "string")))
     ResponseEntity<TurnView> ask(
@@ -572,9 +761,11 @@ class ConversationController {
             throw ConversationProblems.invalid();
         }
         Area area = body.area() == null ? null : Area.of(body.area()).orElseThrow(ConversationProblems::invalid);
+        TurnKind kind = body.kind() == null ? TurnKind.QUESTION
+                : TurnKind.of(body.kind()).orElseThrow(ConversationProblems::kindInvalid);
         UUID conversation = body.conversationId() == null ? null
                 : parse(body.conversationId()).orElseThrow(ConversationProblems::notFound);
-        Conversations.Asked asked = conversations.ask(campaign, body.question(), conversation, area);
+        Conversations.Asked asked = conversations.ask(campaign, body.question(), conversation, area, kind);
         return ResponseEntity.status(HttpStatus.CREATED).cacheControl(CacheControl.noStore())
                 .body(new TurnView(asked.turnId(), asked.conversationId(), asked.language()));
     }
@@ -680,9 +871,65 @@ class ConversationController {
     ResponseEntity<ConversationDeletionView> conversationDeletion(
             @Parameter(description = "The conversation's id", schema = @Schema(type = "string", format = "uuid"))
             @PathVariable("conversationId") String conversationId) {
-        long questions = parse(conversationId).flatMap(conversations::deletion)
+        Conversations.Deletion deletion = parse(conversationId).flatMap(conversations::deletion)
                 .orElseThrow(ConversationProblems::notFound);
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new ConversationDeletionView(questions));
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ConversationDeletionView.of(deletion));
+    }
+
+    @PostMapping(path = CONVERSATION_DELETION, consumes = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "startConversationDeletion", summary = "Deletes one of the account's conversations with"
+            + " the artifacts saved from it that the GM ticked (contract 1.49.0; 202, no body). In one transaction each"
+            + " id of artifactIds that is an artifact saved from this conversation and not being deleted starts its"
+            + " deletion, as deleteArtifact does, and any other id (another conversation's, another account's, one"
+            + " being deleted or unknown) is ignored; then the conversation is deleted as deleteConversation does. The"
+            + " artifacts not ticked stay, with their versions, and from now on name no conversation. request.invalid"
+            + " (400) with params.field artifactIds for a malformed body, a malformed id or more than 64 ids;"
+            + " request.not_found (404) for any other conversation id, a conversation already being deleted included;"
+            + " nothing is deleted then. Cannot be undone",
+            parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER,
+                    description = "The session token", schema = @Schema(type = "string")),
+            requestBody = @io.swagger.v3.oas.annotations.parameters.RequestBody(required = true,
+                    content = @Content(mediaType = MediaType.APPLICATION_JSON_VALUE,
+                            schema = @Schema(implementation = ConversationDeletionRequest.class))),
+            responses = @ApiResponse(responseCode = "202", description = "The deletion started"))
+    ResponseEntity<Void> startConversationDeletion(
+            @Parameter(description = "The conversation's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("conversationId") String conversationId,
+            @RequestBody(required = false) String body) {
+        UUID id = parse(conversationId).orElseThrow(ConversationProblems::notFound);
+        Set<UUID> artifactIds = artifactIds(body);
+        if (!conversations.delete(id, artifactIds)) {
+            throw ConversationProblems.notFound();
+        }
+        return ResponseEntity.accepted().cacheControl(CacheControl.noStore()).build();
+    }
+
+    /**
+     * A deletion body's artifact ids (Story 5.4 part B): an object whose {@code artifactIds} is an array of 0 to
+     * {@value #MAX_DELETED_ARTIFACTS} UUIDs as text; anything else is {@code request.invalid} naming that field.
+     */
+    private static Set<UUID> artifactIds(String body) {
+        JsonNode read;
+        try {
+            read = body == null || body.isBlank() ? null : JSON.readTree(body);
+        } catch (JacksonException malformed) {
+            throw artifactIdsInvalid();
+        }
+        JsonNode ids = read == null || !read.isObject() ? null : read.get(ARTIFACT_IDS);
+        if (ids == null || !ids.isArray() || ids.size() > MAX_DELETED_ARTIFACTS) {
+            throw artifactIdsInvalid();
+        }
+        Set<UUID> found = new LinkedHashSet<>();
+        for (JsonNode id : ids) {
+            Optional<UUID> parsed = id.isString() ? parse(id.asString()) : Optional.empty();
+            found.add(parsed.orElseThrow(ConversationController::artifactIdsInvalid));
+        }
+        return Set.copyOf(found);
+    }
+
+    private static ApiException artifactIdsInvalid() {
+        return new ApiException(ApiProblem.forStatus(400).withParams(Map.<String, Object>of("field", ARTIFACT_IDS,
+                "max", MAX_DELETED_ARTIFACTS)));
     }
 
     @DeleteMapping(path = CONVERSATION)
@@ -691,8 +938,9 @@ class ConversationController {
             + " conversation, its turns, a question naming it, the campaign's latest questions conversation, and its"
             + " turns' events, stop and reference pages), its answers still being written are cancelled, and its turns,"
             + " their events and source references are removed in the background. Nothing of its campaign, of the other"
-            + " conversations, of the searches or of the materials changes. Cannot be undone. request.not_found (404)"
-            + " for any other id, a conversation already being deleted included",
+            + " conversations, of the searches or of the materials changes; from contract 1.49.0 the artifacts saved"
+            + " from it stay too, as startConversationDeletion with no artifactIds. Cannot be undone."
+            + " request.not_found (404) for any other id, a conversation already being deleted included",
             parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER,
                     description = "The session token", schema = @Schema(type = "string")),
             responses = @ApiResponse(responseCode = "202", description = "The deletion started"))
@@ -824,6 +1072,43 @@ class ConversationController {
             @Parameter(description = "The turn's id", schema = @Schema(type = "string", format = "uuid"))
             @PathVariable("turnId") String turnId) {
         conversations.unbookmark(parse(turnId).orElseThrow(ConversationProblems::notFound));
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+    }
+
+    private static final String SAVE_DECLINE_REFUSED = " conversation.turn_not_saveable (409) for a turn that is not"
+            + " offered for saving (not a draft, or a draft still running, stopped, failed or silent);"
+            + " conversation.turn_saved (409) for a draft saved already (its artifact not deleted); nothing changes then."
+            + DISMISSAL_NOT_FOUND;
+
+    @PutMapping(path = SAVE_DECLINE)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Operation(operationId = "declineDraftSave", summary = "The GM's \"Agora não\" on a draft's save confirmation"
+            + " (contract 1.48.0; 204): from now on the turn's saving reads declined, and nothing is saved. The turn's"
+            + " events are unchanged. A draft declined already stays as it is (204 too), so repeating it is safe."
+            + SAVE_DECLINE_REFUSED,
+            parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER,
+                    description = "The session token", schema = @Schema(type = "string")),
+            responses = @ApiResponse(responseCode = "204", description = "The save is declined"))
+    ResponseEntity<Void> declineSave(
+            @Parameter(description = "The turn's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("turnId") String turnId) {
+        conversations.declineSave(parse(turnId).orElseThrow(ConversationProblems::notFound));
+        return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
+    }
+
+    @DeleteMapping(path = SAVE_DECLINE)
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    @Operation(operationId = "reopenDraftSave", summary = "The GM's \"Salvar como artefato\" on a declined draft"
+            + " (contract 1.48.0; 204): the turn's saving reads offered again, and the card shows. A draft whose saved"
+            + " artifact was deleted is let go of it, so it can be saved again. A draft offered already stays as it is"
+            + " (204 too), so repeating it is safe." + SAVE_DECLINE_REFUSED,
+            parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER,
+                    description = "The session token", schema = @Schema(type = "string")),
+            responses = @ApiResponse(responseCode = "204", description = "The save is offered"))
+    ResponseEntity<Void> reopenSave(
+            @Parameter(description = "The turn's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("turnId") String turnId) {
+        conversations.reopenSave(parse(turnId).orElseThrow(ConversationProblems::notFound));
         return ResponseEntity.noContent().cacheControl(CacheControl.noStore()).build();
     }
 
@@ -975,8 +1260,11 @@ class ConversationController {
             + " search and its job are recorded together, and the search is then read by id until it is done or failed."
             + " Only the campaign's current scope is searched (its tiers and materials switched on, each material's"
             + " ready version, and passages still being prepared for search), narrowed by the filters; a passage that"
-            + " holds the exact query comes first. Only the account's newest 20 searches are kept. request.invalid"
-            + " (400) for a blank query, one past 500 code points, an unknown tier or a malformed material id;"
+            + " holds the exact query comes first. From contract 1.36.0 it also finds the records of the scope's"
+            + " accepted versions once they are indexed, mixed with passages by rank; a record whose name equals the"
+            + " query comes first; a record type filter leaves only records of that type. Only the account's newest 20"
+            + " searches are kept. request.invalid (400) for a blank query, one past 500 code points, an unknown tier,"
+            + " a malformed material id or a record type that is not a core key;"
             + " request.not_found (404) for a campaign that is not the account's; nothing is recorded then",
             parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER,
                     description = "The session token", schema = @Schema(type = "string")))
@@ -991,7 +1279,7 @@ class ConversationController {
         Tier tier = body.tier() == null ? null : Tier.of(body.tier()).orElseThrow(ConversationProblems::invalid);
         UUID material = body.materialId() == null ? null
                 : parse(body.materialId()).orElseThrow(ConversationProblems::invalid);
-        UUID created = searches.create(campaign, body.query(), tier, material);
+        UUID created = searches.create(campaign, body.query(), tier, material, body.recordType());
         return ResponseEntity.status(HttpStatus.ACCEPTED).cacheControl(CacheControl.noStore())
                 .body(new SearchCreated(created));
     }

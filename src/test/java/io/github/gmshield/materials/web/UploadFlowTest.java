@@ -14,6 +14,7 @@ import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.jobs.data.InMemoryJobStorage;
 import io.github.gmshield.jobs.data.JobMemoryStores;
 import io.github.gmshield.library.data.LibraryTestStores;
+import io.github.gmshield.library.web.StarterLibrary;
 import io.github.gmshield.materials.data.InMemoryMaterialStore;
 import io.github.gmshield.materials.data.InMemoryUploadStorage;
 import io.github.gmshield.materials.data.MaterialTestStores;
@@ -466,16 +467,27 @@ class UploadFlowTest {
         JsonNode listed = json(get(gm, "/api/v1/materials?state=uploading"));
         assertThat(ofCampaign.statusCode()).isEqualTo(201);
         assertThat(loose.statusCode()).isEqualTo(201);
-        JsonNode looseItem = listed.path("items").get(0);
+        // By name, not by position: the list is newest first by id, and two ids minted in one millisecond sort either way.
+        JsonNode looseItem = itemNamed(listed, "solto.pdf");
         assertThat(looseItem.path("belonging").toString()).isEqualTo("{\"campaign\":null,\"systems\":[]}");
         assertThat(looseItem.has("size")).isFalse();
-        JsonNode campaignItem = listed.path("items").get(1).path("belonging").path("campaign");
+        JsonNode campaignItem = itemNamed(listed, "notas.md").path("belonging").path("campaign");
         assertThat(campaignItem.path("id").asString()).isEqualTo(campaign);
         assertThat(campaignItem.path("name").asString()).isEqualTo(current.path("name").asString());
         assertThat(campaignItem.path("system").path("id").asString()).isEqualTo(first);
         // The single system key still works.
         assertThat(send("POST", "/api/v1/uploads", null, session(gm), "Tus-Resumable", TUS, "Upload-Length", "10",
                 "Upload-Metadata", metadata("a.pdf") + ",system " + b64(first)).statusCode()).isEqualTo(201);
+    }
+
+    /** The item of a material list named {@code name}. */
+    private static JsonNode itemNamed(JsonNode listed, String name) {
+        for (JsonNode item : listed.path("items")) {
+            if (item.path("name").asString().equals(name)) {
+                return item;
+            }
+        }
+        throw new AssertionError("no listed material named " + name);
     }
 
     @Test
@@ -829,6 +841,61 @@ class UploadFlowTest {
         }
     }
 
+    @Autowired
+    private io.github.gmshield.accounts.service.Accounts accountService;
+
+    @Test
+    void anOrdinaryUploadPastALimitIsRefusedAndNothingIsStored() throws Exception {
+        Gm gm = signUp();
+        long limit = 100L * 1024 * 1024;
+        HttpResponse<String> tooLarge = create(gm, limit + 1, "grande.pdf");
+        assertProblem(tooLarge, 413, "limit.file_size");
+        assertThat(json(tooLarge).path("category").asString()).isEqualTo("limit");
+        assertThat(json(tooLarge).path("params").path("value").asLong()).isEqualTo(limit);
+        assertThat(uploads.rows.values()).noneMatch(row -> row.ownerId().equals(gm.id()));
+        assertThat(materials.materials.values()).noneMatch(row -> row.ownerId().equals(gm.id()));
+
+        for (int file = 1; file <= 4; file++) {
+            assertThat(create(gm, limit, "livro" + file + ".pdf").statusCode()).isEqualTo(201);
+        }
+        assertThat(create(gm, limit / 2, "meio.pdf").statusCode()).isEqualTo(201);
+        HttpResponse<String> full = create(gm, 60L * 1024 * 1024, "mais.pdf");
+        assertProblem(full, 403, "limit.storage");
+        assertThat(json(full).path("params").path("used").asLong()).isEqualTo(450L * 1024 * 1024);
+        assertThat(uploads.rows.values().stream().filter(row -> row.ownerId().equals(gm.id()))).hasSize(5);
+
+        HttpResponse<String> usage = get(gm, "/api/v1/account/usage");
+        assertThat(usage.statusCode()).isEqualTo(200);
+        assertThat(usage.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        assertThat(json(usage).path("unlimited").asBoolean()).isFalse();
+        assertThat(json(usage).path("fileBytes").asLong()).isEqualTo(limit);
+        assertThat(json(usage).path("storage").path("used").asLong()).isEqualTo(450L * 1024 * 1024);
+        assertThat(json(usage).path("storage").path("resetsAt").isNull()).isTrue();
+        assertThat(json(usage).path("questions").path("resetsAt").asString()).endsWith("T03:00:00Z");
+
+        // Story 9.3: the tier is read at each check.
+        io.github.gmshield.accounts.service.TestAccounts.allowlist(accountService, gm.id());
+        HttpResponse<String> renewed = send("POST", "/api/v1/session/renewal", null, session(gm));
+        Gm allowlisted = new Gm(gm.id(), json(renewed).path("sessionToken").asString());
+        assertThat(create(allowlisted, 2147483648L, "dois.pdf").statusCode()).isEqualTo(201);
+        assertThat(json(get(allowlisted, "/api/v1/account/usage")).path("unlimited").asBoolean()).isTrue();
+    }
+
+    @Test
+    void deletedMaterialGivesItsStorageBackAndTheUseNeedsASession() throws Exception {
+        Gm gm = signUp();
+        create(gm, 1000, "livro.pdf");
+        assertThat(json(get(gm, "/api/v1/account/usage")).path("storage").path("used").asLong()).isEqualTo(1000);
+        materials.versions.replaceAll((id, version) -> version.ownerId().equals(gm.id())
+                ? new VersionRow(version.id(), version.ownerId(), version.materialId(), "discarded", null, null,
+                        version.createdAt(), version.updatedAt()) : version);
+        assertThat(json(get(gm, "/api/v1/account/usage")).path("storage").path("used").asLong()).isZero();
+
+        HttpResponse<String> refused = send("GET", "/api/v1/account/usage", null);
+        assertThat(refused.statusCode()).isEqualTo(401);
+        assertThat(json(refused).path("code").asString()).isEqualTo("session.required");
+    }
+
     private Gm signUp() throws Exception {
         String sub = "upl-" + UUID.randomUUID();
         String[] attempt = start();
@@ -845,7 +912,10 @@ class UploadFlowTest {
         HttpResponse<String> response = post("/api/v1/sign-in/complete", complete);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         AccountRow row = accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub)).orElseThrow();
-        return new Gm(row.id(), json(response).path("sessionToken").asString());
+        String session = json(response).path("sessionToken").asString();
+        // Story 10.5: a first sign-in creates no library; this is what the first-run guidance creates.
+        StarterLibrary.create(URI.create("http://127.0.0.1:" + port), CREDENTIAL, session);
+        return new Gm(row.id(), session);
     }
 
     private String[] start() throws Exception {

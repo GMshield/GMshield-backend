@@ -30,20 +30,75 @@ class CrossOwnerRouteGuardTest extends HttpTestSupport {
             "trace");
 
     /**
-     * Operations with a path parameter that the audit does not walk, each with its reason. None today: the uploads are
-     * audited too, through an image of an open set.
+     * Operations with a path parameter that the audit does not walk, each with its reason. The uploads are audited too,
+     * through an image of an open set.
      */
-    static final Map<String, String> EXEMPT = Map.of();
+    static final Map<String, String> EXEMPT = Map.ofEntries(
+            Map.entry("PUT /api/v1/administration/allowlist/{accountId}",
+                    "names an account, not an owner's item (Story 9.6)"),
+            Map.entry("DELETE /api/v1/administration/allowlist/{accountId}",
+                    "names an account, not an owner's item (Story 9.6)"),
+            Map.entry("PUT /api/v1/administration/blocks/{accountId}",
+                    "names an account, not an owner's item (Story 9.7)"),
+            Map.entry("PUT /api/v1/administration/blocks/{accountId}/permanent",
+                    "names an account, not an owner's item (Story 9.8)"),
+            Map.entry("DELETE /api/v1/administration/blocks/{accountId}",
+                    "names an account, not an owner's item (Story 9.7)"),
+            Map.entry("DELETE /api/v1/administration/accounts/{accountId}",
+                    "names an account, not an owner's item (Story 9.7)"),
+            Map.entry("POST /api/v1/administration/incident-notice/{noticeId}/mail",
+                    "names the installation's incident notice, not an owner's item (Story 10.3)"),
+            Map.entry("DELETE /api/v1/administration/incident-notice/{noticeId}",
+                    "names the installation's incident notice, not an owner's item (Story 10.3)"),
+            Map.entry("GET /api/v1/systems/{id}/sample/record-types/{key}/records",
+                    "{key} is a record type key; {id} answers as on GET …/sample (Story 10.4)"),
+            Map.entry("GET /api/v1/systems/{id}/sample",
+                    "the account's sample system only; any other is not found (Story 10.4, SampleLibraryFlowTest)"),
+            Map.entry("GET /api/v1/systems/{id}/sample/records/{recordId}",
+                    "a sample record of the account's sample system only (Story 10.4, SampleLibraryFlowTest)"));
 
     /** Public paths that no library owner holds, each with its reason: the session filter does not cover them. */
-    static final Map<String, String> NOT_OWNER_SCOPED = Map.of(
-            "/api/v1/sign-in/google", "a sign-in starts before any session",
-            "/api/v1/sign-in/google/callback", "a sign-in goes on before any session",
-            "/api/v1/sign-in/complete", "a sign-in ends by making the session",
-            "/api/v1/session", "the session itself, checked by its own controller",
-            "/api/v1/session/renewal", "the session itself, checked by its own controller",
-            "/api/v1/me", "the session's own account, checked by its own controller",
-            "/api/v1/version", "the build's version, for anyone");
+    static final Map<String, String> NOT_OWNER_SCOPED = Map.ofEntries(
+            Map.entry("/api/v1/sign-in/google", "a sign-in starts before any session"),
+            Map.entry("/api/v1/sign-in/google/callback", "a sign-in goes on before any session"),
+            Map.entry("/api/v1/sign-in/complete", "a sign-in ends by making the session"),
+            Map.entry("/api/v1/sign-up", "a password sign-up comes before any account (Story 8.1)"),
+            Map.entry("/api/v1/sign-up/confirm", "a confirmation link makes the account's first session (Story 8.1)"),
+            Map.entry("/api/v1/sign-up/resend", "a pending sign-up is sent again before any session (Story 8.1 part B)"),
+            Map.entry("/api/v1/sign-in/password", "a password sign-in makes the session (Story 8.2)"),
+            Map.entry("/api/v1/password-recovery", "a recovery request comes before any session (Story 8.3)"),
+            Map.entry("/api/v1/password-recovery/check", "a recovery link is checked before any session (Story 8.3)"),
+            Map.entry("/api/v1/password-recovery/reset", "a recovery link makes the account's new session (Story 8.3)"),
+            Map.entry("/api/v1/session", "the session itself, checked by its own controller"),
+            Map.entry("/api/v1/session/renewal", "the session itself, checked by its own controller"),
+            Map.entry("/api/v1/me", "the session's own account, checked by its own controller"),
+            Map.entry("/api/v1/account", "the session's own account page, checked by its own controller (Story 8.4)"),
+            Map.entry("/api/v1/account/preferences", "the session's own preferences, checked by its own controller (Story 8.4)"),
+            Map.entry("/api/v1/account/terms", "the session's own accepted terms, checked by its own controller (Story 10.2)"),
+            Map.entry("/api/v1/account/password", "the session's own password, checked by its own controller (Story 8.4)"),
+            Map.entry("/api/v1/account/email", "the session's own address, checked by its own controller (Story 8.4)"),
+            Map.entry("/api/v1/account/email/check", "an email-change link is checked without a session (Story 8.4)"),
+            Map.entry("/api/v1/account/email/confirm", "an email-change link is confirmed without a session (Story 8.4)"),
+            Map.entry("/api/v1/administration/accounts", "every account, in numbers, behind AdministratorFilter (Story 9.5)"),
+            Map.entry("/api/v1/administration/accounts/{accountId}", "deletes an account, behind AdministratorFilter (Story 9.7)"),
+            Map.entry("/api/v1/administration/blocks/{accountId}", "who is blocked, behind AdministratorFilter (Story 9.7)"),
+            Map.entry("/api/v1/administration/blocks/{accountId}/permanent",
+                    "makes a block permanent, behind AdministratorFilter (Story 9.8)"),
+            Map.entry("/api/v1/administration/allowlist/{accountId}",
+                    "who is on the allowlist, behind AdministratorFilter (Story 9.6)"),
+            Map.entry("/api/v1/administration/server", "the server, in numbers, behind AdministratorFilter (Story 9.5)"),
+            Map.entry("/api/v1/administration/settings",
+                    "the installation's limits and thresholds, behind AdministratorFilter (Story 9.9)"),
+            Map.entry("/api/v1/administration/audit", "the installation's audit log, behind AdministratorFilter (Story 9.1)"),
+            Map.entry("/api/v1/administration/incident-notice",
+                    "the installation's incident notice, behind AdministratorFilter (Story 10.3)"),
+            Map.entry("/api/v1/administration/incident-notice/{noticeId}",
+                    "withdraws the incident notice, behind AdministratorFilter (Story 10.3)"),
+            Map.entry("/api/v1/administration/incident-notice/{noticeId}/mail",
+                    "mails the incident notice, behind AdministratorFilter (Story 10.3)"),
+            Map.entry("/api/v1/administration/sample-library",
+                    "sets the sample library up, behind AdministratorFilter (Story 10.4)"),
+            Map.entry("/api/v1/version", "the build's version, for anyone"));
 
     @Test
     void everyOperationThatNamesAnIdIsAuditedOrExempt() throws Exception {

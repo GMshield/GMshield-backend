@@ -16,6 +16,10 @@ public final class JobProblems {
             "Job passages request invalid");
     static final ApiProblem PASSAGES_REFUSED = ApiProblem.of(403, CATEGORY, "passages_refused",
             "Job passages refused");
+    static final ApiProblem RECORDS_INVALID = ApiProblem.of(400, CATEGORY, "records_invalid",
+            "Job records request invalid");
+    static final ApiProblem RECORDS_REFUSED = ApiProblem.of(403, CATEGORY, "records_refused", "Job records refused");
+    static final ApiProblem TERMS_REFUSED = ApiProblem.of(403, CATEGORY, "terms_refused", "Job terms refused");
     static final ApiProblem EVENTS_INVALID = ApiProblem.of(400, CATEGORY, "events_invalid", "Job events invalid");
     static final ApiProblem EVENTS_REFUSED = ApiProblem.of(403, CATEGORY, "events_refused", "Job events refused");
     static final ApiProblem BATCH_OUT_OF_ORDER = ApiProblem.of(409, CATEGORY, "batch_out_of_order",
@@ -30,7 +34,8 @@ public final class JobProblems {
     public static final String INPUT_FAILED = "job.input_failed";
     /**
      * The code of a job whose kind calls a model through a provider the claiming worker holds no key for (Story 2.10):
-     * no attempt is used, and no other worker would hold another key.
+     * no attempt is used, and no other worker would hold another key. From Story 9.2 also when the attempt gets no model
+     * ({@link ModelRefused}).
      */
     public static final String PROVIDER_UNAVAILABLE = "job.provider_unavailable";
     /** The code of a job whose kind no handler of this backend knows. */
@@ -65,6 +70,18 @@ public final class JobProblems {
 
     static ApiException passagesRefused() {
         return new ApiException(PASSAGES_REFUSED);
+    }
+
+    static ApiException recordsInvalid() {
+        return new ApiException(RECORDS_INVALID);
+    }
+
+    static ApiException recordsRefused() {
+        return new ApiException(RECORDS_REFUSED);
+    }
+
+    static ApiException termsRefused() {
+        return new ApiException(TERMS_REFUSED);
     }
 
     static ApiException eventsInvalid() {

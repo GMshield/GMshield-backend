@@ -1,0 +1,11 @@
+You already have a GMshield account
+
+Someone, perhaps you, tried to create a GMshield account with this address, but it already belongs to an account.
+
+That account signs in with Google or with its password. To use it, choose "Continue with Google" on the sign-in page, or sign in with your username or address and your password:
+
+{link}
+
+If this was not you, ignore this email: nothing changed in your account.
+
+GMshield

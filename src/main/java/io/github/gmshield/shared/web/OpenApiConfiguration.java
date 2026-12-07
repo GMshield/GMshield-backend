@@ -3,6 +3,7 @@ package io.github.gmshield.shared.web;
 import io.github.gmshield.shared.service.ContractVersions;
 import io.github.gmshield.shared.service.ProblemBody;
 import io.swagger.v3.oas.models.OpenAPI;
+import io.swagger.v3.oas.models.headers.Header;
 import io.swagger.v3.oas.models.info.Info;
 import io.swagger.v3.oas.models.media.Content;
 import io.swagger.v3.oas.models.media.IntegerSchema;
@@ -22,6 +23,7 @@ import org.springdoc.core.customizers.OpenApiCustomizer;
 import org.springdoc.core.models.GroupedOpenApi;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.http.HttpHeaders;
 
 /**
  * The two contract documents: {@code /v3/api-docs/public} for {@code /api/v1} and
@@ -31,7 +33,7 @@ import org.springframework.context.annotation.Configuration;
 @Configuration
 public class OpenApiConfiguration {
 
-    static final String PROBLEM_SCHEMA = "Problem";
+    static final String PROBLEM_SCHEMA = ProblemBody.SCHEMA;
 
     /** A fixed server entry: without it the document would name the host of whoever asked. */
     @Bean
@@ -70,10 +72,38 @@ public class OpenApiConfiguration {
             if (api.getPaths() != null) {
                 api.getPaths().values().forEach(path -> path.readOperations().forEach(operation ->
                         operation.getResponses().addApiResponse("default", problemResponse())));
+                requestRates(api);
             }
         };
         return GroupedOpenApi.builder().group(name).pathsToMatch(paths).addOpenApiCustomizer(contract).build();
     }
+
+    /** Every counted public operation may answer 429 for the request rates (Story 9.4). */
+    private static void requestRates(OpenAPI api) {
+        api.getPaths().forEach((route, path) -> {
+            if (!route.startsWith(COUNTED) || route.equals(NOT_COUNTED)) {
+                return;
+            }
+            path.readOperations().forEach(operation -> {
+                ApiResponse own = operation.getResponses().get(TOO_MANY);
+                ApiResponse response = own == null ? problemResponse().description(REQUEST_RATE) : own;
+                if (own != null) {
+                    response.description(own.getDescription() + ". Or " + REQUEST_RATE);
+                }
+                response.addHeaderObject(HttpHeaders.RETRY_AFTER, new Header().schema(new IntegerSchema())
+                        .description("Whole seconds to wait before trying again; the same as params.retryAfterSeconds"));
+                operation.getResponses().addApiResponse(TOO_MANY, response);
+            });
+        });
+    }
+
+    private static final String COUNTED = "/api/v1/";
+    /** The health path, which is not counted. */
+    private static final String NOT_COUNTED = "/api/v1/version";
+    private static final String TOO_MANY = "429";
+    private static final String REQUEST_RATE = "limit.request_rate: too many requests from this account or this visitor's"
+            + " address (contract 1.80.0). params.limit is request_rate, params.retryAfterSeconds and Retry-After say when to"
+            + " try again; the answer does not say which of the two counts was passed";
 
     /**
      * A property that is a reference to another schema or null (Story 1.19: a page's picture) is written by the
@@ -115,6 +145,6 @@ public class OpenApiConfiguration {
         return new ApiResponse()
                 .description("Any error")
                 .content(new Content().addMediaType(ProblemBody.MEDIA_TYPE,
-                        new MediaType().schema(new Schema<>().$ref("#/components/schemas/" + PROBLEM_SCHEMA))));
+                        new MediaType().schema(new Schema<>().$ref(ProblemBody.SCHEMA_REF))));
     }
 }

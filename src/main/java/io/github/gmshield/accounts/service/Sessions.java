@@ -3,6 +3,7 @@ package io.github.gmshield.accounts.service;
 import io.github.gmshield.accounts.data.Session;
 import io.github.gmshield.accounts.data.SessionStore;
 import io.github.gmshield.accounts.data.SessionStore.Pointer;
+import io.github.gmshield.accounts.data.SignInMethod;
 import io.github.gmshield.audit.service.AuditLog;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.Ids;
@@ -15,6 +16,7 @@ import java.time.temporal.ChronoUnit;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -35,6 +37,12 @@ import org.springframework.stereotype.Service;
  *   <li>An account whose seal version rose above the session's answers {@code session.renewal_required} on
  *       every call except a renewal, which issues the next token under the current seal version.</li>
  * </ul>
+ *
+ * <p>From Story 9.5 a sign-in, and an ordinary call that writes {@code lastSeenAt}, also store the account's last
+ * activity ({@link AccountActivity}): Redis forgets a session, the database does not.
+ *
+ * <p>From F15 a session records how it was signed in ({@link SignInMethod}), and keeps it through every renewal: an
+ * administrator administers only in a session signed in with Google ({@link SignedIn#administers()}).
  */
 @Service
 public class Sessions {
@@ -49,40 +57,73 @@ public class Sessions {
     private final Accounts accounts;
     private final Vault vault;
     private final AuditLog audit;
+    private final AccountActivity activity;
     private final SessionTimings timings;
     private final Clock clock;
 
-    Sessions(SessionStore store, Accounts accounts, Vault vault, AuditLog audit, SessionTimings timings,
-             ObjectProvider<Clock> clock) {
+    Sessions(SessionStore store, Accounts accounts, Vault vault, AuditLog audit, AccountActivity activity,
+             SessionTimings timings, ObjectProvider<Clock> clock) {
         this.store = store;
         this.accounts = accounts;
         this.vault = vault;
         this.audit = audit;
+        this.activity = activity;
         this.timings = timings;
         this.clock = clock.getIfAvailable(Clock::systemUTC);
     }
 
-    /** A newly issued token, never stored, with what is left of the absolute timeout and when to renew it. */
-    public record Grant(String token, Duration expiresIn, Duration renewAfter) {
+    /**
+     * A newly issued token, never stored, with what is left of the absolute timeout and when to renew it; a sign-in's
+     * grant also carries the account's stored language and theme (Story 8.4), null when not chosen (and always on a
+     * renewal), which the frontend writes into its cookies.
+     */
+    public record Grant(String token, Duration expiresIn, Duration renewAfter, String language, String theme) {
+
+        public Grant(String token, Duration expiresIn, Duration renewAfter) {
+            this(token, expiresIn, renewAfter, null, null);
+        }
+
+        Grant withPreferences(Account account) {
+            return new Grant(token, expiresIn, renewAfter, account.language(), account.theme());
+        }
+
         @Override
         public String toString() {
             return "Grant[expiresIn=" + expiresIn + ", renewAfter=" + renewAfter + "]";
         }
     }
 
+    /**
+     * The active account of a session, and how the session was signed in (F15). {@link #administers()}: an administrator
+     * in a session signed in with Google; {@link #needsGoogle()}: an administrator in any other session, who
+     * administers once signed in with Google.
+     */
+    public record SignedIn(Account account, SignInMethod method) {
+
+        public boolean administers() {
+            return account.administrator() && method == SignInMethod.GOOGLE;
+        }
+
+        public boolean needsGoogle() {
+            return account.administrator() && method != SignInMethod.GOOGLE;
+        }
+    }
+
     /** How a presented token relates to the session its pointer names. */
     private enum Use { CURRENT, IN_OVERLAP, STALE, REUSED_PREVIOUS, REUSED_OLDER }
 
-    /** A new session for the account. */
-    Grant start(Account account) {
+    /** A new session for the account, signed in by {@code method}. */
+    Grant start(Account account, SignInMethod method) {
         Instant now = now();
         String token = Tokens.newToken();
         byte[] hash = hash(token);
-        Session session = Session.started(Ids.newId(), account.id(), account.sealVersion(), now, hash);
+        Session session = Session.started(Ids.newId(), account.id(), account.sealVersion(), now, hash, method);
         Duration timeToLive = remaining(session, now);
         store.create(session, new Pointer(hash, timeToLive), timeToLive, timings.absoluteTimeout());
-        log.atInfo().addKeyValue("accountId", account.id()).addKeyValue("sessionId", session.id()).log("session.started");
-        return grant(token, session, now);
+        log.atInfo().addKeyValue("accountId", account.id()).addKeyValue("sessionId", session.id())
+                .addKeyValue("signInMethod", method.stored()).log("session.started");
+        activity.seen(account.id(), now);
+        return grant(token, session, now).withPreferences(account);
     }
 
     /**
@@ -91,6 +132,11 @@ public class Sessions {
      * {@code session.renewal_required}. A tampered account: {@code integrity.failed}.
      */
     public Account account(String token) {
+        return signedIn(token).account();
+    }
+
+    /** {@link #account}, with how the session was signed in (F15); the same refusals. */
+    public SignedIn signedIn(String token) {
         byte[] hash = wellFormedHash(token);
         for (int attempt = 0; ; attempt++) {
             Instant now = now();
@@ -107,8 +153,9 @@ public class Sessions {
             boolean byCurrent = use == Use.CURRENT;
             boolean write = (byCurrent && !session.currentUsed())
                     || !now.isBefore(session.lastSeenAt().plus(SEEN_WRITE_INTERVAL));
+            SignedIn signedIn = new SignedIn(account, session.signInMethod());
             if (!write) {
-                return account;
+                return signedIn;
             }
             Session next = session.seen(now, byCurrent);
             Duration timeToLive = remaining(next, now);
@@ -116,8 +163,43 @@ public class Sessions {
             // as seen meanwhile, so the call is served rather than refused.
             if (store.replace(session.version(), next, List.of(new Pointer(hex(next.currentHash()), timeToLive)), timeToLive)
                     || attempt > 0) {
-                return account;
+                activity.seen(account.id(), now);
+                return signedIn;
             }
+        }
+    }
+
+    /**
+     * The id of the account a token's session belongs to, empty without one (Story 9.4: the request rates). It only reads
+     * Redis: it refuses nothing, writes nothing and says nothing about whether the session may still be used.
+     */
+    public Optional<UUID> accountIdOf(String token) {
+        return Tokens.wellFormed(token) ? store.findByToken(hash(token)).map(Session::accountId) : Optional.empty();
+    }
+
+    /**
+     * The active account of a session token signed in at most {@code within} ago (Story 8.7: an account deletion needs a
+     * fresh sign-in, by password or Google). The sign-in time is the session's {@code createdAt}, which a renewal keeps.
+     * Every refusal of {@link #account} first; then an older sign-in is {@code session.reauthentication_required} (403),
+     * and the session goes on.
+     */
+    public Account freshAccount(String token, Duration within) {
+        Account account = account(token);
+        requireFresh(token, within);
+        return account;
+    }
+
+    /**
+     * The sign-in check of {@link #freshAccount} alone, for a token {@link #account} accepted in this request already
+     * (Story 9.7: the administration routes): it uses the token no second time.
+     */
+    public void requireFresh(String token, Duration within) {
+        Instant now = now();
+        Session session = store.findByToken(wellFormedHash(token))
+                .orElseThrow(() -> new ApiException(AccountProblems.SESSION_REQUIRED));
+        if (now.isAfter(session.createdAt().plus(within))) {
+            refused(session, "reauthentication");
+            throw new ApiException(AccountProblems.REAUTHENTICATION_REQUIRED);
         }
     }
 
@@ -151,6 +233,7 @@ public class Sessions {
             if (store.replace(session.version(), next, pointers, timeToLive)) {
                 log.atInfo().addKeyValue("accountId", session.accountId()).addKeyValue("sessionId", session.id())
                         .addKeyValue("sealVersion", next.sealVersion()).log("session.renewed");
+                activity.seen(session.accountId(), now);
                 return grant(newToken, next, now);
             }
             retryOnce(session, attempt, "conflict");
@@ -167,6 +250,19 @@ public class Sessions {
             log.atInfo().addKeyValue("accountId", session.get().accountId()).addKeyValue("sessionId", session.get().id())
                     .addKeyValue("reason", "sign_out").log("session.ended");
         }
+    }
+
+    /**
+     * Ends every session of the account at once (Story 8.3: a new password; Story 8.4: a changed password), whatever their tokens; each ended session
+     * is logged as {@code session.ended} with the given reason. Answers how many ended.
+     */
+    int endAll(UUID accountId, String reason) {
+        List<UUID> ended = store.endAll(accountId);
+        for (UUID sessionId : ended) {
+            log.atInfo().addKeyValue("accountId", accountId).addKeyValue("sessionId", sessionId)
+                    .addKeyValue("reason", reason).log("session.ended");
+        }
+        return ended.size();
     }
 
     /** The token's vault hash, or {@code session.required} for a value that cannot be a token. */

@@ -69,6 +69,51 @@ public class InMemoryDeletionStore implements DeletionStore {
                 .limit(Math.max(limit, 0)).toList();
     }
 
+    @Override
+    public synchronized boolean reopen(UUID ownerId, UUID id, Instant notBefore) {
+        DeletionRow before = rows.get(id);
+        if (before == null || !before.ownerId().equals(ownerId) || before.doneAt() == null) {
+            return false;
+        }
+        rows.put(id, new DeletionRow(id, ownerId, before.kind(), before.targetId(), notBefore, before.createdAt(),
+                null));
+        RollbackUndo.onRollback(() -> rows.put(id, before));
+        return true;
+    }
+
+    @Override
+    public synchronized int endPending(UUID ownerId, UUID exceptId, Instant at) {
+        int ended = 0;
+        for (DeletionRow row : List.copyOf(rows.values())) {
+            if (row.ownerId().equals(ownerId) && !row.id().equals(exceptId) && done(ownerId, row.id(), at)) {
+                ended++;
+            }
+        }
+        return ended;
+    }
+
+    @Override
+    public synchronized int deleteAllBut(UUID ownerId, UUID exceptId) {
+        int deleted = 0;
+        for (DeletionRow row : List.copyOf(rows.values())) {
+            if (row.ownerId().equals(ownerId) && !row.id().equals(exceptId) && delete(ownerId, row.id())) {
+                deleted++;
+            }
+        }
+        return deleted;
+    }
+
+    @Override
+    public synchronized boolean delete(UUID ownerId, UUID id) {
+        DeletionRow before = rows.get(id);
+        if (before == null || !before.ownerId().equals(ownerId)) {
+            return false;
+        }
+        rows.remove(id);
+        RollbackUndo.onRollback(() -> rows.put(id, before));
+        return true;
+    }
+
     private boolean change(UUID ownerId, UUID id, java.util.function.Predicate<DeletionRow> when,
                            java.util.function.UnaryOperator<DeletionRow> next) {
         DeletionRow before = rows.get(id);

@@ -3,11 +3,15 @@ package io.github.gmshield.materials.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
+import io.github.gmshield.artifacts.service.Artifacts;
 import io.github.gmshield.conversations.service.Conversations;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.service.SystemDeletion;
 import io.github.gmshield.library.service.SystemDeletionHandler;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.MaterialSystemRow;
 import io.github.gmshield.materials.data.PassageRow;
@@ -52,14 +56,17 @@ import org.springframework.transaction.support.TransactionTemplate;
 @SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
     "gmshield.materials.upload-sweep.enabled=false",
     "gmshield.materials.version-removal-sweep.enabled=false",
-    "gmshield.library.deletion-sweep.enabled=false",
+    "gmshield.library.deletion-sweep.enabled=false", "gmshield.exports.sweep.enabled=false",
     "gmshield.materials.index-retry-sweep.enabled=false",
+    "gmshield.materials.index-count.enabled=false",
     "gmshield.files.dir=${java.io.tmpdir}/gmshield-deletion-it"})
 @ActiveProfiles("test-mode")
 class SystemDeletionIntegrationTest {
 
     private static final int KIB = 1024;
 
+    @Autowired
+    private Accounts accounts;
     @Autowired
     private Uploads uploads;
     @Autowired
@@ -70,6 +77,8 @@ class SystemDeletionIntegrationTest {
     private List<SystemDeletionHandler> handlers;
     @Autowired
     private Conversations conversations;
+    @Autowired
+    private Artifacts artifacts;
     @Autowired
     private MaterialStore store;
     @Autowired
@@ -168,10 +177,14 @@ class SystemDeletionIntegrationTest {
         assertThat(count("turn", "id in (?, ?, ?)", turn, again, secondTurn)).isZero();
         assertThat(count("campaign", "id = ?", first)).isOne();
 
+        assertThat(count("shield", "campaign_id in (?, ?)", first, second)).isEqualTo(2);
+
         assertThat(deletion.run(a.id(), deletionId)).isTrue();
 
         assertThat(count("system", "id = ?", system)).isZero();
         assertThat(count("campaign", "id in (?, ?)", first, second)).isZero();
+        // Story 6.1: their Shields went before their rows, which shield_campaign_fkey names.
+        assertThat(count("shield", "campaign_id in (?, ?)", first, second)).isZero();
         assertThat(count("conversation", "campaign_id in (?, ?)", first, second)).isZero();
         assertThat(count("turn_event_batch", "turn_id = ?", turn)).isZero();
         assertThat(count("turn_reference", "turn_id = ?", turn)).isZero();
@@ -323,12 +336,41 @@ class SystemDeletionIntegrationTest {
                 .get("done_at")).isNotNull();
     }
 
+    /**
+     * Story 5.1: a system's deletion counts the artifacts of its campaigns and takes them, their versions first, before
+     * the campaigns' and the system's rows: the pass ends, and no record or record version of theirs is left.
+     */
+    @Test
+    void aSystemDeletionTakesTheArtifactsOfItsCampaignsOnPostgres() throws Exception {
+        Owner a = owner();
+        UUID system = as(a.id(), () -> library.createSystem(new Library.SystemFields("Ordem Paranormal", null, null)))
+                .id();
+        UUID campaign = campaign(a.id(), system, "Mesa de sábado");
+        UUID artifact = as(a.id(), () -> artifacts.create(campaign, new Artifacts.Written("character_sheet", "Kael",
+                List.of(new Artifacts.Field("Força", "16")), "Guerreiro do norte."))).orElseThrow().id();
+        UUID kept = as(a.id(), () -> artifacts.create(a.campaign(), new Artifacts.Written("note", "Lembrete",
+                List.of(), null))).orElseThrow().id();
+        assertThat(as(a.id(), () -> deletion.preview(system)).orElseThrow().artifacts()).isOne();
+
+        assertThat(as(a.id(), () -> deletion.delete(system))).isTrue();
+        UUID deletionId = jdbc.sql("select id from deletion where target_id = ?").param(system).query(UUID.class)
+                .single();
+        assertThat(deletion.run(a.id(), deletionId)).isTrue();
+
+        assertThat(count("system", "id = ?", system)).isZero();
+        assertThat(count("campaign", "id = ?", campaign)).isZero();
+        assertThat(count("record", "id = ? or campaign_id = ?", artifact, campaign)).isZero();
+        assertThat(count("record_version", "record_id = ?", artifact)).isZero();
+        assertThat(count("record", "id = ?", kept)).isOne();
+        assertThat(count("record_version", "record_id = ?", kept)).isOne();
+    }
+
     // --- helpers
 
     private Owner owner() throws Exception {
-        UUID id = Ids.newId();
+        UUID id = TestAccounts.ordinary(accounts);
         return as(id, () -> {
-            new TransactionTemplate(transactions).executeWithoutResult(status -> library.createStarter(Language.PT_BR));
+            new TransactionTemplate(transactions).executeWithoutResult(status -> TestLibraries.starter(library, Language.PT_BR));
             Library.Campaign campaign = library.currentCampaign().orElseThrow();
             return new Owner(id, campaign.id(), campaign.system().id());
         });

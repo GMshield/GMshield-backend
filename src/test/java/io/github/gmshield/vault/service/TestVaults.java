@@ -28,6 +28,21 @@ public final class TestVaults {
         };
     }
 
+    /**
+     * A working vault, as {@link #vault()}, that counts every password verify in {@code verifies}, so a test can see
+     * that each sign-in ran exactly one Argon2 verify (Story 8.2).
+     */
+    public static Vault countingPasswordVerifies(java.util.concurrent.atomic.AtomicInteger verifies) {
+        VaultKeys keys = VaultFixtures.keys();
+        return new Vault(new DataKeys(new InMemoryDataKeyStore(), keys), keys) {
+            @Override
+            public boolean passwordMatches(String password, String encodedHash) {
+                verifies.incrementAndGet();
+                return super.passwordMatches(password, encodedHash);
+            }
+        };
+    }
+
     /** The encrypted file store of {@code vault} under {@code root}. */
     public static FileStore files(Vault vault, java.nio.file.Path root) {
         return VaultFixtures.files(vault, root);

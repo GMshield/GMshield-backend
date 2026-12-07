@@ -63,6 +63,34 @@ class RedisSessionStore implements SessionStore {
             return existed
             """, Long.class);
 
+    /**
+     * KEYS: account set. ARGV: the session key prefix, the token pointer prefix. Every session of the set (its record and
+     * its current and previous token pointers), then the set; answers the ids whose record was there.
+     */
+    @SuppressWarnings("rawtypes") // a script's result type is a class
+    private static final RedisScript<List> END_ALL = RedisScript.of("""
+            local ended = {}
+            for _, id in ipairs(redis.call('SMEMBERS', KEYS[1])) do
+              local key = ARGV[1] .. id
+              local stored = redis.call('GET', key)
+              if stored then
+                local ok, session = pcall(cjson.decode, stored)
+                if ok and type(session) == 'table' then
+                  for _, field in ipairs({'currentHash', 'previousHash'}) do
+                    local hash = session[field]
+                    if type(hash) == 'string' and string.match(hash, '^[0-9a-f]+$') then
+                      redis.call('DEL', ARGV[2] .. hash)
+                    end
+                  end
+                end
+                redis.call('DEL', key)
+                table.insert(ended, id)
+              end
+            end
+            redis.call('DEL', KEYS[1])
+            return ended
+            """, List.class);
+
     private final ObjectProvider<StringRedisTemplate> redis;
 
     RedisSessionStore(ObjectProvider<StringRedisTemplate> redis) {
@@ -117,6 +145,21 @@ class RedisSessionStore implements SessionStore {
         return done != null && done == 1L;
     }
 
+    @Override
+    public List<UUID> endAll(UUID accountId) {
+        List<?> ended = redis.getObject().execute(END_ALL, List.of(RedisKeys.accountSessions(accountId)),
+                RedisKeys.SESSION, RedisKeys.SESSION_TOKEN);
+        List<UUID> ids = new ArrayList<>();
+        if (ended != null) {
+            for (Object id : ended) {
+                if (id instanceof String text && UUID_TEXT.matcher(text).matches()) {
+                    ids.add(UUID.fromString(text));
+                }
+            }
+        }
+        return ids;
+    }
+
     private static String millis(Duration duration) {
         return Long.toString(Math.max(1L, duration.toMillis()));
     }
@@ -131,6 +174,7 @@ class RedisSessionStore implements SessionStore {
         value.put("version", session.version());
         value.put("currentHash", session.currentHash());
         value.put("currentUsed", session.currentUsed());
+        value.put("signInMethod", session.signInMethod().stored());
         if (session.previousHash() != null) {
             value.put("previousHash", session.previousHash());
             value.put("overlapUntil", session.overlapUntil().toEpochMilli());
@@ -140,7 +184,8 @@ class RedisSessionStore implements SessionStore {
 
     /**
      * The session of a stored string; empty for nothing, or for anything this version does not write
-     * (a Story 1.9 record, a damaged value): such a session counts as absent, never as an error.
+     * (a Story 1.9 record, a damaged value): such a session counts as absent, never as an error. A session stored
+     * before F15 has no {@code signInMethod}: it is read as {@code password}.
      */
     static Optional<Session> read(String stored) {
         if (stored == null) {
@@ -161,7 +206,9 @@ class RedisSessionStore implements SessionStore {
                     Instant.ofEpochMilli(value.path("lastSeenAt").asLong()), value.path("version").asLong(),
                     value.path("currentHash").asString(), value.path("currentUsed").asBoolean(),
                     renewed ? value.path("previousHash").asString() : null,
-                    renewed ? Instant.ofEpochMilli(value.path("overlapUntil").asLong()) : null));
+                    renewed ? Instant.ofEpochMilli(value.path("overlapUntil").asLong()) : null,
+                    SignInMethod.ofStored(value.path("signInMethod").isString()
+                            ? value.path("signInMethod").asString() : null)));
         } catch (RuntimeException unreadable) {
             return Optional.empty();
         }

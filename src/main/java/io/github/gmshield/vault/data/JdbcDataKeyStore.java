@@ -1,5 +1,6 @@
 package io.github.gmshield.vault.data;
 
+import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import javax.sql.DataSource;
@@ -17,7 +18,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>Reads join the caller's transaction, if any. An insert commits in its own transaction
  * ({@code REQUIRES_NEW}, Story 1.11): {@code DataKeys} caches a key as soon as it is stored, so a key
- * written inside a transaction that later rolls back (a first sign-in whose starter library failed) must
+ * written inside a transaction that later rolls back (a first sign-in that failed) must
  * still be there, or the cache would hold a key whose row is gone. That transaction runs on its own
  * connection: its manager works on a wrapper of the pool, which Spring keys apart from the pool itself,
  * so it never takes over the connection of the caller's JPA transaction.
@@ -67,6 +68,41 @@ class JdbcDataKeyStore implements DataKeyStore {
                 .param("version", key.version())
                 .param("wrapped", key.wrapped())
                 .update());
+    }
+
+    @Override
+    public int deleteAll(UUID ownerId) {
+        Separate own = separate();
+        int[] deleted = {0};
+        own.requiresNew().executeWithoutResult(status -> deleted[0] = own.jdbc()
+                .sql("delete from vault_data_key where owner_id = :owner").param("owner", ownerId).update());
+        return deleted[0];
+    }
+
+    @Override
+    public List<WrappedDataKey> page(UUID afterOwner, int afterVersion, int limit) {
+        return jdbc.getObject().sql(COLUMNS + "where (owner_id, version) > (:owner, :version)"
+                        + " order by owner_id, version limit :limit")
+                .param("owner", afterOwner)
+                .param("version", afterVersion)
+                .param("limit", limit)
+                .query((rs, n) -> new WrappedDataKey(rs.getObject(1, UUID.class), rs.getInt(2), rs.getBytes(3)))
+                .list();
+    }
+
+    @Override
+    public boolean replaceWrapped(WrappedDataKey read, byte[] wrapped) {
+        Separate own = separate();
+        int[] updated = {0};
+        own.requiresNew().executeWithoutResult(status -> updated[0] = own.jdbc()
+                .sql("update vault_data_key set wrapped = :wrapped"
+                        + " where owner_id = :owner and version = :version and wrapped = :read")
+                .param("wrapped", wrapped)
+                .param("owner", read.ownerId())
+                .param("version", read.version())
+                .param("read", read.wrapped())
+                .update());
+        return updated[0] == 1;
     }
 
     private Separate separate() {

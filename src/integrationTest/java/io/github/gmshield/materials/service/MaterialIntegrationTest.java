@@ -3,8 +3,11 @@ package io.github.gmshield.materials.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.MaterialSystemRow;
 import io.github.gmshield.materials.data.CurrentVersion;
@@ -40,12 +43,15 @@ import org.springframework.transaction.support.TransactionTemplate;
 @SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
     "gmshield.materials.upload-sweep.enabled=false",
     "gmshield.materials.version-removal-sweep.enabled=false",
-    "gmshield.library.deletion-sweep.enabled=false",
+    "gmshield.library.deletion-sweep.enabled=false", "gmshield.exports.sweep.enabled=false",
     "gmshield.materials.index-retry-sweep.enabled=false",
+    "gmshield.materials.index-count.enabled=false",
     "gmshield.files.dir=${java.io.tmpdir}/gmshield-material-it"})
 @ActiveProfiles("test-mode")
 class MaterialIntegrationTest {
 
+    @Autowired
+    private Accounts accounts;
     @Autowired
     private Uploads uploads;
     @Autowired
@@ -487,9 +493,9 @@ class MaterialIntegrationTest {
     // --- helpers ---
 
     private Owner owner() throws Exception {
-        UUID id = Ids.newId();
+        UUID id = TestAccounts.ordinary(accounts);
         return as(id, () -> {
-            new TransactionTemplate(transactions).executeWithoutResult(status -> library.createStarter(Language.EN));
+            new TransactionTemplate(transactions).executeWithoutResult(status -> TestLibraries.starter(library, Language.EN));
             Library.Campaign campaign = library.currentCampaign().orElseThrow();
             return new Owner(id, campaign.id(), campaign.system().id());
         });

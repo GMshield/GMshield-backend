@@ -1,0 +1,11 @@
+Set a new password on GMshield
+
+Hello, {username}!
+
+Someone, perhaps you, asked to recover the password of your GMshield account. To set a new password, open this link within the next 30 minutes:
+
+{link}
+
+The link works once. Saving the new password ends every open session of the account. If this was not you, ignore this email: your password stays the same.
+
+GMshield

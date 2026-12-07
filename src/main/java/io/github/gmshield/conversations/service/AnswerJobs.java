@@ -11,11 +11,16 @@ import io.github.gmshield.jobs.service.JobEventBatch;
 import io.github.gmshield.jobs.service.JobHandler;
 import io.github.gmshield.jobs.service.JobPassage;
 import io.github.gmshield.jobs.service.JobProblems;
+import io.github.gmshield.jobs.service.JobRecord;
 import io.github.gmshield.jobs.service.JobRef;
+import io.github.gmshield.jobs.service.JobTerms;
 import io.github.gmshield.jobs.service.Lane;
 import io.github.gmshield.scope.service.CitedPlace;
 import io.github.gmshield.scope.service.ResolvedScope;
+import io.github.gmshield.scope.service.ResolvedTerms;
 import io.github.gmshield.scope.service.ScopeSettings;
+import io.github.gmshield.scope.service.ScopedRecord;
+import io.github.gmshield.scope.service.ScopedRecordContent;
 import io.github.gmshield.scope.service.Scopes;
 import io.github.gmshield.scope.service.Tier;
 import io.github.gmshield.shared.service.Ids;
@@ -24,9 +29,14 @@ import java.time.Clock;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Objects;
+import java.util.Set;
 import java.util.UUID;
+import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -46,7 +56,10 @@ import tools.jackson.databind.node.ObjectNode;
  *       Story 3.10 (internal contract 1.16.0) it adds {@code history: [{question, answer}]}, the conversation's earlier
  *       turns oldest first ({@link Conversations#history}; from Story 3.11 a dismissed turn is never among them, nor a
  *       stopped or failed one), built for each claim, so a claim already made keeps the history it was given: data for
- *       the model, never a source and never searched with; the line carries its count only.</li>
+ *       the model, never a source and never searched with; the line carries its count only. From Story 7.1
+ *       (internal contract 1.28.0) it adds {@code party: {size?, level?}}, the campaign's party frozen on the turn
+ *       (each value only when set, the key only when either is): campaign data for the model, never account data. A
+ *       turn from before V57 has none.</li>
  *   <li>Each numbered batch of events the worker posts is stored once per claim, encrypted with the turn, its events
  *       taking the turn's next sequences; a number past the next one of its claim is
  *       {@code job.batch_out_of_order}. Once the turn has a batch, the job has delivered (no splice: it is never
@@ -60,8 +73,23 @@ import tools.jackson.databind.node.ObjectNode;
  *       with the material's name and the section path encrypted, and with the tier of its source in that scope (Story
  *       3.7: frozen at answer time, as the scope labelled it). No reference and no {@code model} tier marker make the
  *       answer {@code silent}.</li>
+ *   <li>Story 4.3 part C (internal contract 1.19.0): the job also reads records ({@link #records}, within the turn's
+ *       frozen scope, refused whole as passages are), and a citation names a passage or a record. A cited record is
+ *       kept, with its fields, or dropped within the turn's scope ({@link Scopes#citedRecords}: never refused) and
+ *       becomes a reference of its own, numbered with the others by first citation
+ *       and stored by value: its id, core type, name and fields (the last two encrypted), its first page, that page's
+ *       first passage's section path, its passages there, its material's name and its tier.</li>
+ *   <li>Story 4.6 (internal contract 1.23.0): the job resolves its question's terms ({@link #terms}, within the turn's
+ *       frozen scope, {@link Scopes#resolveTerms}): the record type keys, term names and aliases, and in-scope records
+ *       its words name, which the worker's search uses.</li>
+ *   <li>Story 5.1 part B (internal contract 1.24.0): the campaign tier of the question's input also lists the
+ *       campaign's artifacts ({@link Scopes#questionInput}), and {@link #records} serves one as a campaign-tier record
+ *       of page 1 with no section path, its content as a last field named {@code content} (data, never instructions).
+ *       A cited artifact becomes a reference of its own, stored by value: its id, version, type, name and fields (the
+ *       last two encrypted as a record's), never its content, with the tier {@code campaign} and no place.</li>
  *   <li>A {@code tier} marker (Story 3.7) is stored with the batch's events only when its tier has a source in the
- *       turn's frozen scope; one with no source is dropped, never relayed. A {@code model} marker (Story 3.8) is
+ *       turn's frozen scope (for the campaign tier, Story 5.1 part B, one of its artifacts counts); one with no source is
+ *       dropped, never relayed. A {@code model} marker (Story 3.8) is
  *       stored only when the turn's frozen model-knowledge switch is on.</li>
  *   <li>The GM's stop (Story 2.6, {@link Conversations#stop}) ends the turn at once: unless it has a final event, its
  *       citations so far become references as above, {@code done} marked {@code stopped} is appended and
@@ -108,7 +136,7 @@ public class AnswerJobs implements JobHandler {
     }
 
     @Override
-    public boolean callsModel() {
+    public boolean callsModel(JobRef job) {
         return true;
     }
 
@@ -126,13 +154,65 @@ public class AnswerJobs implements JobHandler {
         log.atInfo().addKeyValue("jobId", job.id()).addKeyValue("turnId", turn.id())
                 .addKeyValue("conversationId", turn.conversationId()).addKeyValue("history", earlier.size())
                 .log("conversation.history_read");
+        // Story 7.1: the party frozen on the turn, only what is set.
+        Integer size = partyValue(Conversations.FIELD_PARTY_SIZE, turn, turn.partySize());
+        Integer level = partyValue(Conversations.FIELD_PARTY_LEVEL, turn, turn.partyLevel());
+        if (size != null || level != null) {
+            ObjectNode party = input.putObject("party");
+            if (size != null) {
+                party.put("size", size.intValue());
+            }
+            if (level != null) {
+                party.put("level", level.intValue());
+            }
+        }
         return input;
+    }
+
+    /** A party value frozen on the turn (Story 7.1), decrypted; null when not set. */
+    private Integer partyValue(String field, TurnRow turn, byte[] stored) {
+        return stored == null ? null
+                : Integer.valueOf(vault.decryptText(Conversations.party(field, turn.id(), turn.ownerId()), stored));
     }
 
     @Override
     public List<JobPassage> passages(JobRef job, List<UUID> ids) {
         return scopes.passages(scopeOf(turnOf(job), false), ids).stream().map(passage -> new JobPassage(passage.id(),
                 passage.tier().word(), passage.text(), passage.sectionPath(), passage.page())).toList();
+    }
+
+    /**
+     * The records with these ids within the turn's frozen scope (Story 4.3 part C), with their names and fields, as
+     * {@link #passages} reads passages: any id that is not a record of an allowed source still {@code ready} refuses
+     * the whole read ({@link Scopes#recordContents}).
+     */
+    @Override
+    public List<JobRecord> records(JobRef job, List<UUID> ids) {
+        return scopes.recordContents(scopeOf(turnOf(job), false), ids).stream().map(content -> {
+            ScopedRecord record = content.record();
+            List<JobRecord.Field> fields = new ArrayList<>(content.fields().stream()
+                    .map(field -> new JobRecord.Field(field.name(), field.value())).toList());
+            // Story 5.1 part B: an artifact's content is its last field, as its index input has it.
+            if (content.content() != null) {
+                fields.add(new JobRecord.Field(ScopedRecordContent.CONTENT_FIELD, content.content()));
+            }
+            // Story 5.5 part A: the overrides the scope marked, both sides in the turn's frozen scope.
+            return new JobRecord(record.recordId(), record.tier().word(), record.recordType(), record.name(), fields,
+                    record.page(), record.sectionPath(), content.overrides(), content.overriddenBy());
+        }).toList();
+    }
+
+    /**
+     * The terms of the turn's question resolved within its frozen scope (Story 4.6, internal contract 1.23.0,
+     * {@link Scopes#resolveTerms}): the backend reads the question the turn holds, so the worker sends none back, and the
+     * grant ties the read to this turn.
+     */
+    @Override
+    public JobTerms terms(JobRef job) {
+        TurnRow turn = turnOf(job);
+        String question = vault.decryptText(Conversations.question(turn.id(), turn.ownerId()), turn.question());
+        ResolvedTerms resolved = scopes.resolveTerms(scopeOf(turn, false), question);
+        return new JobTerms(resolved.recordTypes(), resolved.names(), resolved.records());
     }
 
     @Override
@@ -177,12 +257,23 @@ public class AnswerJobs implements JobHandler {
 
     @Override
     public void completed(JobRef job, JsonNode result) {
+        completed(job, turn -> {
+        });
+    }
+
+    /**
+     * {@link #completed(JobRef, JsonNode)} with {@code beforeDone} (Story 5.3 part B: a draft's proposal), run in the
+     * same transaction only when the turn has not ended (a stopped turn has: its stop appended {@code done}), before its
+     * references and {@code done} are stored, so no reader sees the turn done without what it stored.
+     */
+    void completed(JobRef job, Consumer<TurnRow> beforeDone) {
         TurnRow turn = turnOf(job);
         if (ended(turn, "completed")) {
             return;
         }
+        beforeDone.accept(turn);
         storeReferences(turn);
-        append(turn, null, null, List.of(new TurnEvent(0, TurnEvent.DONE, null, null, null, null, false, null)));
+        append(turn, null, null, List.of(new TurnEvent(0, TurnEvent.DONE, null, null, null, null, null, false, null)));
     }
 
     /**
@@ -195,7 +286,7 @@ public class AnswerJobs implements JobHandler {
             return false;
         }
         storeReferences(turn);
-        append(turn, null, null, List.of(new TurnEvent(0, TurnEvent.DONE, null, null, null, null, true, null)));
+        append(turn, null, null, List.of(new TurnEvent(0, TurnEvent.DONE, null, null, null, null, null, true, null)));
         if (!store.markStopped(turn.id(), clock.instant().truncatedTo(ChronoUnit.MICROS))) {
             throw new IllegalStateException("conversations.turn_missing");
         }
@@ -215,35 +306,83 @@ public class AnswerJobs implements JobHandler {
 
     /** The turn's citations become its stored references, as the class says. */
     private void storeReferences(TurnRow turn) {
-        List<UUID> cited = conversations.storedEvents(turn.id(), 0).stream()
-                .filter(event -> TurnEvent.CITATION.equals(event.type())).map(TurnEvent::passageId)
-                .filter(Objects::nonNull).distinct().toList();
-        List<CitedPlace> places = cited.isEmpty() ? List.of() : scopes.references(scopeOf(turn, false), cited);
+        List<TurnEvent> citations = conversations.storedEvents(turn.id(), 0).stream()
+                .filter(event -> TurnEvent.CITATION.equals(event.type())).toList();
+        List<UUID> passageIds = citations.stream().map(TurnEvent::passageId).filter(Objects::nonNull)
+                .distinct().toList();
+        List<UUID> recordIds = citations.stream().map(TurnEvent::recordId).filter(Objects::nonNull)
+                .distinct().toList();
+        ResolvedScope scope = passageIds.isEmpty() && recordIds.isEmpty() ? null : scopeOf(turn, false);
+        Map<UUID, CitedPlace> places = new HashMap<>();
+        if (!passageIds.isEmpty()) {
+            scopes.references(scope, passageIds).forEach(place -> places.put(place.passageId(), place));
+        }
+        Map<UUID, ScopedRecordContent> records = new HashMap<>();
+        if (!recordIds.isEmpty()) {
+            // A citation is model output: a record out of the frozen scope, or gone since, is dropped, never refused.
+            scopes.citedRecords(scope, recordIds).forEach(content -> records.put(content.record().recordId(),
+                    content));
+        }
+        List<TurnReferences.Cited> cited = new ArrayList<>();
+        Set<UUID> seen = new HashSet<>();
+        for (TurnEvent citation : citations) {
+            UUID id = citation.recordId() != null ? citation.recordId() : citation.passageId();
+            if (id == null || !seen.add(id)) {
+                continue;
+            }
+            if (citation.recordId() != null && records.containsKey(id)) {
+                cited.add(TurnReferences.Cited.record(records.get(id)));
+            } else if (citation.recordId() == null && places.containsKey(id)) {
+                cited.add(TurnReferences.Cited.passage(places.get(id)));
+            }
+        }
         Instant now = clock.instant().truncatedTo(ChronoUnit.MICROS);
         List<TurnReferenceRow> rows = new ArrayList<>();
-        for (TurnReferences.Grouped grouped : TurnReferences.group(places)) {
-            UUID rowId = Ids.newId();
-            CitedPlace place = grouped.place();
-            rows.add(new TurnReferenceRow(rowId, turn.ownerId(), turn.id(), grouped.number(), place.versionId(),
-                    place.materialId(), place.page(), grouped.passageIds(),
-                    vault.encryptText(TurnReferences.materialName(rowId, turn.ownerId()), place.materialName()),
-                    vault.encrypt(TurnReferences.sectionPath(rowId, turn.ownerId()),
-                            TurnReferences.pathJson(place.sectionPath())), now, place.tier().word()));
+        for (TurnReferences.Grouped grouped : TurnReferences.groupCited(cited)) {
+            rows.add(row(turn, grouped, now));
         }
         if (!rows.isEmpty()) {
             references.insertReferences(rows);
         }
         log.atInfo().addKeyValue("jobId", turn.jobId()).addKeyValue("turnId", turn.id())
-                .addKeyValue("cited", cited.size()).addKeyValue("dropped", cited.size() - places.size())
+                .addKeyValue("cited", passageIds.size()).addKeyValue("dropped", passageIds.size() - places.size())
+                .addKeyValue("citedRecords", recordIds.size())
+                .addKeyValue("droppedRecords", recordIds.size() - records.size())
                 .addKeyValue("references", rows.size()).addKeyValue("silent", rows.isEmpty())
                 .log("conversation.references_stored");
+    }
+
+    /** One grouped reference as stored: by value, its names, path and (for a record) name and fields encrypted. */
+    private TurnReferenceRow row(TurnRow turn, TurnReferences.Grouped grouped, Instant now) {
+        UUID rowId = Ids.newId();
+        UUID owner = turn.ownerId();
+        CitedPlace place = grouped.place();
+        ScopedRecordContent content = grouped.record();
+        if (content != null && content.record().artifact()) {
+            // Story 5.1 part B: by value, with its version, and never its content; no place.
+            return TurnReferenceRow.artifact(rowId, owner, turn.id(), grouped.number(), now, place.tier().word(),
+                    new TurnReferenceRow.Recorded(content.record().recordId(), content.record().recordType(),
+                            vault.encryptText(TurnReferences.recordName(rowId, owner), content.record().name()),
+                            vault.encrypt(TurnReferences.recordFields(rowId, owner),
+                                    TurnReferences.fieldsJson(content.fields())),
+                            content.record().artifactVersion()));
+        }
+        TurnReferenceRow.Recorded recorded = content == null ? null : new TurnReferenceRow.Recorded(
+                content.record().recordId(), content.record().recordType(),
+                vault.encryptText(TurnReferences.recordName(rowId, owner), content.record().name()),
+                vault.encrypt(TurnReferences.recordFields(rowId, owner), TurnReferences.fieldsJson(content.fields())));
+        return new TurnReferenceRow(rowId, owner, turn.id(), grouped.number(), place.versionId(), place.materialId(),
+                place.page(), grouped.passageIds(),
+                vault.encryptText(TurnReferences.materialName(rowId, owner), place.materialName()),
+                vault.encrypt(TurnReferences.sectionPath(rowId, owner), TurnReferences.pathJson(place.sectionPath())),
+                now, place.tier().word(), recorded);
     }
 
     @Override
     public void failed(JobRef job, String code) {
         store.turnOfJob(job.id()).filter(turn -> !ended(turn, "failed")).ifPresent(turn ->
-                append(turn, null, null, List.of(new TurnEvent(0, TurnEvent.ERROR, null, null, null, code, false,
-                        null))));
+                append(turn, null, null, List.of(new TurnEvent(0, TurnEvent.ERROR, null, null, null, null, code,
+                        false, null))));
     }
 
     /** Stores the events after the turn's last sequence, encrypted, and wakes its streams after the commit. */
@@ -314,16 +453,17 @@ public class AnswerJobs implements JobHandler {
         if (TurnEvent.MODEL.equals(event.tier())) {
             return turn.modelKnowledge();
         }
-        return scope != null && Tier.of(event.tier()).map(tier -> !scope.sources(tier).isEmpty()).orElse(false);
+        return scope != null && Tier.of(event.tier()).map(scope::hasSources).orElse(false);
     }
 
     private static TurnEvent turnEvent(JobEvent event) {
         return switch (event.type()) {
-            case JobEvent.DELTA -> new TurnEvent(0, TurnEvent.DELTA, event.text(), null, null, null, false, null);
-            case JobEvent.TIER -> new TurnEvent(0, TurnEvent.TIER, null, null, event.offset(), null, false,
-                    event.tier());
-            default -> new TurnEvent(0, TurnEvent.CITATION, null, event.passageId(), event.offset(), null, false,
+            case JobEvent.DELTA -> new TurnEvent(0, TurnEvent.DELTA, event.text(), null, null, null, null, false,
                     null);
+            case JobEvent.TIER -> new TurnEvent(0, TurnEvent.TIER, null, null, null, event.offset(), null, false,
+                    event.tier());
+            default -> new TurnEvent(0, TurnEvent.CITATION, null, event.passageId(), event.recordId(), event.offset(),
+                    null, false, null);
         };
     }
 }

@@ -94,8 +94,43 @@ class AuditLogTest {
     void theLogOffersAppendingOnly() {
         assertThat(java.util.Arrays.stream(AuditLog.class.getDeclaredMethods())
                 .filter(method -> java.lang.reflect.Modifier.isPublic(method.getModifiers()))
-                .map(java.lang.reflect.Method::getName)).containsExactly("append");
+                .map(java.lang.reflect.Method::getName))
+                .containsExactlyInAnyOrder("append", "appendBy", "page", "validAction");
         assertThat(java.util.Arrays.stream(io.github.gmshield.audit.data.AuditStore.class.getDeclaredMethods())
-                .map(java.lang.reflect.Method::getName)).containsExactly("append");
+                .map(java.lang.reflect.Method::getName)).containsExactlyInAnyOrder("append", "page", "count");
+    }
+
+    @Test
+    void anEntryOfAnAccountNamesItAndOneOfTheSystemNamesNobody() {
+        UUID actor = Ids.newId();
+        UUID account = Ids.newId();
+
+        assertThat(log.appendBy(actor, "account.password_changed", account, Map.of()).actorId()).isEqualTo(actor);
+        log.append("session.token_reused", account, Map.of());
+
+        assertThat(store.rows).extracting(AuditRow::actorId).containsExactly(actor, null);
+        assertThat(store.rows).extracting(AuditRow::accountId).containsExactly(account, account);
+        assertThatThrownBy(() -> log.appendBy(null, "account.password_changed", account, Map.of()))
+                .isInstanceOf(NullPointerException.class);
+    }
+
+    @Test
+    void aPageIsNewestFirstByTimeThenIdWithTheTotalAndTheFilters() {
+        UUID account = Ids.newId();
+        UUID first = log.append("session.token_reused", account, Map.of("count", 1)).id();
+        UUID second = log.append("account.confirmed", Ids.newId(), Map.of()).id();
+        UUID third = log.append("account.confirmed", account, Map.of("flag", true)).id();
+
+        // The clock stands still, so the ids decide; ids of one millisecond are in no order of their own.
+        java.util.List<UUID> newestFirst = java.util.stream.Stream.of(first, second, third)
+                .sorted(java.util.Comparator.comparing(UUID::toString).reversed()).toList();
+
+        AuditPage all = log.page(null, null, 0, 2);
+        assertThat(all.total()).isEqualTo(3);
+        assertThat(all.entries()).extracting(AuditEntry::id).isEqualTo(newestFirst.subList(0, 2));
+        assertThat(log.page(null, null, 2, 2).entries()).extracting(AuditEntry::id).isEqualTo(newestFirst.subList(2, 3));
+        assertThat(log.page("account.confirmed", account, 0, 50).entries()).singleElement()
+                .satisfies(entry -> assertThat(entry.details()).isEqualTo(Map.of("flag", true)));
+        assertThat(log.page("account.unknown", null, 0, 50)).isEqualTo(new AuditPage(java.util.List.of(), 0));
     }
 }

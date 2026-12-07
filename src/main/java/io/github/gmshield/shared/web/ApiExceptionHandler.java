@@ -9,6 +9,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.TypeMismatchException;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.ErrorResponse;
@@ -25,9 +26,19 @@ public class ApiExceptionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(ApiExceptionHandler.class);
 
+    /** The param of a 429 that says how long to wait (Story 8.5); it is also sent as {@code Retry-After}. */
+    static final String RETRY_AFTER_SECONDS = "retryAfterSeconds";
+    static final int TOO_MANY_REQUESTS = 429;
+
     @ExceptionHandler(ApiException.class)
     ResponseEntity<ProblemBody> known(ApiException exception, HttpServletRequest request) {
-        return ProblemResponses.of(exception.problem(), TraceIdFilter.traceIdOf(request), null);
+        ApiProblem problem = exception.problem();
+        HttpHeaders headers = null;
+        if (problem.status() == TOO_MANY_REQUESTS && problem.params().get(RETRY_AFTER_SECONDS) instanceof Number wait) {
+            headers = new HttpHeaders();
+            headers.set(HttpHeaders.RETRY_AFTER, Long.toString(wait.longValue()));
+        }
+        return ProblemResponses.of(problem, TraceIdFilter.traceIdOf(request), headers);
     }
 
     @ExceptionHandler({HttpMessageNotReadableException.class, TypeMismatchException.class})

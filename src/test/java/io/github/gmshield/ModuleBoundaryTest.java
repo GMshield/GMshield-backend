@@ -9,6 +9,7 @@ import static com.tngtech.archunit.core.domain.JavaClass.Predicates.resideInAnyP
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.classes;
 import static com.tngtech.archunit.lang.syntax.ArchRuleDefinition.noClasses;
 
+import com.tngtech.archunit.base.DescribedPredicate;
 import com.tngtech.archunit.core.domain.JavaClass;
 import com.tngtech.archunit.core.domain.JavaClasses;
 import com.tngtech.archunit.core.importer.ClassFileImporter;
@@ -182,6 +183,18 @@ class ModuleBoundaryTest {
      * {@code library.service.SystemDeletionHandler} each implements, so {@code library} still depends on no feature
      * module, and both handlers are there. Story 3.2 part B: a campaign's deletion goes through the same handlers.
      * Story 3.5: {@code scope} has one too, for the settings of the campaigns and the switches of the materials going.
+     * Story 4.1: {@code knowledge} has one too, for a system's record types, and {@code library} does not depend on it
+     * (it seeds the core types by listening to {@code SystemCreated}). Story 5.1: {@code artifacts} has one too, for the
+     * artifacts of the campaigns going; from part B it also cancels their index jobs and removes their points, through
+     * {@code jobs}, and {@code scope} reads the campaign's artifacts through its own port, which {@code artifacts}
+     * implements, so {@code scope} still depends on no module that holds them. Story 5.4 part A: {@code artifacts} reads
+     * and marks a saved draft through {@code conversations}, which never depends on {@code artifacts}. Story 5.4 part B:
+     * a conversation's deletion reads and takes its saved artifacts through its own port, {@code ConversationArtifacts},
+     * which {@code artifacts} implements, so that rule still holds. Story 5.5 part A: {@code scope} reads a campaign's
+     * overrides through its own port, {@code CampaignOverrides}, which {@code knowledge} implements, so {@code scope}
+     * depends on no module that holds them either. Story 8.7: an account's deletion reaches {@code jobs},
+     * {@code limits} and {@code exports} through handlers of their own too, and {@code accounts} through the
+     * {@code AccountRemoval} port it implements, so {@code library} still depends on none of them.
      */
     @Test
     void theLibraryDeletesThroughHandlersAndUsesNoFeatureModule() {
@@ -191,12 +204,72 @@ class ModuleBoundaryTest {
 
         noClasses().that().resideInAPackage(base + ".library..").should().dependOnClassesThat()
                 .resideInAnyPackage(base + ".materials..", base + ".conversations..", base + ".jobs..",
-                        base + ".scope..", base + ".accounts..", base + ".audit..", base + ".limits..")
+                        base + ".scope..", base + ".accounts..", base + ".audit..", base + ".limits..",
+                        base + ".knowledge..", base + ".artifacts..")
                 .because("library depends on shared and vault only").check(application);
+        noClasses().that().resideInAPackage(base + ".scope..").should().dependOnClassesThat()
+                .resideInAnyPackage(base + ".artifacts..")
+                .because("scope reads artifacts through its CampaignArtifacts port only").check(application);
+        noClasses().that().resideInAPackage(base + ".scope..").should().dependOnClassesThat()
+                .resideInAnyPackage(base + ".knowledge..")
+                .because("scope reads overrides through its CampaignOverrides port only (Story 5.5 part A)")
+                .check(application);
+        noClasses().that().resideInAPackage(base + ".conversations..").should().dependOnClassesThat()
+                .resideInAnyPackage(base + ".artifacts..", base + ".knowledge..")
+                .because("artifacts saves a draft through conversations, never the other way (Story 5.4 part A), and"
+                        + " implements its ConversationArtifacts port (part B)")
+                .check(application);
+        noClasses().that().resideInAPackage(base + ".limits..").should().dependOnClassesThat()
+                .resideInAnyPackage(base + ".materials..", base + ".conversations..")
+                .because("limits learns what is stored through its own StoredBytes (Story 9.3)").check(application);
+        noClasses().that().resideOutsideOfPackages(base + ".scope..", base + ".shared..").should()
+                .callMethod(io.github.gmshield.shared.service.OwnerContext.class, "callAsSampleOwner", java.util.UUID.class,
+                        io.github.gmshield.shared.service.OwnerContext.Work.class)
+                .because("only scope reads the sample library's rows for another owner (Story 10.4)").check(application);
         List<String> handlers = application.get(io.github.gmshield.library.service.SystemDeletionHandler.class)
                 .getAllSubclasses().stream().map(JavaClass::getPackageName).sorted().toList();
-        assertThat(handlers).containsExactly(base + ".conversations.service", base + ".materials.service",
-                base + ".scope.service");
+        assertThat(handlers).containsExactly(base + ".artifacts.service", base + ".conversations.service",
+                base + ".exports.service", base + ".jobs.service", base + ".knowledge.service",
+                base + ".limits.service", base + ".materials.service", base + ".scope.service");
+    }
+
+    /**
+     * AD-30 (Story 9.1): {@code administration} sees no content. Of the application's modules it may depend on
+     * {@code shared}, {@code accounts}, {@code audit} and, from Story 9.5, {@code limits} and {@code jobs}' counts only:
+     * never on {@code vault}, a module that holds a library, or another class of {@code jobs}.
+     */
+    static ArchRule administrationSeesNoContent(String base) {
+        String counts = base + ".jobs.service.JobCounts";
+        DescribedPredicate<JavaClass> allowed = resideInAnyPackage(base + ".administration..", base + ".shared..",
+                base + ".accounts..", base + ".audit..", base + ".limits..")
+                .or(DescribedPredicate.describe("the counts of jobs", used -> used.getName().equals(counts)
+                        || used.getName().startsWith(counts + "$")));
+        return noClasses().that().resideInAPackage(base + ".administration..").should()
+                .dependOnClassesThat(resideInAnyPackage(base + "..").and(DescribedPredicate.not(allowed)))
+                .because("no library content may reach an administrator (AD-30)");
+    }
+
+    @Test
+    void theAdministrationDependsOnSharedAccountsAuditLimitsAndTheCountsOfJobsOnly() {
+        JavaClasses application = new ClassFileImporter()
+                .withImportOption(ImportOption.Predefined.DO_NOT_INCLUDE_TESTS)
+                .importPackages(GmshieldApplication.class.getPackageName());
+
+        assertThat(application.contain(io.github.gmshield.administration.service.AuditReads.class)).isTrue();
+        assertThat(application.contain(io.github.gmshield.jobs.service.JobCounts.class)).isTrue();
+        administrationSeesNoContent(GmshieldApplication.class.getPackageName()).check(application);
+    }
+
+    @Test
+    void anAdministrationThatUsesTheVaultALibraryModuleOrAnotherClassOfJobsFails() {
+        JavaClasses fixtures = new ClassFileImporter().importPackages(FIXTURES + "administrators");
+
+        assertThatThrownBy(() -> administrationSeesNoContent(FIXTURES + "administrators").check(fixtures))
+                .isInstanceOf(AssertionError.class)
+                .hasMessageContaining("ReadsVault").hasMessageContaining("ReadsLibrary")
+                .hasMessageContaining("ReadsJobs.")
+                .satisfies(e -> assertThat(e.getMessage()).doesNotContain("ReadsAccounts", "ReadsJobCounts",
+                        "ReadsLimits"));
     }
 
     @Test

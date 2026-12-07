@@ -53,6 +53,20 @@ class JpaMaterialStore implements MaterialStore {
     }
 
     @Override
+    public void insertVersion(VersionRow row, UUID reprocessedFrom) {
+        EntityManager em = em();
+        em.persist(new MaterialVersionEntity(row, reprocessedFrom));
+        em.flush();
+    }
+
+    @Override
+    public Optional<UUID> reprocessedFrom(UUID id) {
+        // A projection, never the entity: a link the database cleared (its version deleted) reads as it is now.
+        return em().createQuery("select v.reprocessedFrom from MaterialVersion v where v.id = :id", UUID.class)
+                .setParameter("id", id).getResultList().stream().filter(java.util.Objects::nonNull).findFirst();
+    }
+
+    @Override
     public void insertMaterialSystem(MaterialSystemRow row) {
         EntityManager em = em();
         em.persist(new MaterialSystemEntity(row));
@@ -716,6 +730,14 @@ class JpaMaterialStore implements MaterialStore {
     }
 
     @Override
+    public List<PassageRow> passagesOnPages(UUID versionId, int firstPage, int lastPage) {
+        return em().createQuery("select p from Passage p where p.versionId = :version and p.page between :first and"
+                        + " :last order by p.ordinal", PassageEntity.class)
+                .setParameter("version", versionId).setParameter("first", firstPage).setParameter("last", lastPage)
+                .getResultList().stream().map(PassageEntity::row).toList();
+    }
+
+    @Override
     public List<PassageRow> passagesOnPage(UUID versionId, int page) {
         return em().createQuery("select p from Passage p where p.versionId = :version and p.page = :page"
                         + " order by p.ordinal", PassageEntity.class)
@@ -790,6 +812,13 @@ class JpaMaterialStore implements MaterialStore {
         return em().createQuery("select v from MaterialVersion v where v.state = 'ready' and (v.indexRecipe is null"
                         + " or v.indexRecipe <> :recipe) order by v.createdAt, v.id", MaterialVersionEntity.class)
                 .setParameter("recipe", recipe).getResultList().stream().map(MaterialVersionEntity::row).toList();
+    }
+
+    @Override
+    public List<VersionRow> indexedVersions() {
+        return em().createQuery("select v from MaterialVersion v where v.state in ('ready', 'superseded')"
+                        + " and v.indexRecipe is not null order by v.createdAt, v.id", MaterialVersionEntity.class)
+                .getResultList().stream().map(MaterialVersionEntity::row).toList();
     }
 
     @Override
@@ -894,6 +923,28 @@ class JpaMaterialStore implements MaterialStore {
     }
 
     @Override
+    public boolean markRecordsUnread(UUID jobId) {
+        Optional<IngestionStepEntity> step = em().createQuery("select s from IngestionStep s where s.jobId = :job"
+                + " and s.inputPassages = true", IngestionStepEntity.class).setParameter("job", jobId).getResultList()
+                .stream().findFirst();
+        step.ifPresent(entity -> {
+            entity.unread(true);
+            em().flush();
+        });
+        return step.isPresent();
+    }
+
+    @Override
+    public int clearRecordsUnread(UUID versionId) {
+        List<IngestionStepEntity> found = em().createQuery("select s from IngestionStep s where s.versionId = :version"
+                + " and s.recordsUnread = true", IngestionStepEntity.class).setParameter("version", versionId)
+                .getResultList();
+        found.forEach(entity -> entity.unread(false));
+        em().flush();
+        return found.size();
+    }
+
+    @Override
     public int deleteSteps(UUID versionId) {
         List<IngestionStepEntity> found = em().createQuery("select s from IngestionStep s where s.versionId = :version",
                 IngestionStepEntity.class).setParameter("version", versionId).getResultList();
@@ -915,6 +966,20 @@ class JpaMaterialStore implements MaterialStore {
     private Optional<MaterialVersionEntity> version(UUID id) {
         return em().createQuery("select v from MaterialVersion v where v.id = :id", MaterialVersionEntity.class)
                 .setParameter("id", id).getResultList().stream().findFirst();
+    }
+
+    @Override
+    public long storedBytes() {
+        return em().createQuery("select coalesce(sum(v.sizeBytes), 0L) from MaterialVersion v"
+                        + " where v.state not in ('uploading', 'discarded')"
+                        + " and (v.failureCode is null or v.failureCode <> 'ingestion.password_required')", Long.class)
+                .getSingleResult();
+    }
+
+    @Override
+    public List<UUID> uploadingVersions() {
+        return em().createQuery("select v.id from MaterialVersion v where v.state = 'uploading'", UUID.class)
+                .getResultList();
     }
 
     /** The shared, transaction-bound entity manager: each transaction (or each call outside one) has its own session. */

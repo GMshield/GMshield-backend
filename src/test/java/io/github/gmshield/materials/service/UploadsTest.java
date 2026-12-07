@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.github.gmshield.jobs.data.MutableClock;
 import io.github.gmshield.library.data.InMemoryLibraryStore;
 import io.github.gmshield.library.service.TestLibraries;
+import io.github.gmshield.limits.service.TestLimits;
 import io.github.gmshield.materials.data.InMemoryMaterialStore;
 import io.github.gmshield.materials.data.InMemoryUploadStorage;
 import io.github.gmshield.materials.data.MaterialRow;
@@ -64,6 +65,7 @@ class UploadsTest {
     private UploadSweep sweep;
     /** The ingestion starts the completions asked for: the version's id and the upload's. */
     private final List<UUID[]> started = new java.util.ArrayList<>();
+    private final List<UUID> rejected = new java.util.ArrayList<>();
 
     @BeforeEach
     void wire() {
@@ -75,7 +77,9 @@ class UploadsTest {
                 TestLibraries.library(new InMemoryLibraryStore(), vault,
                         beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class)),
                 beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class),
-                (version, upload) -> started.add(new UUID[] {version.id(), upload.id()}));
+                (version, upload) -> started.add(new UUID[] {version.id(), upload.id()}), TestMaterials.NO_RECORDS,
+                TestMaterials.NO_PROPOSALS, TestLimits.none(),
+                TestLimits.rejectedFiles(rejected::add));
         sweep = new UploadSweep(uploads, materials, service, beans.getBeanProvider(PlatformTransactionManager.class),
                 beans.getBeanProvider(Clock.class));
     }
@@ -141,6 +145,8 @@ class UploadsTest {
         assertThat(materials.materials).isEmpty();
         assertThat(files.fileExists(owner, id)).isFalse();
         assertThat(storedFiles()).isEmpty();
+        // Story 9.8: counted as a rejected file.
+        assertThat(rejected).containsExactly(row.versionId());
     }
 
     @Test
@@ -336,7 +342,8 @@ class UploadsTest {
                 beans.getBeanProvider(PlatformTransactionManager.class), beans.getBeanProvider(Clock.class),
                 (version, upload) -> {
                     throw new IllegalStateException("jobs down");
-                });
+                }, TestMaterials.NO_RECORDS, TestMaterials.NO_PROPOSALS, TestLimits.none(),
+                TestLimits.noEvents());
         byte[] content = pdf(MIB);
         UUID id = create(content.length, "book.pdf");
         patch(id, 0, content);
@@ -365,6 +372,8 @@ class UploadsTest {
         assertThat(files.fileExists(owner, id)).isFalse();
         assertThatThrownBy(() -> as(owner, () -> service.head(id))).satisfies(problem("request.not_found", 404));
         assertThat(started).isEmpty();
+        // Story 9.8: not a rejected file.
+        assertThat(rejected).isEmpty();
     }
 
     // --- expiry and removal ---

@@ -12,6 +12,7 @@ import io.github.gmshield.jobs.service.Jobs;
 import io.github.gmshield.jobs.service.Lane;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.service.SystemDeletion;
+import io.github.gmshield.limits.service.UsageLimits;
 import io.github.gmshield.scope.service.CampaignScopes;
 import io.github.gmshield.scope.service.Indexing;
 import io.github.gmshield.scope.service.IndexingFailure;
@@ -32,6 +33,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -42,6 +44,7 @@ import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import tools.jackson.databind.node.ObjectNode;
 
@@ -62,13 +65,18 @@ import tools.jackson.databind.node.ObjectNode;
  *       {@code request.invalid}, nothing recorded), on a campaign of the owner (else {@code request.not_found}). In one
  *       transaction: the conversation (Story 3.10: the one named, a new one of an area, or the campaign's latest
  *       {@code questions} one; made on its first question), the turn with the question
- *       encrypted, its language ({@link Languages}) and the campaign's stored scope settings frozen on it (Story 3.5,
+ *       encrypted, its count against the owner's limit of the day (Story 9.3, {@link UsageLimits#countQuestion}: past
+ *       it, {@code limit.questions} and nothing is recorded), its language ({@link Languages}) and the campaign's stored scope settings frozen on it (Story 3.5,
  *       {@link CampaignScopes#settings}: the switches and the materials off), and its
- *       {@code question.answer} job on the interactive lane.</li>
+ *       {@code question.answer} job, or {@code content.draft} for a draft (Story 5.3 part A), on the interactive
+ *       lane.</li>
  *   <li>{@link #turn} and {@link #eventsAfter}: a turn of the owner, and its stored events after a sequence, decrypted,
  *       in order.</li>
  *   <li>{@link #references} (Story 2.5): a turn's stored source references, decrypted, by number, each marked
- *       {@code removed} as of now when its source is removed ({@link Scopes#removedVersions}).</li>
+ *       {@code removed} as of now when its source is removed ({@link Scopes#removedVersions}); from Story 4.3 part C
+ *       a record's reference with the record's name and fields as stored, never read from the record again; from
+ *       Story 5.2 part B an artifact's reference is {@code removed} when its artifact is deleting or gone
+ *       ({@link Scopes#removedArtifacts}).</li>
  *   <li>{@link #stop} (Story 2.6): the GM's stop of a turn of the owner (else {@code request.not_found}), in one
  *       transaction that first locks the turn's job row, the lock its batches and its outcome take: a {@code waiting}
  *       or {@code offered} job is cancelled, a {@code running} one keeps its claim (so the worker can still post usage
@@ -123,6 +131,32 @@ import tools.jackson.databind.node.ObjectNode;
  *       (their bookmark is kept, so an undo lists them again), turns of deleting conversations, and campaigns that are
  *       archived or being deleted. A bookmark gives an answer no standing as a source: {@link #history}, the scope
  *       and retrieval never read it. {@link #turns} says whether each turn is saved.</li>
+ *   <li>Story 5.3 part A, drafts. A turn has a {@link TurnKind kind}: a question, or a draft the GM asked for in the
+ *       {@code questions} area ({@link #ask(UUID, String, UUID, Area, TurnKind)}), written by a {@link DraftJobs} job
+ *       from the same sources. A draft is an answer like any other: it is stopped, dismissed, bookmarked, read in
+ *       {@link #turns} (with its kind) and sent in the {@link #history} of later turns, and it is never a source.</li>
+ *   <li>Story 5.3 part B, the draft's proposal. A finished draft may have a {@link Proposal} (a suggested name and
+ *       record type), which {@link DraftJobs} stores with the turn (the name encrypted, binding
+ *       {@code turn}/{@code proposal_name}) before its {@code done}. The {@link Ending} read for the stream
+ *       ({@link #ending}) and for {@link #turns} carries it, and {@code done} shows it only when the turn is neither
+ *       stopped nor silent ({@link TurnEvents#doneData}). Nothing is written to the library.</li>
+ *   <li>Story 5.4 part A, saving a draft. A draft turn that is done and neither stopped nor silent (the
+ *       {@link #bookmark} rule, plus its kind) is offered for saving; nothing else ever is. Its {@link Saving save state}
+ *       is worked out when it is read ({@link #turns}): {@code saved} while the artifact it was saved as is live in its
+ *       campaign ({@link Scopes#removedArtifacts}), {@code declined} once the GM declined it or that artifact is
+ *       deleting or gone, {@code offered} otherwise. {@link #saveable} reads what the {@code artifacts} module saves
+ *       (the conversation, its campaign, the draft's text joined from its stored deltas and its references with their
+ *       versions and materials), or refuses with {@code conversation.turn_not_saveable} or
+ *       {@code conversation.turn_saved}; {@link #markSaved} records the save in the caller's transaction, or refuses
+ *       with {@code conversation.turn_saved} (409) so that transaction rolls back. {@link #declineSave} ("Agora não")
+ *       and {@link #reopenSave} ("Salvar como artefato") are safe to repeat, and refuse a turn that is not offered or
+ *       is saved. None changes the turn's events: the conversation keeps the agent's text. Every refusal and
+ *       {@code request.not_found} is as {@link #bookmark}'s.</li>
+ *   <li>Story 5.4 part B, a conversation's saved artifacts. {@link #deletion} also lists the live artifacts saved from
+ *       the conversation, read through the {@link ConversationArtifacts} port the {@code artifacts} module implements
+ *       (this module never depends on that one), and {@link #delete(UUID, Set)} takes the ticked ones with the
+ *       conversation in one transaction: a conversation not found deletes none of them. {@link #ready} tells which
+ *       conversations are {@code ready}, so an artifact never links to a deleting one.</li>
  * </ul>
  *
  * Lines carry ids and counts, never a question or an answer's text.
@@ -132,6 +166,9 @@ public class Conversations {
 
     static final String TURN = "turn";
     static final String FIELD_QUESTION = "question";
+    static final String FIELD_PROPOSAL_NAME = "proposal_name";
+    static final String FIELD_PARTY_SIZE = "party_size";
+    static final String FIELD_PARTY_LEVEL = "party_level";
     static final String BATCH = "turn_event_batch";
     static final String FIELD_PAYLOAD = "payload";
     private static final Logger log = LoggerFactory.getLogger(Conversations.class);
@@ -163,26 +200,31 @@ public class Conversations {
     private final Scopes scopes;
     private final CampaignScopes campaignScopes;
     private final Jobs jobs;
+    private final UsageLimits limits;
     private final Vault vault;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final ObjectProvider<AnswerJobs> answers;
     private final ObjectProvider<SystemDeletion> deletions;
+    private final ObjectProvider<ConversationArtifacts> savedArtifacts;
     private final Clock clock;
 
     Conversations(ConversationStore store, TurnReferenceStore referenceStore, Library library, Scopes scopes,
-                  CampaignScopes campaignScopes, Jobs jobs, Vault vault,
+                  CampaignScopes campaignScopes, Jobs jobs, UsageLimits limits, Vault vault,
                   ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<AnswerJobs> answers,
-                  ObjectProvider<SystemDeletion> deletions, ObjectProvider<Clock> clock) {
+                  ObjectProvider<SystemDeletion> deletions, ObjectProvider<ConversationArtifacts> savedArtifacts,
+                  ObjectProvider<Clock> clock) {
         this.store = store;
         this.referenceStore = referenceStore;
         this.library = library;
         this.scopes = scopes;
         this.campaignScopes = campaignScopes;
         this.jobs = jobs;
+        this.limits = limits;
         this.vault = vault;
         this.transactions = transactions;
         this.answers = answers;
         this.deletions = deletions;
+        this.savedArtifacts = savedArtifacts;
         this.clock = clock.getIfAvailable(Clock::systemUTC);
     }
 
@@ -197,23 +239,94 @@ public class Conversations {
     public record OfCampaign(UUID id, long questions) {
     }
 
+    /**
+     * What goes with a conversation if it is deleted (Story 3.10 part B): how many questions it shows, and (Story 5.4
+     * part B) its live saved artifacts, oldest first, which its delete may take.
+     */
+    public record Deletion(long questions, List<ConversationArtifacts.SavedArtifact> artifacts) {
+        public Deletion {
+            artifacts = List.copyOf(artifacts);
+        }
+    }
+
     /** A recorded turn: its id, its conversation and its language (null when unsure). */
     public record Asked(UUID turnId, UUID conversationId, String language) {
     }
 
     /**
      * What a turn's {@code done} event says beside {@code stopped} (Story 3.8): its source references, its frozen
-     * model-knowledge switch, and whether a {@code model} tier event was stored with it.
+     * model-knowledge switch, and whether a {@code model} tier event was stored with it. From Story 5.3 part B, a
+     * draft's stored proposal, decrypted (null when it has none).
      */
-    public record Ending(List<TurnReference> references, boolean modelKnowledge, boolean modelTier) {
+    public record Ending(List<TurnReference> references, boolean modelKnowledge, boolean modelTier,
+                         Proposal proposal) {
 
         public Ending {
             references = List.copyOf(references);
         }
     }
 
+    /**
+     * A finished draft's proposal (Story 5.3 part B): its suggested name and record type key (null for none).
+     * {@code toString} names the type only when it is core, never the name.
+     */
+    public record Proposal(String name, String recordType) {
+        @Override
+        public String toString() {
+            return "Proposal[recordType=" + Scopes.loggedType(recordType) + "]";
+        }
+    }
+
     /** A turn of the owner: its id and its language. */
     public record Turn(UUID id, UUID conversationId, String language) {
+    }
+
+    /** Where an offered draft's save card stands (Story 5.4 part A). */
+    public enum SaveState {
+        OFFERED("offered"), DECLINED("declined"), SAVED("saved");
+
+        private final String word;
+
+        SaveState(String word) {
+            this.word = word;
+        }
+
+        /** Its word, as the API has it. */
+        public String word() {
+            return word;
+        }
+    }
+
+    /** An offered draft's save state (Story 5.4 part A), and the artifact it was saved as (only when saved). */
+    public record Saving(SaveState state, UUID artifactId) {
+    }
+
+    /**
+     * One source reference of a draft as a save copies it (Story 5.4 part A): the reference, decrypted, and the
+     * version and material it names (null for an artifact's). {@code toString} names the number only.
+     */
+    public record SavedSource(UUID versionId, UUID materialId, TurnReference reference) {
+        @Override
+        public String toString() {
+            return "SavedSource[number=" + reference.number() + "]";
+        }
+    }
+
+    /**
+     * What a save of the owner's offered draft reads (Story 5.4 part A): its turn, conversation and campaign, the draft's
+     * text (its joined deltas, as Markdown), its references by number, and the artifact its save state names (null when
+     * never saved; else one deleted since). {@code toString} names ids and counts only.
+     */
+    public record Saveable(UUID turnId, UUID conversationId, UUID campaignId, String draft, List<SavedSource> sources,
+                           UUID savedRecordId) {
+        public Saveable {
+            sources = List.copyOf(sources);
+        }
+
+        @Override
+        public String toString() {
+            return "Saveable[turnId=" + turnId + ", sources=" + sources.size() + "]";
+        }
     }
 
     /**
@@ -245,10 +358,12 @@ public class Conversations {
 
     /**
      * A stored turn (Story 3.10): its question and language, when it was asked, and its stored events in order, each
-     * with its data as the stream sends it ({@code done}'s built now from its references).
+     * with its data as the stream sends it ({@code done}'s built now from its references); from Story 5.3 part A, its
+     * kind; from Story 5.4 part A, its save state (null unless it is an offered draft); from Story 7.3, whether the
+     * party frozen with it holds a size or a level ({@code partySet}: false for a turn asked before Story 7.1).
      */
     public record StoredTurn(UUID id, String question, String language, Instant createdAt, List<StoredEvent> events,
-                             boolean bookmarked) {
+                             boolean bookmarked, TurnKind kind, Saving saving, boolean partySet) {
         public StoredTurn {
             events = List.copyOf(events);
         }
@@ -327,44 +442,72 @@ public class Conversations {
      * has none). The conversation's last question moves to now.
      */
     public Asked ask(UUID campaignId, String question, UUID conversationId, Area area) {
+        return ask(campaignId, question, conversationId, area, TurnKind.QUESTION);
+    }
+
+    /**
+     * Records a turn of {@code kind} on the owner's campaign, as {@link #ask(UUID, String, UUID, Area)} says (Story 5.3
+     * part A): a {@link TurnKind#DRAFT draft} gets a {@value DraftJobs#KIND} job instead of a {@value AnswerJobs#KIND}
+     * one, and only in the {@code questions} area: a draft whose {@code area}, or whose conversation's area, is another
+     * is {@code request.invalid} with the field {@code kind}, and nothing is recorded.
+     */
+    public Asked ask(UUID campaignId, String question, UUID conversationId, Area area, TurnKind kind) {
         if (question == null || question.isBlank()
                 || question.codePointCount(0, question.length()) > Scopes.MAX_QUESTION) {
             throw ConversationProblems.invalid();
         }
+        TurnKind asked = kind == null ? TurnKind.QUESTION : kind;
+        if (asked == TurnKind.DRAFT && area != null && area != Area.QUESTIONS) {
+            throw ConversationProblems.kindInvalid();
+        }
         UUID owner = OwnerContext.require();
         String language = Languages.detect(question);
-        Asked asked = writing(() -> {
-            if (campaignId == null || library.campaign(campaignId).isEmpty()) {
+        return writing(() -> {
+            Library.Campaign campaign = campaignId == null ? null : library.campaign(campaignId).orElse(null);
+            if (campaign == null) {
                 throw ConversationProblems.notFound();
             }
             Instant now = now();
-            ConversationRow conversation = conversationFor(owner, campaignId, conversationId, area, now);
+            ConversationRow conversation = conversationFor(owner, campaignId, conversationId, area, asked, now);
+            // Story 9.3: counted here, or refused with nothing recorded. After the conversation's lock (UsageLimits).
+            limits.countQuestion(owner);
             UUID turnId = Ids.newId();
             ScopeSettings settings = campaignScopes.settings(campaignId);
-            JobRef job = jobs.create(AnswerJobs.KIND, Lane.INTERACTIVE, created -> store.insertTurn(new TurnRow(turnId,
+            // Story 7.1: the campaign's party, frozen with the turn, so a change applies from the next question.
+            byte[] partySize = encryptParty(FIELD_PARTY_SIZE, turnId, owner, campaign.partySize());
+            byte[] partyLevel = encryptParty(FIELD_PARTY_LEVEL, turnId, owner, campaign.partyLevel());
+            JobRef job = jobs.create(asked.jobKind(), Lane.INTERACTIVE, created -> store.insertTurn(new TurnRow(turnId,
                     owner, conversation.id(), created.id(), vault.encryptText(question(turnId, owner), question),
                     language, settings.campaignTier(), settings.systemTier(), settings.otherTier(),
-                    settings.modelKnowledge(), settings.materialsOff(), now, null, null, null)));
+                    settings.modelKnowledge(), settings.materialsOff(), now, null, null, null, asked.word(), null,
+                    null, null, null, partySize, partyLevel)));
             log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
                     .addKeyValue("conversationId", conversation.id()).addKeyValue("area", conversation.area())
-                    .addKeyValue("turnId", turnId)
+                    .addKeyValue("turnId", turnId).addKeyValue("kind", asked.word())
                     .addKeyValue("jobId", job.id()).addKeyValue("language", language == null ? "unsure" : language)
                     .addKeyValue("otherTier", settings.otherTier())
                     .addKeyValue("materialsOff", settings.materialsOff().size())
+                    .addKeyValue("partySize", partySize != null).addKeyValue("partyLevel", partyLevel != null)
                     .addKeyValue("questionLength", question.codePointCount(0, question.length()))
                     .log("conversation.turn_recorded");
             return new Asked(turnId, conversation.id(), language);
         });
-        return asked;
     }
 
-    /** The conversation a question goes to, as {@link #ask} says: continued (its last question now) or made now. */
-    private ConversationRow conversationFor(UUID owner, UUID campaignId, UUID conversationId, Area area, Instant now) {
+    /**
+     * The conversation a question goes to, as {@link #ask} says: continued (its last question now) or made now. A
+     * draft continues only a {@code questions} conversation (Story 5.3 part A); this is checked before anything changes.
+     */
+    private ConversationRow conversationFor(UUID owner, UUID campaignId, UUID conversationId, Area area, TurnKind kind,
+                                            Instant now) {
         if (conversationId != null) {
             ConversationRow found = store.findConversation(conversationId)
                     .filter(row -> row.campaignId().equals(campaignId)).orElseThrow(ConversationProblems::notFound);
             if (area != null && !area.word().equals(found.area())) {
                 throw ConversationProblems.invalid();
+            }
+            if (kind == TurnKind.DRAFT && !ConversationRow.QUESTIONS.equals(found.area())) {
+                throw ConversationProblems.kindInvalid();
             }
             store.markAsked(found.id(), now);
             return found;
@@ -419,8 +562,43 @@ public class Conversations {
      * language and stored events as the stream sends them; empty for a conversation that is not the owner's.
      */
     public Optional<List<StoredTurn>> turns(UUID id) {
-        return reading(() -> visible(id).map(conversation -> store.newestTurns(conversation.id(), MAX_TURNS).stream()
-                .map(this::stored).toList()));
+        return reading(() -> visible(id).map(conversation -> {
+            List<TurnRow> rows = store.newestTurns(conversation.id(), MAX_TURNS);
+            // Story 5.4 part A: one look-up of the saved drafts' artifacts.
+            Set<UUID> gone = scopes.removedArtifacts(conversation.campaignId(), rows.stream()
+                    .map(TurnRow::savedRecordId).filter(Objects::nonNull).collect(Collectors.toUnmodifiableSet()));
+            return rows.stream().map(row -> stored(row, gone)).toList();
+        }));
+    }
+
+    /**
+     * A stored turn of a conversation's whole history (Story 8.6 part B), whether the GM dismissed it, and (Story 8.6
+     * part C) when the GM saved its answer ({@code turn.bookmarked_at}; null while it is not saved).
+     */
+    public record HistoryTurn(StoredTurn turn, boolean dismissed, Instant savedAt) {
+        @Override
+        public String toString() {
+            return "HistoryTurn[turn=" + turn + ", dismissed=" + dismissed + ", saved=" + (savedAt != null) + "]";
+        }
+    }
+
+    /**
+     * One page of every turn of the owner's conversation (Story 8.6 part B: the data export, which {@link #turns} caps at
+     * {@value #MAX_TURNS}), oldest first, dismissed ones included and marked: the first {@code offset} skipped, at most
+     * {@code limit} (1 to {@value #MAX_LIMIT}); each as {@link #turns} answers it. Empty for a conversation that is not
+     * the owner's.
+     */
+    public Optional<List<HistoryTurn>> turnPage(UUID id, int offset, int limit) {
+        if (limit < 1 || limit > MAX_LIMIT || offset < 0) {
+            throw new IllegalArgumentException("conversations.page_invalid");
+        }
+        return reading(() -> visible(id).map(conversation -> {
+            List<TurnRow> rows = store.turnPage(conversation.id(), offset, limit);
+            Set<UUID> gone = scopes.removedArtifacts(conversation.campaignId(), rows.stream()
+                    .map(TurnRow::savedRecordId).filter(Objects::nonNull).collect(Collectors.toUnmodifiableSet()));
+            return rows.stream().map(row -> new HistoryTurn(stored(row, gone), row.dismissedAt() != null,
+                    row.bookmarkedAt())).toList();
+        }));
     }
 
     /**
@@ -452,26 +630,67 @@ public class Conversations {
     }
 
     /**
-     * What goes with the owner's conversation if it is deleted (Story 3.10 part B): how many questions it holds; empty
-     * for a conversation that is not the owner's (a deleting one included).
+     * What goes with the owner's conversation if it is deleted (Story 3.10 part B): how many questions it holds, and
+     * (Story 5.4 part B) the live artifacts saved from it, oldest first ({@link ConversationArtifacts#saved}), which its
+     * delete may take; empty for a conversation that is not the owner's (a deleting one included).
      */
-    public Optional<Long> deletion(UUID id) {
-        return reading(() -> visible(id).map(row -> store.turnCount(row.id())));
+    public Optional<Deletion> deletion(UUID id) {
+        return reading(() -> visible(id).map(row -> new Deletion(store.turnCount(row.id()),
+                savedArtifacts.getObject().saved(row.id()))));
     }
 
     /**
-     * Deletes the owner's conversation (Story 3.10 part B), as the class says: true when its deletion was recorded now;
-     * false (nothing changes) for a conversation that is not the owner's, a deleting one included.
+     * Deletes the owner's conversation (Story 3.10 part B), as the class says, keeping every artifact saved from it:
+     * {@link #delete(UUID, Set)} with none ticked.
      */
     public boolean delete(UUID id) {
+        return delete(id, Set.of());
+    }
+
+    /**
+     * Deletes the owner's conversation (Story 3.10 part B), as the class says, with (Story 5.4 part B) the artifacts
+     * saved from it among {@code artifactIds}: in one transaction, the conversation's deletion is recorded
+     * ({@link SystemDeletion#deleteConversation}), then each id that is one of its live saved artifacts starts its
+     * recorded deletion ({@link ConversationArtifacts#deleteSaved}; any other id is ignored). True when it was recorded now;
+     * false (nothing changes, those artifacts' deletions roll back too) for a conversation that is not the owner's, a
+     * deleting one included.
+     */
+    public boolean delete(UUID id, Set<UUID> artifactIds) {
         UUID owner = OwnerContext.require();
-        if (reading(() -> visible(id)).isEmpty()) {
-            return false;
+        Set<UUID> ticked = Set.copyOf(artifactIds);
+        Boolean recorded = new TransactionTemplate(transactions.getObject()).execute(status -> {
+            Optional<ConversationRow> found = visible(id);
+            if (found.isEmpty()) {
+                return false;
+            }
+            ConversationRow row = found.get();
+            if (!deletions.getObject().deleteConversation(row.id())) {
+                // Recorded already (another tab's delete won): not found, and no artifact is touched.
+                status.setRollbackOnly();
+                return false;
+            }
+            // In the same transaction: an artifact deletion that fails rolls the conversation's back too.
+            savedArtifacts.getObject().deleteSaved(row.campaignId(), row.id(), ticked);
+            return true;
+        });
+        boolean started = Boolean.TRUE.equals(recorded);
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("conversationId", id).addKeyValue("recorded", started)
+                .addKeyValue("artifactsTicked", ticked.size()).log("conversation.delete");
+        return started;
+    }
+
+    /**
+     * Which of these ids are the owner's {@code ready} conversations (Story 5.4 part B: an artifact links to the
+     * conversation it was saved from only then); one that is deleting, gone, of a campaign not readable, another
+     * owner's or unknown is left out.
+     */
+    public Set<UUID> ready(Set<UUID> ids) {
+        OwnerContext.require();
+        if (ids.isEmpty()) {
+            return Set.of();
         }
-        boolean recorded = deletions.getObject().deleteConversation(id);
-        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("conversationId", id).addKeyValue("recorded", recorded)
-                .log("conversation.delete");
-        return recorded;
+        return reading(() -> ids.stream().filter(Objects::nonNull).filter(id -> visible(id).isPresent())
+                .collect(Collectors.toUnmodifiableSet()));
     }
 
     /**
@@ -533,19 +752,47 @@ public class Conversations {
                 row.version());
     }
 
-    /** A stored turn with its events as the stream sends them; a {@code done}'s data built now (Story 2.5). */
-    private StoredTurn stored(TurnRow row) {
+    /**
+     * A stored turn with its events as the stream sends them; a {@code done}'s data built now (Story 2.5). {@code gone}
+     * holds the saved drafts' artifacts that are deleting or gone (Story 5.4 part A).
+     */
+    private StoredTurn stored(TurnRow row, Set<UUID> gone) {
         List<TurnEvent> events = storedEvents(row.id(), 0);
+        List<TurnReference> references = references(row.id());
         List<StoredEvent> stored = new ArrayList<>();
         for (TurnEvent event : events) {
             ObjectNode data = TurnEvent.DONE.equals(event.type())
-                    ? TurnEvents.doneData(new Ending(references(row.id()), row.modelKnowledge(), row.modelKnowledge()
-                            && events.stream().anyMatch(Conversations::modelTier)), event.stopped())
+                    ? TurnEvents.doneData(new Ending(references, row.modelKnowledge(), row.modelKnowledge()
+                            && events.stream().anyMatch(Conversations::modelTier), proposal(row)), event.stopped())
                     : TurnEvents.data(event);
             stored.add(new StoredEvent(event.sequence(), event.type(), data));
         }
         return new StoredTurn(row.id(), vault.decryptText(question(row.id(), row.ownerId()), row.question()),
-                row.language(), row.createdAt(), stored, row.bookmarkedAt() != null);
+                row.language(), row.createdAt(), stored, row.bookmarkedAt() != null,
+                TurnKind.of(row.kind()).orElse(TurnKind.QUESTION),
+                offered(row, events, references) ? saving(row, gone) : null,
+                row.partySize() != null || row.partyLevel() != null);
+    }
+
+    /**
+     * The save state of an offered draft (Story 5.4 part A), as the class says; {@code gone} holds the artifacts that
+     * are deleting or gone among those it may name.
+     */
+    private static Saving saving(TurnRow row, Set<UUID> gone) {
+        UUID saved = row.savedRecordId();
+        if (saved != null && !gone.contains(saved)) {
+            return new Saving(SaveState.SAVED, saved);
+        }
+        if (saved != null || row.saveDeclinedAt() != null) {
+            return new Saving(SaveState.DECLINED, null);
+        }
+        return new Saving(SaveState.OFFERED, null);
+    }
+
+    /** The turn's stored proposal, its name decrypted (Story 5.3 part B); null when it has none. */
+    private Proposal proposal(TurnRow row) {
+        return row.proposed() ? new Proposal(vault.decryptText(proposalName(row.id(), row.ownerId()),
+                row.proposalName()), row.proposalType()) : null;
     }
 
     private static boolean modelTier(TurnEvent event) {
@@ -721,12 +968,120 @@ public class Conversations {
         if (turn.stoppedAt() != null) {
             return false;
         }
-        List<TurnEvent> events = storedEvents(turn.id(), 0);
-        if (events.isEmpty() || !TurnEvent.DONE.equals(events.getLast().type()) || events.getLast().stopped()) {
+        return done(turn, storedEvents(turn.id(), 0), references(turn.id()));
+    }
+
+    /** {@link #done(TurnRow)}, given the turn's stored events and references. */
+    private static boolean done(TurnRow turn, List<TurnEvent> events, List<TurnReference> references) {
+        if (turn.stoppedAt() != null || events.isEmpty() || !TurnEvent.DONE.equals(events.getLast().type())
+                || events.getLast().stopped()) {
             return false;
         }
-        return !references(turn.id()).isEmpty()
-                || turn.modelKnowledge() && events.stream().anyMatch(Conversations::modelTier);
+        return !references.isEmpty() || turn.modelKnowledge() && events.stream().anyMatch(Conversations::modelTier);
+    }
+
+    /**
+     * Whether the turn is offered for saving (Story 5.4 part A): a {@link TurnKind#DRAFT draft} that is {@link #done}
+     * (not stopped, not silent), given its stored events and references.
+     */
+    private static boolean offered(TurnRow turn, List<TurnEvent> events, List<TurnReference> references) {
+        return TurnRow.DRAFT.equals(turn.kind()) && done(turn, events, references);
+    }
+
+    /**
+     * What a save of the owner's turn reads (Story 5.4 part A), as the class says, in the caller's transaction or a read
+     * of its own: {@code request.not_found} for a turn that is not the owner's or is of a deleting conversation;
+     * {@code conversation.turn_not_saveable} for one that is not offered; {@code conversation.turn_saved} for one saved
+     * as a live artifact.
+     */
+    public Saveable saveable(UUID turnId) {
+        return reading(() -> {
+            Offered offered = offeredDraft(turnId);
+            if (offered.saving().state() == SaveState.SAVED) {
+                throw ConversationProblems.turnSaved();
+            }
+            TurnRow turn = offered.turn();
+            Map<Integer, TurnReferenceRow> rows = new HashMap<>();
+            referenceStore.references(turn.id()).forEach(row -> rows.put(row.number(), row));
+            List<SavedSource> sources = offered.references().stream().map(reference -> {
+                TurnReferenceRow row = rows.get(reference.number());
+                return new SavedSource(row == null ? null : row.versionId(), row == null ? null : row.materialId(),
+                        reference);
+            }).toList();
+            return new Saveable(turn.id(), turn.conversationId(), offered.campaignId(), answerText(offered.events()),
+                    sources, turn.savedRecordId());
+        });
+    }
+
+    /**
+     * Records the save of the owner's draft read by {@link #saveable} as the artifact {@code recordId} (Story 5.4 part
+     * A), in the caller's transaction, which must exist; {@code conversation.turn_saved} (409) when another save got
+     * there first, so the caller's transaction rolls back.
+     */
+    public void markSaved(Saveable saveable, UUID recordId) {
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("conversations.transaction_required");
+        }
+        OwnerContext.require();
+        if (!store.markSaved(saveable.turnId(), saveable.savedRecordId(), recordId, now())) {
+            throw ConversationProblems.turnSaved();
+        }
+    }
+
+    /** Declines the save of the owner's offered draft (Story 5.4 part A, "Agora não"), as the class says. */
+    public void declineSave(UUID turnId) {
+        UUID owner = OwnerContext.require();
+        boolean changed = writing(() -> {
+            Offered offered = offeredDraft(turnId);
+            return switch (offered.saving().state()) {
+                case SAVED -> throw ConversationProblems.turnSaved();
+                case DECLINED -> false;
+                case OFFERED -> store.markSaveDeclined(offered.turn().id(), now());
+            };
+        });
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("turnId", turnId).addKeyValue("changed", changed)
+                .log("conversation.save_declined");
+    }
+
+    /** Offers the owner's declined draft for saving again (Story 5.4 part A, "Salvar como artefato"), as the class says. */
+    public void reopenSave(UUID turnId) {
+        UUID owner = OwnerContext.require();
+        boolean changed = writing(() -> {
+            Offered offered = offeredDraft(turnId);
+            return switch (offered.saving().state()) {
+                case SAVED -> throw ConversationProblems.turnSaved();
+                case OFFERED -> false;
+                // A saved artifact deleted since is let go, so a new save may follow.
+                case DECLINED -> store.clearSaveDeclined(offered.turn().id(), offered.turn().savedRecordId());
+            };
+        });
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("turnId", turnId).addKeyValue("changed", changed)
+                .log("conversation.save_reopened");
+    }
+
+    /** An offered draft as read now: its row, campaign, events, references and save state. */
+    private record Offered(TurnRow turn, UUID campaignId, List<TurnEvent> events, List<TurnReference> references,
+                           Saving saving) {
+    }
+
+    /**
+     * The owner's offered draft (Story 5.4 part A), in the caller's transaction: {@code request.not_found} for a turn
+     * that is not the owner's or is of a deleting conversation, {@code conversation.turn_not_saveable} for one that is
+     * not offered. A done draft never runs again, so no lock is needed: one seen done stays done.
+     */
+    private Offered offeredDraft(UUID turnId) {
+        TurnRow turn = (turnId == null ? Optional.<TurnRow>empty() : shown(turnId))
+                .orElseThrow(ConversationProblems::notFound);
+        ConversationRow conversation = store.findConversation(turn.conversationId())
+                .orElseThrow(ConversationProblems::notFound);
+        List<TurnEvent> events = storedEvents(turn.id(), 0);
+        List<TurnReference> references = references(turn.id());
+        if (!offered(turn, events, references)) {
+            throw ConversationProblems.turnNotSaveable();
+        }
+        Set<UUID> gone = turn.savedRecordId() == null ? Set.of()
+                : scopes.removedArtifacts(conversation.campaignId(), Set.of(turn.savedRecordId()));
+        return new Offered(turn, conversation.campaignId(), events, references, saving(turn, gone));
     }
 
     /** Whether the turn has ended (Story 3.11): stopped, or its last stored event is {@code done} or {@code error}. */
@@ -772,26 +1127,61 @@ public class Conversations {
                 return List.<TurnReference>of();
             }
             Set<UUID> removed = scopes.removedVersions(rows.stream().map(TurnReferenceRow::versionId)
-                    .collect(Collectors.toUnmodifiableSet()));
-            return rows.stream().map(row -> new TurnReference(row.number(),
+                    .filter(Objects::nonNull).collect(Collectors.toUnmodifiableSet()));
+            Set<UUID> removedArtifacts = removedArtifacts(turnId, rows);
+            return rows.stream().map(row -> row.artifact()
+                    // Story 5.1 part B: an artifact's reference has no place; from Story 5.2 part B it is removed once
+                    // its artifact is deleting or gone.
+                    ? new TurnReference(row.number(), null, List.of(), 0, List.of(),
+                    removedArtifacts.contains(row.record().recordId()), row.tier(), cited(row))
+                    : new TurnReference(row.number(),
                     vault.decryptText(TurnReferences.materialName(row.id(), row.ownerId()), row.materialName()),
                     TurnReferences.path(vault.decrypt(TurnReferences.sectionPath(row.id(), row.ownerId()),
                             row.sectionPath())),
-                    row.page(), row.passageIds(), removed.contains(row.versionId()), row.tier())).toList();
+                    row.page(), row.passageIds(), removed.contains(row.versionId()), row.tier(), cited(row)))
+                    .toList();
         });
     }
 
     /**
+     * Which artifacts the turn's artifact references name are removed (Story 5.2 part B): deleting or gone, worked out
+     * now through the scope; none when no reference names an artifact. Runs in the caller's read transaction.
+     */
+    private Set<UUID> removedArtifacts(UUID turnId, List<TurnReferenceRow> rows) {
+        Set<UUID> ids = rows.stream().filter(TurnReferenceRow::artifact).map(row -> row.record().recordId())
+                .collect(Collectors.toUnmodifiableSet());
+        if (ids.isEmpty()) {
+            return Set.of();
+        }
+        UUID campaignId = store.findTurn(turnId)
+                .flatMap(turn -> store.findConversationAnyState(turn.conversationId()))
+                .map(ConversationRow::campaignId).orElse(null);
+        return scopes.removedArtifacts(campaignId, ids);
+    }
+
+    /** The record a stored reference names (Story 4.3 part C), decrypted; null for a passage place's reference. */
+    private TurnReference.Cited cited(TurnReferenceRow row) {
+        TurnReferenceRow.Recorded record = row.record();
+        if (record == null) {
+            return null;
+        }
+        return new TurnReference.Cited(record.recordId(), record.recordType(),
+                vault.decryptText(TurnReferences.recordName(row.id(), row.ownerId()), record.name()),
+                TurnReferences.fields(vault.decrypt(TurnReferences.recordFields(row.id(), row.ownerId()),
+                        record.fields())), record.artifactVersion());
+    }
+
+    /**
      * The owner's turn's {@link Ending}: its references ({@link #references}), the model-knowledge switch frozen with
-     * it (false for an unknown turn or another owner's), and whether one of its stored events is a {@code model} tier
-     * marker.
+     * it (false for an unknown turn or another owner's), whether one of its stored events is a {@code model} tier
+     * marker, and (Story 5.3 part B) its stored proposal.
      */
     public Ending ending(UUID turnId) {
         return reading(() -> {
-            boolean modelKnowledge = turnId != null && store.findTurn(turnId).map(TurnRow::modelKnowledge)
-                    .orElse(false);
+            Optional<TurnRow> row = turnId == null ? Optional.empty() : store.findTurn(turnId);
+            boolean modelKnowledge = row.map(TurnRow::modelKnowledge).orElse(false);
             boolean modelTier = modelKnowledge && storedEvents(turnId, 0).stream().anyMatch(Conversations::modelTier);
-            return new Ending(references(turnId), modelKnowledge, modelTier);
+            return new Ending(references(turnId), modelKnowledge, modelTier, row.map(this::proposal).orElse(null));
         });
     }
 
@@ -835,12 +1225,31 @@ public class Conversations {
         return store.findTurn(turnId).flatMap(turn -> store.findConversation(turn.conversationId()))
                 .filter(conversation -> library.campaign(conversation.campaignId()).isPresent())
                 .flatMap(conversation -> referenceStore.references(turnId).stream()
-                        .filter(row -> row.number() == number).findFirst()
+                        // Story 5.1 part B: an artifact's reference has no page or picture.
+                        .filter(row -> row.number() == number && !row.artifact()).findFirst()
                         .map(row -> new Cited(conversation.campaignId(), row.materialId(), row.versionId())));
+    }
+
+    /** A frozen party value (Story 7.1), encrypted as its decimal text under its turn binding; null stays null. */
+    private byte[] encryptParty(String field, UUID turnId, UUID owner, Integer value) {
+        return value == null ? null : vault.encryptText(party(field, turnId, owner), value.toString());
+    }
+
+    /**
+     * The binding of a party value frozen on a turn (Story 7.1, {@code turn.party_size} or {@code turn.party_level}):
+     * {@code field} is {@value #FIELD_PARTY_SIZE} or {@value #FIELD_PARTY_LEVEL}.
+     */
+    static Binding party(String field, UUID turnId, UUID owner) {
+        return new Binding(TURN, field, turnId, owner);
     }
 
     static Binding question(UUID turnId, UUID owner) {
         return new Binding(TURN, FIELD_QUESTION, turnId, owner);
+    }
+
+    /** The binding of a draft's proposed name (Story 5.3 part B, {@code turn.proposal_name}). */
+    static Binding proposalName(UUID turnId, UUID owner) {
+        return new Binding(TURN, FIELD_PROPOSAL_NAME, turnId, owner);
     }
 
     static Binding name(UUID conversationId, UUID owner) {

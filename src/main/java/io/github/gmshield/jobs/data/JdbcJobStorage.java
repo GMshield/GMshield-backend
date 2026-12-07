@@ -200,6 +200,17 @@ class JdbcJobStorage implements JobStorage {
         }
 
         @Override
+        public boolean endedSince(Collection<UUID> ids, UUID owner, Instant since) {
+            if (ids.isEmpty()) {
+                return false;
+            }
+            return !jdbc.get().sql("select id from job where owner_id = :owner and id in (:ids)"
+                            + " and state in ('done', 'failed', 'cancelled') and updated_at > :since limit 1")
+                    .param("owner", owner).param("ids", List.copyOf(ids)).param("since", time(since))
+                    .query(UUID.class).list().isEmpty();
+        }
+
+        @Override
         public List<UUID> failed(Collection<UUID> ids, UUID owner) {
             if (ids.isEmpty()) {
                 return List.of();
@@ -219,6 +230,53 @@ class JdbcJobStorage implements JobStorage {
             return jdbc.get().sql("select distinct owner_id from job where state = 'failed' and kind = :kind"
                             + " order by owner_id")
                     .param("kind", kind).query(UUID.class).list();
+        }
+
+        @Override
+        public List<UUID> unendedOfOwner(UUID owner, String exceptKind) {
+            return jdbc.get().sql("select id from job where owner_id = :owner and kind <> :except"
+                            + " and state in ('waiting', 'offered', 'running') order by id")
+                    .param("owner", owner).param("except", exceptKind).query(UUID.class).list();
+        }
+
+        @Override
+        public List<JobRow> ofKind(UUID owner, String kind) {
+            return jdbc.get().sql(COLUMNS + "where owner_id = :owner and kind = :kind order by created_at, id")
+                    .param("owner", owner).param("kind", kind).query(Sql::row).list();
+        }
+
+        @Override
+        public int deleteOfOwner(UUID owner, String exceptKind) {
+            jdbc.get().sql("delete from job_output o using job j where o.job_id = j.id and j.owner_id = :owner"
+                            + " and j.kind <> :except")
+                    .param("owner", owner).param("except", exceptKind).update();
+            return jdbc.get().sql("delete from job where owner_id = :owner and kind <> :except")
+                    .param("owner", owner).param("except", exceptKind).update();
+        }
+
+        @Override
+        public int deleteOfKind(UUID owner, String kind) {
+            jdbc.get().sql("delete from job_output o using job j where o.job_id = j.id and j.owner_id = :owner"
+                            + " and j.kind = :kind")
+                    .param("owner", owner).param("kind", kind).update();
+            return jdbc.get().sql("delete from job where owner_id = :owner and kind = :kind")
+                    .param("owner", owner).param("kind", kind).update();
+        }
+
+        @Override
+        public long count(String lane, Collection<String> states) {
+            Long count = jdbc.get().sql("select count(*) from job where lane = :lane and state in (:states)")
+                    .param("lane", lane).param("states", List.copyOf(states)).query(Long.class).single();
+            return count == null ? 0 : count;
+        }
+
+        @Override
+        public long failedSince(String lane, Instant since) {
+            // A job that ended never changes again, so its last change is when it failed.
+            Long count = jdbc.get().sql("select count(*) from job where lane = :lane and state = 'failed'"
+                            + " and updated_at >= :since")
+                    .param("lane", lane).param("since", time(since)).query(Long.class).single();
+            return count == null ? 0 : count;
         }
 
         @Override

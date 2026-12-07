@@ -1,6 +1,6 @@
 # GMshield backend. Stages the pipeline uses (GMshield-pipeline, "Repository contract"):
 #   test          runs the unit tests and every build guard; a failure fails the build
-#   test-reports  test results, coverage, compiled classes and dependency jars, exported for the
+#   test-reports  test results, coverage, compiled main and test classes and dependency jars, exported for the
 #                 artifacts and SonarQube
 #   integration   the integration tests, run as a container beside a throwaway PostgreSQL and Redis
 #                 (.gmshield/pipeline.toml [test]); built here, run offline
@@ -30,7 +30,8 @@ FROM build AS integration
 RUN ./gradlew integrationTestClasses integrationTestDependencies \
     && addgroup -S -g 10001 gmshield \
     && adduser -S -D -H -u 10001 -G gmshield -s /sbin/nologin gmshield \
-    && chown -R 10001:10001 /workspace /gradle-home
+    && chown -R 10001:10001 /workspace /gradle-home \
+    && install -d -o 10001 -g 10001 -m 700 /var/lib/gmshield/ledger
 ENV HOME=/tmp
 USER 10001:10001
 CMD ["./gradlew", "--offline", "integrationTest"]
@@ -39,6 +40,8 @@ FROM scratch AS test-reports
 COPY --from=test /workspace/build/test-results/test/ /junit/
 COPY --from=test /workspace/build/reports/jacoco/test/jacocoTestReport.xml /jacoco.xml
 COPY --from=test /workspace/build/classes/java/main/ /classes/
+COPY --from=test /workspace/build/classes/java/test/ /test-classes/test/
+COPY --from=test /workspace/build/classes/java/boundaryFixtures/ /test-classes/boundaryFixtures/
 COPY --from=test /workspace/build/sonar-libraries/ /libraries/
 COPY --from=test /workspace/build/openapi/ /openapi/
 
@@ -46,19 +49,21 @@ FROM eclipse-temurin:27.0.1.0-jre-alpine@sha256:a0f3b523fd89e242ce302715ce367f68
 ARG GIT_SHA=unknown
 LABEL org.opencontainers.image.title="gmshield-backend" \
       org.opencontainers.image.revision="${GIT_SHA}"
-# libfontenc's current Alpine security update (unpinned: on 2026-11-21 the pinned base still carried
-# 1.1.9-r0, and 1.1.10-r0 fixes CVE-2026-109908).
-RUN apk upgrade --no-cache libfontenc \
+# Current Alpine security updates (unpinned; libfontenc: on 2026-11-21 the pinned base still carried
+# 1.1.9-r0, and 1.1.10-r0 fixes CVE-2026-109908). The others since 2026-12-03: BusyBox 1.37.0-r32 fixes CVE-2026-140044,
+# OpenSSL 3.5.10-r0 fixes CVE-2026-107494 and CVE-2026-124709.
+RUN apk upgrade --no-cache libfontenc busybox busybox-binsh ssl_client libcrypto3 libssl3 openssl \
     && addgroup -S -g 10001 gmshield \
     && adduser -S -D -H -u 10001 -G gmshield -s /sbin/nologin gmshield \
-    && install -d -o 10001 -g 10001 -m 700 /var/lib/gmshield/files
+    && install -d -o 10001 -g 10001 -m 700 /var/lib/gmshield/files /var/lib/gmshield/ledger
 WORKDIR /app
 COPY --from=test /workspace/build/libs/gmshield-backend.jar /app/gmshield-backend.jar
-# Not root, and nothing written outside /tmp and the encrypted file store: the root filesystem can be
+# Not root, and nothing written outside /tmp, the encrypted file store and the deletion ledger: the root filesystem can be
 # read-only. /tmp is a volume so that `--read-only` works without any other option; a tmpfs on /tmp
 # replaces it. /var/lib/gmshield/files (owner 10001, mode 700) is where the pipeline mounts the named
-# volume gmshield-backend-files; Docker fills a new volume from this folder, owner included.
+# volume gmshield-backend-files; Docker fills a new volume from this folder, owner included. The same goes for
+# /var/lib/gmshield/ledger and the volume gmshield-backend-ledger (Story 8.7: the list of deleted accounts).
 USER 10001:10001
 VOLUME ["/tmp"]
-EXPOSE 8080
+EXPOSE 8080 8443
 ENTRYPOINT ["java", "-XX:MaxRAMPercentage=75", "-XX:+ExitOnOutOfMemoryError", "-Djava.io.tmpdir=/tmp", "-jar", "/app/gmshield-backend.jar"]

@@ -1,0 +1,11 @@
+Sua conta agora entra com Google
+
+Olá, {username}!
+
+Alguém, talvez você, entrou no GMshield com uma conta Google deste endereço. A conta cadastrada com este endereço ainda não estava confirmada, então agora ela pertence a essa conta Google: está confirmada e entra só com o Google, e a senha escolhida no cadastro não funciona mais. Na página de entrada, escolha "Continuar com Google".
+
+{link}
+
+Se não foi você, responda a este e-mail para nos avisar.
+
+GMshield

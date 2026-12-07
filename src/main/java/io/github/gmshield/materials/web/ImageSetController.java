@@ -135,7 +135,10 @@ class ImageSetController {
             + " be ready: material.version_in_progress (409) while another version of it is uploading, waiting,"
             + " processing, needs review or failed; material.not_ready (409) when every version of it is discarded;"
             + " request.not_found (404) for another account's material, an unknown or malformed one, or one whose every"
-            + " place is being deleted;" + SESSION_SUMMARY,
+            + " place is being deleted;"
+            + " From contract 1.79.0: limit.file_size (413) and limit.storage (403) when an ordinary account passes a limit,"
+            + " and limit.server_storage (403) for any account while the server's disk is too full (params limit, value"
+            + " and used);" + SESSION_SUMMARY,
             parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER, description = "The session token",
                     schema = @Schema(type = "string")),
             responses = @ApiResponse(responseCode = "201", description = "Created",
@@ -169,7 +172,10 @@ class ImageSetController {
             + " upload.image_not_failed (409) when the image there has not failed;" + SET_TOO_LARGE
             + " upload.metadata_invalid (400) for a name that is not valid; request.invalid (400) for a size under"
             + " 1 byte; request.not_found (404) for another account's set, an unknown one, a set no longer uploading or"
-            + " a place it does not have;" + SESSION_SUMMARY,
+            + " a place it does not have;"
+            + " From contract 1.79.0: limit.file_size (413) and limit.storage (403) when an ordinary account passes a limit,"
+            + " and limit.server_storage (403) for any account while the server's disk is too full (params limit, value"
+            + " and used);" + SESSION_SUMMARY,
             parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER, description = "The session token",
                     schema = @Schema(type = "string")),
             responses = @ApiResponse(responseCode = "201", description = "Created",

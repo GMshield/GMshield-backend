@@ -15,6 +15,9 @@ import io.github.gmshield.accounts.data.SessionStore;
 import io.github.gmshield.accounts.data.SignInAttemptStore;
 import io.github.gmshield.audit.data.AuditStore;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
+import io.github.gmshield.artifacts.data.ArtifactReferenceRow;
+import io.github.gmshield.artifacts.data.InMemoryArtifactReferenceStore;
+import io.github.gmshield.artifacts.data.InMemoryArtifactVersionStore;
 import io.github.gmshield.conversations.data.ConversationTestStores;
 import io.github.gmshield.conversations.data.EventBatchRow;
 import io.github.gmshield.conversations.data.InMemoryConversationStore;
@@ -30,8 +33,13 @@ import io.github.gmshield.jobs.data.JobRow;
 import io.github.gmshield.jobs.data.MutableClock;
 import io.github.gmshield.jobs.service.JobSweep;
 import io.github.gmshield.jobs.service.Jobs;
+import io.github.gmshield.knowledge.data.InMemoryKnowledgeStore;
+import io.github.gmshield.knowledge.data.RecordTypeRow;
 import io.github.gmshield.library.data.InMemoryLibraryStore;
+import io.github.gmshield.knowledge.data.InMemoryRecordStore;
 import io.github.gmshield.library.data.LibraryTestStores;
+import io.github.gmshield.library.service.Library;
+import io.github.gmshield.library.web.StarterLibrary;
 import io.github.gmshield.limits.data.InMemoryUsageStore;
 import io.github.gmshield.limits.data.UsageRow;
 import io.github.gmshield.materials.data.IndexChangeRow;
@@ -48,6 +56,7 @@ import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
 import io.github.gmshield.vault.data.DataKeyStore;
 import io.github.gmshield.vault.data.InMemoryDataKeyStore;
+import io.github.gmshield.vault.service.Binding;
 import io.github.gmshield.vault.service.FileStore;
 import io.github.gmshield.vault.service.Vault;
 import java.io.BufferedReader;
@@ -135,9 +144,30 @@ import tools.jackson.databind.json.JsonMapper;
  * refused with {@code conversation.turn_not_done}, another owner's turn on both routes and never in the list, another
  * campaign's answer listed with its name, an archived campaign's and a dismissed answer left out until they come back,
  * the list paged, and no standing as a source (the history and the passage ids handed over are unchanged).
+ *
+ * <p>Story 5.3 part A: every backend row of its I/O matrix: a draft recorded with its {@code content.draft} job, the
+ * question's input, its passages and terms reads, streamed with its tier and references, then done, and read back with
+ * its kind; a draft in a new or the latest questions conversation, a question by default; a draft outside the questions
+ * area (by area or by the conversation's) or an unknown kind refused with the field {@code kind}, nothing recorded; a
+ * stopped draft, a silent one and a failed one; and a finished draft bookmarked, in the next turn's history, never a
+ * source, and dismissed until its undo.
+ *
+ * <p>Story 5.3 part B: the draft's claim with its {@code recordTypeNames}; its proposal stored (the name encrypted) with
+ * its done, streamed and in the stored turns; none when stopped, silent, done with no result, or for an answer; a type
+ * that is not a key of the system stored as null; the malformed proposals refused with {@code job.result_invalid},
+ * nothing changed; a name measured once trimmed; an approved type named in the claim, stored and exposed as its key and
+ * logged as {@code approved}; and no proposed name, request, draft or approved key in a line.
+ *
+ * <p>Story 5.4 part A: every backend row of its I/O matrix: a done draft offered, saved as an artifact of its campaign
+ * with its Markdown, its two references copied by value (sealed again) and its conversation, the turn saved and its
+ * events unchanged; an edited save; the refusals on their fields with nothing stored; a running, stopped, silent or
+ * failed draft and an answer never offered (409 {@code conversation.turn_not_saveable} on every route); a second save
+ * {@code conversation.turn_saved}; "Agora não" and "Salvar como artefato", repeated; a deleted saved artifact read as
+ * declined and saved again; and another owner's turn not found.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = {"GMSHIELD_MODE=test",
-    "gmshield.conversations.keep-alive=400ms", "gmshield.conversations.poll=100ms"})
+    "gmshield.conversations.keep-alive=400ms", "gmshield.conversations.poll=100ms",
+    "gmshield.limits.questions-per-day=50"})
 @ActiveProfiles({"test-mode", "unit"})
 class ConversationFlowTest {
 
@@ -204,6 +234,12 @@ class ConversationFlowTest {
     @Autowired
     private InMemoryTurnReferenceStore references;
     @Autowired
+    private InMemoryArtifactReferenceStore artifactReferences;
+    @Autowired
+    private InMemoryArtifactVersionStore artifactVersions;
+    @Autowired
+    private InMemoryRecordStore records;
+    @Autowired
     private InMemorySearchStore searchStore;
     @Autowired
     private InMemoryUsageStore usage;
@@ -213,6 +249,8 @@ class ConversationFlowTest {
     private InMemoryIndexStore index;
     @Autowired
     private InMemoryLibraryStore library;
+    @Autowired
+    private InMemoryKnowledgeStore knowledge;
     @Autowired
     private InMemoryScopeStore scopes;
     @Autowired
@@ -330,12 +368,13 @@ class ConversationFlowTest {
         assertThat(reference.path("page").asInt()).isEqualTo(1);
         assertThat(strings(reference.path("passageIds"))).containsExactly(passages.getFirst().toString());
         assertThat(reference.path("removed").asBoolean()).isFalse();
-        // One usage row for the call, with the attempt's model; no price.
+        // One usage row for the call, with the attempt's model and its cost at the terra price.
         UsageRow recorded = usage.rows.get(call);
         assertThat(recorded.jobId()).isEqualTo(job.id());
         assertThat(recorded.ownerId()).isEqualTo(gm.id());
         assertThat(recorded.provider()).isEqualTo("azure-openai");
-        assertThat(recorded.tier()).isEqualTo("full");
+        assertThat(recorded.tier()).isEqualTo("lightweight");
+        assertThat(recorded.costNanos()).isEqualTo(120 * 1000 + 9 * 5000);
         assertThat(recorded.responseId()).isEqualTo("chatcmpl-1");
         assertThat(recorded.input()).isEqualTo(120);
         assertThat(recorded.output()).isEqualTo(9);
@@ -1614,6 +1653,93 @@ class ConversationFlowTest {
     }
 
     @Test
+    void aPartyIsFrozenOnItsTurnSentAsDataWithoutAccountDataAndAChangeAppliesFromTheNextQuestion() throws Exception {
+        Gm gm = signUp();
+        source(gm, gm.campaign(), List.of(1));
+        String campaignPath = "/api/v1/campaigns/" + gm.campaign();
+        // Matrix row "Not set": the input has no party, and the turn froze none.
+        UUID unset = turnId(ask(gm, gm.campaign(), QUESTION));
+        assertThat(claim(jobOf(unset)).input().has("party")).isFalse();
+        assertThat(conversations.turns.get(unset).partySize()).isNull();
+        assertThat(conversations.turns.get(unset).partyLevel()).isNull();
+
+        long version = json(get(gm, campaignPath)).path("version").asLong();
+        assertThat(send(gm, "PUT", campaignPath + "/party", "{\"version\":" + version + ",\"size\":4,\"level\":5}")
+                .statusCode()).isEqualTo(200);
+        UUID first = turnId(ask(gm, gm.campaign(), QUESTION));
+        Claim firstClaim = claim(jobOf(first));
+        // Acceptance: the claimed input carries party {size: 4, level: 5} and no account data.
+        assertThat(firstClaim.input().path("party")).isEqualTo(JSON.readTree("{\"size\":4,\"level\":5}"));
+        String text = firstClaim.input().toString();
+        assertThat(text).doesNotContain("example.test").doesNotContain("\"email\"").doesNotContain("\"username\"")
+                .doesNotContain("\"displayName\"");
+        // Frozen on the turn, only encrypted, each under its own turn binding.
+        TurnRow frozen = conversations.turns.get(first);
+        assertThat(vault.decryptText(new Binding("turn", "party_size", first, gm.id()), frozen.partySize()))
+                .isEqualTo("4");
+        assertThat(vault.decryptText(new Binding("turn", "party_level", first, gm.id()), frozen.partyLevel()))
+                .isEqualTo("5");
+
+        // Matrix row "Mid-answer change": the size changes and the level is cleared while the turn is answered.
+        assertThat(send(gm, "PUT", campaignPath + "/party", "{\"version\":" + (version + 1) + ",\"size\":6}")
+                .statusCode()).isEqualTo(200);
+        TurnRow kept = conversations.turns.get(first);
+        assertThat(vault.decryptText(new Binding("turn", "party_size", first, gm.id()), kept.partySize())).isEqualTo("4");
+        assertThat(vault.decryptText(new Binding("turn", "party_level", first, gm.id()), kept.partyLevel()))
+                .isEqualTo("5");
+        postEvents(firstClaim, 1, List.of(delta("Um.")), List.of());
+        report(firstClaim, "{\"outcome\":\"done\"}");
+        // The next question, and a draft, use the new values: only what is set.
+        Claim next = claim(jobOf(turnId(ask(gm, gm.campaign(), QUESTION))));
+        assertThat(next.input().path("party")).isEqualTo(JSON.readTree("{\"size\":6}"));
+        HttpResponse<String> drafted = askKind(gm, DRAFT, null, null, "draft");
+        assertThat(drafted.statusCode()).as(drafted.body()).isEqualTo(201);
+        assertThat(claim(jobOf(turnId(drafted))).input().path("party")).isEqualTo(JSON.readTree("{\"size\":6}"));
+    }
+
+    @Test
+    void aStoredTurnSaysWhetherTheCampaignsPartyWasSetWhenItWasAsked() throws Exception {
+        // Story 7.3 (contract 1.63.0): `partySet`, read from the party frozen with the turn.
+        Gm gm = signUp();
+        source(gm, gm.campaign(), List.of(1));
+        String campaignPath = "/api/v1/campaigns/" + gm.campaign();
+        // Matrix row "Party not set": a draft (and a question) of a campaign without a party.
+        UUID unsetDraft = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        UUID unsetQuestion = turnId(ask(gm, gm.campaign(), QUESTION));
+        long version = json(get(gm, campaignPath)).path("version").asLong();
+        assertThat(send(gm, "PUT", campaignPath + "/party", "{\"version\":" + version + ",\"level\":3}")
+                .statusCode()).isEqualTo(200);
+        UUID levelOnly = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        assertThat(send(gm, "PUT", campaignPath + "/party", "{\"version\":" + (version + 1)
+                + ",\"size\":4,\"level\":3}").statusCode()).isEqualTo(200);
+        UUID set = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        UUID setQuestion = turnId(ask(gm, gm.campaign(), QUESTION));
+        // A later change leaves each turn's own value: clearing the party does not unset the turns asked with it.
+        assertThat(send(gm, "PUT", campaignPath + "/party", "{\"version\":" + (version + 2) + "}").statusCode())
+                .isEqualTo(200);
+
+        assertThat(storedTurn(gm, unsetDraft).path("partySet").isBoolean()).isTrue();
+        assertThat(storedTurn(gm, unsetDraft).path("partySet").asBoolean()).isFalse();
+        assertThat(storedTurn(gm, unsetQuestion).path("partySet").asBoolean()).isFalse();
+        assertThat(storedTurn(gm, levelOnly).path("partySet").asBoolean()).isTrue();
+        assertThat(storedTurn(gm, set).path("partySet").asBoolean()).isTrue();
+        assertThat(storedTurn(gm, setQuestion).path("partySet").asBoolean()).isTrue();
+        // The values themselves never reach the view: only whether they were set.
+        assertThat(storedTurn(gm, set).has("party")).isFalse();
+    }
+
+    /** The stored view of one turn, as its conversation's turns list it. */
+    private JsonNode storedTurn(Gm gm, UUID turn) throws Exception {
+        UUID conversation = conversations.turns.get(turn).conversationId();
+        for (JsonNode item : json(get(gm, "/api/v1/conversations/" + conversation + "/turns")).path("items")) {
+            if (item.path("id").asString().equals(turn.toString())) {
+                return item;
+            }
+        }
+        throw new AssertionError("turn " + turn + " not listed");
+    }
+
+    @Test
     void aStaleChangeAnUnknownMaterialAndAMalformedBodyChangeNothing() throws Exception {
         Gm gm = signUp();
         Source own = source(gm, gm.campaign(), List.of(1));
@@ -1747,7 +1873,8 @@ class ConversationFlowTest {
         assertThat(stream.offered("gmshield:work:interactive")).contains(job.id());
         JsonNode pending = json(get(gm, searchPath(searchId)));
         assertThat(pending.propertyNames()).containsExactlyInAnyOrder("id", "campaignId", "query", "tier",
-                "materialId", "state", "results");
+                "materialId", "recordType", "state", "results");
+        assertThat(pending.path("recordType").isNull()).isTrue();
         assertThat(pending.path("state").asString()).isEqualTo("pending");
         assertThat(pending.path("query").asString()).isEqualTo(QUERY);
         assertThat(pending.path("campaignId").asString()).isEqualTo(gm.campaign().toString());
@@ -1758,7 +1885,7 @@ class ConversationFlowTest {
         // The claim carries the question input's shape with query in place of question, and no model.
         Claim claim = claimSearch(job.id());
         assertThat(fieldNames(claim.input())).containsExactly("query", "owner", "modelKnowledge", "tiers",
-                "tokenKey");
+                "tokenKey", "recordTypes");
         assertThat(claim.input().path("query").asString()).isEqualTo(QUERY);
         assertThat(strings(claim.input().path("tiers").get(0).path("sources")))
                 .containsExactly(own.versionId().toString());
@@ -1778,8 +1905,9 @@ class ConversationFlowTest {
         assertThat(done.has("code")).isFalse();
         JsonNode results = done.path("results");
         assertThat(results).hasSize(2);
-        assertThat(results.get(0).propertyNames()).containsExactlyInAnyOrder("passageId", "versionId",
+        assertThat(results.get(0).propertyNames()).containsExactlyInAnyOrder("kind", "passageId", "versionId",
                 "materialName", "sectionPath", "page", "firstWords", "tier");
+        assertThat(results.get(0).path("kind").asString()).isEqualTo("passage");
         assertThat(results.get(0).path("passageId").asString()).isEqualTo(ofSystem.passages().getFirst().toString());
         assertThat(results.get(0).path("tier").asString()).isEqualTo("system");
         assertThat(results.get(0).path("firstWords").asString()).isEqualTo(PASSAGE_TEXT + " 0");
@@ -1900,6 +2028,41 @@ class ConversationFlowTest {
     }
 
     @Test
+    void aRecordTypeFilterIsStoredAndHandedToTheWorkerAndAPassageResultUnderItIsRefused() throws Exception {
+        Gm gm = signUp();
+        Source own = source(gm, gm.campaign(), List.of(1));
+
+        HttpResponse<String> created = send(gm, "POST", "/api/v1/campaigns/" + gm.campaign() + "/searches",
+                "{\"query\":\"" + QUERY + "\",\"recordType\":\"spell\"}");
+
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(202);
+        UUID searchId = UUID.fromString(json(created).path("id").asString());
+        SearchRow row = searchStore.searches.get(searchId);
+        assertThat(row.recordType()).isEqualTo("spell");
+        assertThat(json(get(gm, searchPath(searchId))).path("recordType").asString()).isEqualTo("spell");
+        Claim claim = claimSearch(row.jobId());
+        assertThat(fieldNames(claim.input())).containsExactly("query", "owner", "modelKnowledge", "tiers",
+                "tokenKey", "recordTypes", "recordType");
+        assertThat(claim.input().path("recordType").asString()).isEqualTo("spell");
+        // Only records of that type may come back: a passage of the scope fails the search as a forged id does.
+        assertThat(report(claim, "{\"outcome\":\"done\",\"result\":{\"ids\":[\"" + own.passages().getFirst()
+                + "\"]}}").statusCode()).isEqualTo(204);
+        JsonNode read = json(get(gm, searchPath(searchId)));
+        assertThat(read.path("state").asString()).isEqualTo("failed");
+        assertThat(read.path("code").asString()).isEqualTo("scope.passage_refused");
+        assertThat(logged.list).anyMatch(event -> "search.created".equals(event.getFormattedMessage())
+                && event.getKeyValuePairs() != null && event.getKeyValuePairs().stream()
+                .anyMatch(pair -> "recordType".equals(pair.key) && "spell".equals(pair.value)));
+        // Nothing found under a type is an empty, done search.
+        Claim nothing = claimSearch(UUID.fromString(searchStore.searches.get(UUID.fromString(json(send(gm, "POST",
+                "/api/v1/campaigns/" + gm.campaign() + "/searches", "{\"query\":\"x\",\"recordType\":\"note\"}"))
+                .path("id").asString())).jobId().toString()));
+        assertThat(report(nothing, "{\"outcome\":\"done\",\"result\":{\"ids\":[]}}").statusCode()).isEqualTo(204);
+        assertThat(json(get(gm, searchPath(searchStore.anySearchOfJob(nothing.jobId()).orElseThrow().id())))
+                .path("state").asString()).isEqualTo("done");
+    }
+
+    @Test
     void anEmptyScopeIsSearchedAsNothingAndAFailedJobFailsTheSearchWithItsCode() throws Exception {
         Gm gm = signUp();
 
@@ -1930,8 +2093,12 @@ class ConversationFlowTest {
         for (String query : new String[] {"", "   \n\t", longest + "a"}) {
             assertProblem(createSearch(gm, gm.campaign(), query, null, null), 400, "request.invalid");
         }
+        // Story 4.3 part B: a record type that is not a key's text (case included) is refused too; from Story 4.4 part
+        // B any key of the pattern is taken.
         for (String body : List.of("{}", "{nope", "null", "{\"query\":\"x\",\"tier\":\"model\"}",
-                "{\"query\":\"x\",\"tier\":\"\"}", "{\"query\":\"x\",\"materialId\":\"nope\"}")) {
+                "{\"query\":\"x\",\"tier\":\"\"}", "{\"query\":\"x\",\"materialId\":\"nope\"}",
+                "{\"query\":\"x\",\"recordType\":\"3dragon\"}", "{\"query\":\"x\",\"recordType\":\"Spell\"}",
+                "{\"query\":\"x\",\"recordType\":\"\"}", "{\"query\":\"x\",\"recordType\":5}")) {
             assertProblem(send(gm, "POST", path, body), 400, "request.invalid");
         }
         assertThat(searchStore.searches).hasSize(searchesBefore);
@@ -3147,6 +3314,829 @@ class ConversationFlowTest {
         assertThat(json(readAfter).path("passages")).hasSize(2).isEqualTo(json(readBefore).path("passages"));
     }
 
+    // --- Story 5.3 part A: draft content with an agent
+
+    private static final String DRAFT = "Um encontro para a cripta";
+
+    @Test
+    void aDraftIsRecordedWithItsContentDraftJobAndStreamsWithItsReferencesThenDone() throws Exception {
+        Gm gm = signUp();
+        List<UUID> passages = accepted(gm, 2);
+        UUID question = answeredIn(gm, null, QUESTION, "Fire Bolt causa 1d10.", passages.getFirst());
+        UUID conversation = conversations.turns.get(question).conversationId();
+
+        HttpResponse<String> asked = askKind(gm, DRAFT, conversation, null, "draft");
+
+        assertThat(asked.statusCode()).as(asked.body()).isEqualTo(201);
+        UUID turnId = turnId(asked);
+        TurnRow row = conversations.turns.get(turnId);
+        assertThat(row.kind()).isEqualTo(TurnRow.DRAFT);
+        assertThat(row.conversationId()).isEqualTo(conversation);
+        assertThat(conversations.turns.get(question).kind()).isEqualTo(TurnRow.QUESTION);
+        JobRow job = jobs.row(row.jobId());
+        assertThat(job.kind()).isEqualTo("content.draft");
+        assertThat(job.lane()).isEqualTo("interactive");
+        assertThat(stream.offered("gmshield:work:interactive")).contains(job.id());
+
+        Claim claim = claim(job.id());
+        // The same input as a question's: the request, the frozen scope's tiers and the history.
+        assertThat(claim.input().path("question").asString()).isEqualTo(DRAFT);
+        assertThat(claim.input().path("tiers").get(0).path("sources")).hasSize(1);
+        assertThat(claim.input().path("history")).extracting(item -> item.path("question").asString())
+                .containsExactly(QUESTION);
+        HttpResponse<String> read = sendAsWorker("POST", claim.path("passages"), passageIds(passages), claim.grant());
+        assertThat(read.statusCode()).as(read.body()).isEqualTo(200);
+        assertThat(json(read).path("passages")).hasSize(2);
+        HttpResponse<String> terms = sendAsWorker("POST", claim.path("terms"), null, claim.grant());
+        assertThat(terms.statusCode()).as(terms.body()).isEqualTo(200);
+
+        assertThat(postEvents(claim, 1, List.of(delta("## Encontro na cripta\n\n"), tier("campaign", 0)),
+                List.of()).statusCode()).isEqualTo(200);
+        assertThat(postEvents(claim, 2, List.of(delta("Três esqueletos guardam a porta."),
+                citation(passages.get(1), 20)), List.of()).statusCode()).isEqualTo(200);
+        assertThat(report(claim, "{\"outcome\":\"done\"}").statusCode()).isEqualTo(204);
+
+        List<Event> events = streamAll(gm, turnId, null);
+        assertThat(events).extracting(Event::name).containsExactly("delta", "tier", "delta", "citation", "done");
+        JsonNode done = done(gm, turnId, null);
+        assertThat(done.path("silent").asBoolean()).isFalse();
+        assertThat(done.path("references")).hasSize(1);
+        assertThat(done.path("references").get(0).path("tier").asString()).isEqualTo("campaign");
+        assertThat(strings(done.path("references").get(0).path("passageIds")))
+                .containsExactly(passages.get(1).toString());
+        // Reopened: each turn says what it is, and the draft keeps its events and references.
+        JsonNode items = json(get(gm, "/api/v1/conversations/" + conversation + "/turns")).path("items");
+        assertThat(items).extracting(item -> item.path("id").asString() + ":" + item.path("kind").asString())
+                .containsExactly(question + ":question", turnId + ":draft");
+        assertThat(items.get(1).path("events")).extracting(event -> event.path("type").asString())
+                .containsExactly("delta", "tier", "delta", "citation", "done");
+        assertThat(items.get(1).path("events").get(4).path("data").path("references")).hasSize(1);
+        // A line carries the kind, never the request or the draft.
+        assertThat(logged.list).anySatisfy(event -> {
+            assertThat(event.getMessage()).isEqualTo("conversation.turn_recorded");
+            assertThat(event.getKeyValuePairs()).anySatisfy(pair -> {
+                assertThat(pair.key).isEqualTo("kind");
+                assertThat(pair.value).isEqualTo("draft");
+            });
+        });
+        assertThat(logged.list).allSatisfy(event -> assertThat(event.getFormattedMessage() + " "
+                + event.getKeyValuePairs()).doesNotContain("cripta").doesNotContain("esqueletos"));
+    }
+
+    @Test
+    void aDraftInANewOrTheLatestQuestionsConversationIsRecordedAndAQuestionStaysTheDefault() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        // No conversation and no area: the latest questions conversation (made now), as a question would be.
+        UUID first = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        UUID conversation = conversations.turns.get(first).conversationId();
+        assertThat(conversations.conversations.get(conversation).area()).isEqualTo("questions");
+        // A new questions conversation by area.
+        UUID second = turnId(askKind(gm, DRAFT, null, "questions", "draft"));
+        assertThat(conversations.turns.get(second).conversationId()).isNotEqualTo(conversation);
+        // An explicit question, a null kind and no kind are all questions.
+        UUID explicit = turnId(askKind(gm, QUESTION, conversation, null, "question"));
+        UUID absent = turnId(ask(gm, gm.campaign(), QUESTION));
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("question", QUESTION);
+        body.put("kind", null);
+        UUID nulled = turnId(send(gm, "POST", "/api/v1/campaigns/" + gm.campaign() + "/turns",
+                JSON.writeValueAsString(body)));
+        for (UUID turnId : List.of(explicit, absent, nulled)) {
+            assertThat(conversations.turns.get(turnId).kind()).isEqualTo(TurnRow.QUESTION);
+            assertThat(jobs.row(jobOf(turnId)).kind()).isEqualTo("question.answer");
+        }
+        assertThat(jobs.row(jobOf(first)).kind()).isEqualTo("content.draft");
+        assertThat(jobs.row(jobOf(second)).kind()).isEqualTo("content.draft");
+    }
+
+    @Test
+    void aDraftOutsideTheQuestionsAreaOrAnUnknownKindIsInvalidWithTheFieldKindAndRecordsNothing() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        UUID rules = conversationOf(askIn(gm, gm.campaign(), "Que regras existem?", null, "rules"));
+        int turns = conversations.turns.size();
+        int rows = jobs.rows.size();
+        long conversationsBefore = conversations.conversations.size();
+        Instant lastAsked = conversations.conversations.get(rules).lastAskedAt();
+        clock.advance(Duration.ofSeconds(1));
+
+        // By area, by the conversation's area, and a kind that is not one.
+        for (HttpResponse<String> refused : List.of(askKind(gm, DRAFT, null, "rules", "draft"),
+                askKind(gm, DRAFT, rules, null, "draft"), askKind(gm, DRAFT, rules, "rules", "draft"),
+                askKind(gm, DRAFT, null, null, "proposal"), askKind(gm, DRAFT, null, null, "DRAFT"))) {
+            assertProblem(refused, 400, "request.invalid");
+            assertThat(json(refused).path("params").path("field").asString()).as(refused.body()).isEqualTo("kind");
+        }
+        assertThat(conversations.turns).hasSize(turns);
+        assertThat(jobs.rows).hasSize(rows);
+        assertThat(conversations.conversations).hasSize((int) conversationsBefore);
+        assertThat(conversations.conversations.get(rules).lastAskedAt()).isEqualTo(lastAsked);
+        // A question in the rules conversation is still asked.
+        assertThat(askKind(gm, QUESTION, rules, null, "question").statusCode()).isEqualTo(201);
+    }
+
+    @Test
+    void aStoppedDraftEndsStoppedAndADraftWithNothingFoundIsSilentAsAnAnswerIs() throws Exception {
+        Gm gm = signUp();
+        List<UUID> passages = accepted(gm, 1);
+        UUID stopped = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        Claim claim = claim(jobOf(stopped));
+        assertThat(postEvents(claim, 1, List.of(delta("## Encontro"), citation(passages.getFirst(), 0)), List.of())
+                .statusCode()).isEqualTo(200);
+
+        assertThat(stopTurn(gm, stopped).statusCode()).isEqualTo(204);
+
+        JsonNode done = done(gm, stopped, null);
+        assertThat(done.path("stopped").asBoolean()).isTrue();
+        assertThat(done.path("references")).hasSize(1);
+        HttpResponse<String> after = postEvents(claim, 2, List.of(delta(" mais")), List.of());
+        assertThat(json(after).path("stop").asBoolean()).isTrue();
+        assertThat(report(claim, "{\"outcome\":\"done\"}").statusCode()).isEqualTo(204);
+        assertThat(streamAll(gm, stopped, null)).extracting(Event::name).containsExactly("delta", "citation", "done");
+
+        // Nothing in scope fits: one sentence, no citation, and the turn is silent.
+        UUID nothing = turnId(askKind(gm, "Um dragão de gelo", null, null, "draft"));
+        Claim empty = claim(jobOf(nothing));
+        postEvents(empty, 1, List.of(delta("Nada nas fontes serve para este rascunho.")), List.of());
+        report(empty, "{\"outcome\":\"done\"}");
+        assertThat(done(gm, nothing, null).path("silent").asBoolean()).isTrue();
+        // A failed draft ends with its error, as an answer's does.
+        UUID failed = turnId(askKind(gm, "Uma masmorra", null, null, "draft"));
+        Claim failing = claim(jobOf(failed));
+        postEvents(failing, 1, List.of(delta("## Masmorra")), List.of());
+        report(failing, "{\"outcome\":\"failed\",\"code\":\"model.unavailable\"}");
+        assertThat(streamAll(gm, failed, null)).extracting(Event::name).containsExactly("delta", "error");
+    }
+
+    @Test
+    void aFinishedDraftIsBookmarkedDismissedAndInTheHistoryOfLaterTurnsButNeverASource() throws Exception {
+        Gm gm = signUp();
+        List<UUID> passages = accepted(gm, 1);
+        UUID draft = turnId(askKind(gm, DRAFT, null, "questions", "draft"));
+        UUID conversation = conversations.turns.get(draft).conversationId();
+        Claim claim = claim(jobOf(draft));
+        postEvents(claim, 1, List.of(delta("## Encontro na cripta"), citation(passages.getFirst(), 0)), List.of());
+        report(claim, "{\"outcome\":\"done\"}");
+        clock.advance(Duration.ofSeconds(1));
+
+        assertThat(bookmark(gm, "PUT", draft.toString()).statusCode()).isEqualTo(204);
+        assertThat(turnsBookmarked(gm, conversation)).containsExactly(true);
+        assertThat(savedIds(gm, SAVED)).containsExactly(draft.toString());
+
+        // The next turn gets it as history, and its scope and passages are the same as without it.
+        UUID next = turnId(askIn(gm, gm.campaign(), "Quantos esqueletos?", conversation, null));
+        Claim nextClaim = claim(jobOf(next));
+        assertThat(nextClaim.input().path("history")).extracting(item -> item.path("question").asString() + "|"
+                + item.path("answer").asString()).containsExactly(DRAFT + "|## Encontro na cripta");
+        assertThat(handedSources(nextClaim)).containsExactly(handedSources(claim).toArray(UUID[]::new));
+        assertThat(nextClaim.input().toString()).doesNotContain(draft.toString());
+        stopTurn(gm, next);
+
+        // Dismissed: out of the turns and the history until its undo.
+        assertThat(dismissal(gm, "PUT", draft.toString()).statusCode()).isEqualTo(204);
+        assertThat(turnIds(gm, conversation)).containsExactly(next.toString());
+        clock.advance(Duration.ofSeconds(1));
+        UUID later = turnId(askIn(gm, gm.campaign(), "E agora?", conversation, null));
+        assertThat(claim(jobOf(later)).input().path("history")).isEmpty();
+        stopTurn(gm, later);
+        assertThat(dismissal(gm, "DELETE", draft.toString()).statusCode()).isEqualTo(204);
+        assertThat(turnIds(gm, conversation)).startsWith(draft.toString());
+    }
+
+    // --- Story 5.3 part B: the draft's proposal
+
+    private static final String PROPOSED = "{\"outcome\":\"done\",\"result\":{\"proposal\":"
+            + "{\"name\":\"Emboscada na Cripta\",\"recordType\":\"encounter\"}}}";
+
+    @Test
+    void aDraftsProposalIsStoredWithItsDoneAndExposedOnTheStreamAndTheStoredTurnsWithTheNamesInItsClaim()
+            throws Exception {
+        Gm gm = signUp();
+        List<UUID> passages = accepted(gm, 1);
+        UUID turnId = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        Claim claim = claim(jobOf(turnId));
+        // recordTypeNames: each recordTypes key with the name of the system's type.
+        JsonNode names = claim.input().path("recordTypeNames");
+        assertThat(strings(claim.input().path("recordTypes"))).contains("encounter", "character_sheet");
+        assertThat(names.propertyNames()).containsExactlyInAnyOrderElementsOf(
+                strings(claim.input().path("recordTypes")));
+        assertThat(names.path("encounter").asString()).isEqualTo("encounter");
+        assertThat(names.path("character_sheet").asString()).isEqualTo("character sheet");
+        postEvents(claim, 1, List.of(delta("## Encontro na cripta\n\n"), citation(passages.getFirst(), 0)),
+                List.of());
+
+        assertThat(report(claim, PROPOSED).statusCode()).isEqualTo(204);
+
+        JsonNode proposal = done(gm, turnId, null).path("proposal");
+        assertThat(proposal.path("name").asString()).isEqualTo("Emboscada na Cripta");
+        assertThat(proposal.path("recordType").asString()).isEqualTo("encounter");
+        // Stored: the type plain, the name encrypted under the turn's own binding.
+        TurnRow row = conversations.turns.get(turnId);
+        assertThat(row.proposalType()).isEqualTo("encounter");
+        assertThat(new String(row.proposalName(), StandardCharsets.ISO_8859_1)).doesNotContain("Emboscada");
+        assertThat(as(gm.id(), () -> vault.decryptText(new io.github.gmshield.vault.service.Binding("turn",
+                "proposal_name", turnId, gm.id()), row.proposalName()))).isEqualTo("Emboscada na Cripta");
+        assertThat(row.toString()).doesNotContain("Emboscada");
+        // Reopened: the stored turn's done has it too.
+        JsonNode items = json(get(gm, "/api/v1/conversations/" + row.conversationId() + "/turns")).path("items");
+        JsonNode storedDone = items.get(0).path("events").get(2);
+        assertThat(storedDone.path("type").asString()).isEqualTo("done");
+        assertThat(storedDone.path("data").path("proposal")).isEqualTo(proposal);
+        // A line says a proposal was stored, never its name, the request or the draft.
+        assertThat(logged.list).anySatisfy(event -> {
+            assertThat(event.getMessage()).isEqualTo("conversation.proposal_stored");
+            assertThat(event.getKeyValuePairs()).anySatisfy(pair -> {
+                assertThat(pair.key).isEqualTo("recordType");
+                assertThat(pair.value).isEqualTo("encounter");
+            });
+        });
+        assertThat(logged.list).allSatisfy(event -> assertThat(event.getFormattedMessage() + " "
+                + event.getKeyValuePairs()).doesNotContain("Emboscada").doesNotContain("cripta")
+                .doesNotContain("Cripta").doesNotContain("character sheet"));
+    }
+
+    @Test
+    void aStoppedOrSilentDraftOrOneDoneWithNoResultOrAnAnswerHasNoProposalInItsDone() throws Exception {
+        Gm gm = signUp();
+        List<UUID> passages = accepted(gm, 1);
+        // Stopped: the later done's proposal is not stored, and done has none.
+        UUID stopped = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        Claim claim = claim(jobOf(stopped));
+        postEvents(claim, 1, List.of(delta("## Encontro"), citation(passages.getFirst(), 0)), List.of());
+        assertThat(stopTurn(gm, stopped).statusCode()).isEqualTo(204);
+        assertThat(report(claim, PROPOSED).statusCode()).isEqualTo(204);
+        assertThat(done(gm, stopped, null).has("proposal")).isFalse();
+        assertThat(conversations.turns.get(stopped).proposed()).isFalse();
+
+        // Silent: stored, but done is silent and shows none, also when reopened.
+        UUID silent = turnId(askKind(gm, "Um dragão de gelo", null, null, "draft"));
+        Claim empty = claim(jobOf(silent));
+        postEvents(empty, 1, List.of(delta("Nada nas fontes serve para este rascunho.")), List.of());
+        assertThat(report(empty, PROPOSED).statusCode()).isEqualTo(204);
+        JsonNode silentDone = done(gm, silent, null);
+        assertThat(silentDone.path("silent").asBoolean()).isTrue();
+        assertThat(silentDone.has("proposal")).isFalse();
+        UUID conversation = conversations.turns.get(silent).conversationId();
+        assertThat(json(get(gm, "/api/v1/conversations/" + conversation + "/turns")).path("items").toString())
+                .doesNotContain("proposal");
+
+        // Part A's worker: done with no result, or a result with no proposal.
+        for (String outcome : List.of("{\"outcome\":\"done\"}", "{\"outcome\":\"done\",\"result\":{}}")) {
+            UUID old = turnId(askKind(gm, DRAFT, null, null, "draft"));
+            Claim oldClaim = claim(jobOf(old));
+            postEvents(oldClaim, 1, List.of(delta("## Cripta"), citation(passages.getFirst(), 0)), List.of());
+            assertThat(report(oldClaim, outcome).statusCode()).isEqualTo(204);
+            JsonNode oldDone = done(gm, old, null);
+            assertThat(oldDone.path("silent").asBoolean()).isFalse();
+            assertThat(oldDone.has("proposal")).isFalse();
+            assertThat(conversations.turns.get(old).proposed()).isFalse();
+        }
+
+        // An answer reports none, and a proposal in its result is never stored.
+        UUID answer = turnId(ask(gm, gm.campaign(), QUESTION));
+        Claim answered = claim(jobOf(answer));
+        postEvents(answered, 1, List.of(delta("Fire Bolt causa 1d10."), citation(passages.getFirst(), 0)), List.of());
+        assertThat(report(answered, PROPOSED).statusCode()).isEqualTo(204);
+        assertThat(done(gm, answer, null).has("proposal")).isFalse();
+        assertThat(conversations.turns.get(answer).proposed()).isFalse();
+    }
+
+    @Test
+    void aProposedTypeThatIsNotAKeyOfTheSystemIsStoredAsNullAndANullTypeIsKept() throws Exception {
+        Gm gm = signUp();
+        List<UUID> passages = accepted(gm, 1);
+        for (String type : List.of("\"dragon_lair\"", "\"Encounter\"", "null")) {
+            UUID turnId = turnId(askKind(gm, DRAFT, null, null, "draft"));
+            Claim claim = claim(jobOf(turnId));
+            postEvents(claim, 1, List.of(delta("## Covil"), citation(passages.getFirst(), 0)), List.of());
+
+            HttpResponse<String> reported = report(claim, "{\"outcome\":\"done\",\"result\":{\"proposal\":"
+                    + "{\"name\":\"  Covil do Dragão  \",\"recordType\":" + type + "}}}");
+
+            assertThat(reported.statusCode()).as(type).isEqualTo(204);
+            JsonNode proposal = done(gm, turnId, null).path("proposal");
+            assertThat(proposal.path("name").asString()).isEqualTo("Covil do Dragão");
+            assertThat(proposal.has("recordType")).isTrue();
+            assertThat(proposal.path("recordType").isNull()).as(type).isTrue();
+            assertThat(conversations.turns.get(turnId).proposalType()).isNull();
+            assertThat(conversations.turns.get(turnId).proposed()).isTrue();
+        }
+        // A proposal with no recordType reads as null too.
+        UUID turnId = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        Claim claim = claim(jobOf(turnId));
+        postEvents(claim, 1, List.of(delta("## Covil"), citation(passages.getFirst(), 0)), List.of());
+        assertThat(report(claim, "{\"outcome\":\"done\",\"result\":{\"proposal\":{\"name\":\"Covil\"}}}")
+                .statusCode()).isEqualTo(204);
+        assertThat(done(gm, turnId, null).path("proposal").path("recordType").isNull()).isTrue();
+        assertThat(logged.list).anySatisfy(event -> {
+            assertThat(event.getMessage()).isEqualTo("conversation.proposal_stored");
+            assertThat(event.getKeyValuePairs()).anySatisfy(pair -> {
+                assertThat(pair.key).isEqualTo("typeDropped");
+                assertThat(pair.value).isEqualTo(true);
+            });
+        });
+        assertThat(logged.list).allSatisfy(event -> assertThat(event.getFormattedMessage() + " "
+                + event.getKeyValuePairs()).doesNotContain("dragon_lair").doesNotContain("Covil"));
+    }
+
+    @Test
+    void aMalformedProposalIsRefusedAsAnInvalidResultAndChangesNothing() throws Exception {
+        Gm gm = signUp();
+        List<UUID> passages = accepted(gm, 1);
+        UUID turnId = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        Claim claim = claim(jobOf(turnId));
+        postEvents(claim, 1, List.of(delta("## Encontro"), citation(passages.getFirst(), 0)), List.of());
+        String longName = "a".repeat(121);
+        String longestName = "\uD83D\uDC09".repeat(120);
+
+        for (String proposal : List.of("{\"name\":\"" + "x".repeat(500) + "\",\"recordType\":null}",
+                "{\"name\":\"" + longName + "\"}", "{\"name\":\"Cripta\",\"recordType\":7}",
+                "{\"name\":\"Cripta\",\"recordType\":[\"encounter\"]}", "{\"name\":\"   \"}",
+                "{\"name\":\"\"}", "{\"recordType\":\"encounter\"}", "{\"name\":7}", "\"Cripta\"", "null",
+                "[]")) {
+            HttpResponse<String> refused = report(claim, "{\"outcome\":\"done\",\"result\":{\"proposal\":"
+                    + proposal + "}}");
+            assertProblem(refused, 400, "job.result_invalid");
+        }
+        // Nothing changed: the turn is still running, with no proposal and no done.
+        assertThat(conversations.turns.get(turnId).proposed()).isFalse();
+        assertThat(jobs.row(jobOf(turnId)).state()).isEqualTo("running");
+        assertThat(logged.list).anySatisfy(event -> assertThat(event.getMessage()).isEqualTo("job.result_invalid"));
+
+        // 120 code points (each a surrogate pair) is the longest name accepted.
+        assertThat(report(claim, "{\"outcome\":\"done\",\"result\":{\"proposal\":{\"name\":\""
+                + longestName + "\",\"recordType\":\"encounter\"}}}").statusCode()).isEqualTo(204);
+        assertThat(done(gm, turnId, null).path("proposal").path("name").asString())
+                .isEqualTo("\uD83D\uDC09".repeat(120));
+    }
+
+    @Test
+    void aNameIsMeasuredOnceTrimmed() throws Exception {
+        Gm gm = signUp();
+        List<UUID> passages = accepted(gm, 1);
+        UUID turnId = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        Claim claim = claim(jobOf(turnId));
+        postEvents(claim, 1, List.of(delta("## Encontro"), citation(passages.getFirst(), 0)), List.of());
+        String name = "a".repeat(119);
+
+        assertThat(report(claim, "{\"outcome\":\"done\",\"result\":{\"proposal\":{\"name\":\"  " + name
+                + "    \",\"recordType\":null}}}").statusCode()).isEqualTo(204);
+
+        assertThat(done(gm, turnId, null).path("proposal").path("name").asString()).isEqualTo(name);
+    }
+
+    @Test
+    void anApprovedTypeIsNamedInTheClaimStoredAndExposedAsItsKeyAndLoggedAsApproved() throws Exception {
+        Gm gm = signUp();
+        List<UUID> passages = accepted(gm, 1);
+        UUID system = UUID.fromString(json(get(gm, "/api/v1/campaigns/current")).path("system").path("id").asString());
+        UUID typeId = Ids.newId();
+        OwnerContext.runAs(gm.id(), () -> knowledge.insertRecordTypes(List.of(new RecordTypeRow(typeId, gm.id(),
+                system, null, "talento", Ids.newId(), vault.encryptText(new io.github.gmshield.vault.service.Binding(
+                        "record_type", "name", typeId, gm.id()), "Talento Arcano"),
+                vault.fingerprint("record_type", "name", Library.uniqueForm("Talento Arcano")), 0, Instant.now()))));
+        UUID turnId = turnId(askKind(gm, DRAFT, null, null, "draft"));
+
+        Claim claim = claim(jobOf(turnId));
+
+        assertThat(strings(claim.input().path("recordTypes"))).contains("talento");
+        assertThat(claim.input().path("recordTypeNames").path("talento").asString()).isEqualTo("Talento Arcano");
+        postEvents(claim, 1, List.of(delta("## Talento"), citation(passages.getFirst(), 0)), List.of());
+        assertThat(report(claim, "{\"outcome\":\"done\",\"result\":{\"proposal\":{\"name\":\"Lâmina Rúnica\","
+                + "\"recordType\":\"talento\"}}}").statusCode()).isEqualTo(204);
+        assertThat(conversations.turns.get(turnId).proposalType()).isEqualTo("talento");
+        JsonNode proposal = done(gm, turnId, null).path("proposal");
+        assertThat(proposal.path("recordType").asString()).isEqualTo("talento");
+        assertThat(proposal.path("name").asString()).isEqualTo("Lâmina Rúnica");
+        assertThat(logged.list).anySatisfy(event -> {
+            assertThat(event.getMessage()).isEqualTo("conversation.proposal_stored");
+            assertThat(event.getKeyValuePairs()).anySatisfy(pair -> {
+                assertThat(pair.key).isEqualTo("recordType");
+                assertThat(pair.value).isEqualTo("approved");
+            });
+        });
+        assertThat(logged.list).allSatisfy(event -> assertThat(event.getFormattedMessage() + " "
+                + event.getKeyValuePairs()).doesNotContain("talento").doesNotContain("Talento")
+                .doesNotContain("Lâmina"));
+    }
+
+    // --- Story 5.4 part A: saving a draft through the save confirmation
+
+    private static final String DRAFTED = "## Emboscada na cripta\n\nTrês esqueletos guardam a porta.\n";
+
+    @Test
+    void aDoneDraftIsOfferedAndSavedAsAnArtifactWithItsMarkdownItsReferencesAndItsConversation() throws Exception {
+        Gm gm = signUp();
+        Source source = source(gm, gm.campaign(), List.of(1, 2));
+        UUID turnId = doneDraft(gm, source);
+        UUID conversation = conversations.turns.get(turnId).conversationId();
+        JsonNode offered = saving(gm, turnId);
+        assertThat(offered.path("state").asString()).isEqualTo("offered");
+        assertThat(offered.has("artifactId")).isTrue();
+        assertThat(offered.path("artifactId").isNull()).isTrue();
+
+        HttpResponse<String> saved = saveDraft(gm, turnId, "{\"name\":\"Emboscada na Cripta\","
+                + "\"recordType\":\"encounter\"}");
+
+        assertThat(saved.statusCode()).as(saved.body()).isEqualTo(201);
+        assertThat(saved.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        JsonNode artifact = json(saved);
+        UUID artifactId = UUID.fromString(artifact.path("id").asString());
+        assertThat(artifact.path("campaignId").asString()).isEqualTo(gm.campaign().toString());
+        assertThat(artifact.path("name").asString()).isEqualTo("Emboscada na Cripta");
+        assertThat(artifact.path("recordType").asString()).isEqualTo("encounter");
+        assertThat(artifact.path("fields")).isEmpty();
+        // The draft's Markdown, as stored, is the content (trimmed); the superscripts stay behind.
+        assertThat(artifact.path("content").asString()).isEqualTo(DRAFTED.strip());
+        assertThat(artifact.path("conversationId").asString()).isEqualTo(conversation.toString());
+        assertThat(artifact.path("version").asInt()).isEqualTo(1);
+        JsonNode copied = artifact.path("references");
+        assertThat(copied).hasSize(2);
+        assertThat(copied.get(0).path("number").asInt()).isEqualTo(1);
+        assertThat(copied.get(0).path("kind").asString()).isEqualTo("passage");
+        assertThat(copied.get(0).path("materialName").asString()).isEqualTo(MATERIAL_NAME);
+        assertThat(strings(copied.get(0).path("sectionPath"))).isEqualTo(SECTION);
+        assertThat(copied.get(0).path("page").asInt()).isEqualTo(1);
+        assertThat(strings(copied.get(0).path("passageIds"))).containsExactly(source.passages().get(0).toString());
+        assertThat(copied.get(0).path("removed").asBoolean()).isFalse();
+        assertThat(copied.get(0).path("tier").asString()).isEqualTo("campaign");
+        assertThat(copied.get(1).path("page").asInt()).isEqualTo(2);
+        assertThat(copied.get(0).has("artifactId")).isFalse();
+        // The turn's references, for the same places.
+        assertThat(copied).isEqualTo(done(gm, turnId, null).path("references"));
+
+        // Saved: the turn names the artifact; its events keep the agent's text.
+        JsonNode state = saving(gm, turnId);
+        assertThat(state.path("state").asString()).isEqualTo("saved");
+        assertThat(state.path("artifactId").asString()).isEqualTo(artifactId.toString());
+        assertThat(streamAll(gm, turnId, null).stream().filter(event -> "delta".equals(event.name()))
+                .map(event -> JSON.readTree(event.data()).path("text").asString()).toList()).containsExactly(DRAFTED);
+        assertThat(conversations.turns.get(turnId).savedRecordId()).isEqualTo(artifactId);
+        // The artifact page reads the same, with its conversation and references.
+        JsonNode read = json(get(gm, "/api/v1/campaigns/" + gm.campaign() + "/artifacts/" + artifactId));
+        assertThat(read.path("conversationId").asString()).isEqualTo(conversation.toString());
+        assertThat(read.path("references")).isEqualTo(copied);
+        assertThat(read.path("content").asString()).isEqualTo(DRAFTED.strip());
+        // Indexed as any artifact: one index job, created with it.
+        assertThat(jobs.rows.values()).anySatisfy(job -> {
+            assertThat(job.kind()).isEqualTo("index.artifact");
+            assertThat(job.ownerId()).isEqualTo(gm.id());
+        });
+        // The copies are sealed again under the artifact, never the turn's ciphertexts.
+        ArtifactReferenceRow row = artifactReferences.rows.get(artifactId + "/1");
+        assertThat(new String(row.materialName(), StandardCharsets.ISO_8859_1)).doesNotContain(MATERIAL_NAME);
+        assertThat(row.versionId()).isEqualTo(source.versionId());
+        assertThat(row.materialId()).isEqualTo(source.materialId());
+        assertThat(as(gm.id(), () -> vault.decryptText(new io.github.gmshield.vault.service.Binding(
+                "artifact_reference", "material_name:1", artifactId, gm.id()), row.materialName())))
+                .isEqualTo(MATERIAL_NAME);
+        assertThat(records.artifacts.get(artifactId).conversationId()).isEqualTo(conversation);
+
+        // Twice (another tab): one artifact; the second is turn_saved, and so are a decline and a reopen.
+        assertProblem(saveDraft(gm, turnId, "{\"name\":\"Outra\",\"recordType\":\"encounter\"}"), 409,
+                "conversation.turn_saved");
+        assertProblem(saveDecline(gm, "PUT", turnId.toString()), 409, "conversation.turn_saved");
+        assertProblem(saveDecline(gm, "DELETE", turnId.toString()), 409, "conversation.turn_saved");
+        assertThat(json(get(gm, "/api/v1/campaigns/" + gm.campaign() + "/artifacts")).path("total").asLong())
+                .isOne();
+        assertThat(saving(gm, turnId).path("artifactId").asString()).isEqualTo(artifactId.toString());
+        // A line says it was saved, with ids and counts only.
+        assertThat(logged.list).anySatisfy(event -> assertThat(event.getMessage()).isEqualTo("artifacts.draft_saved"));
+        assertThat(logged.list).allSatisfy(event -> assertThat(event.getFormattedMessage() + " "
+                + event.getKeyValuePairs()).doesNotContain("Emboscada").doesNotContain("esqueletos")
+                .doesNotContain(MATERIAL_NAME));
+    }
+
+    @Test
+    void anEditedSaveKeepsTheEditedValuesWhileTheTurnKeepsTheAgentsText() throws Exception {
+        Gm gm = signUp();
+        UUID turnId = doneDraft(gm, source(gm, gm.campaign(), List.of(1, 2)));
+
+        HttpResponse<String> saved = saveDraft(gm, turnId, "{\"name\":\"  Cripta  \",\"recordType\":\"creature\","
+                + "\"content\":\"## Cripta\\n\\nUm esqueleto.\"}");
+
+        assertThat(saved.statusCode()).as(saved.body()).isEqualTo(201);
+        JsonNode artifact = json(saved);
+        assertThat(artifact.path("name").asString()).isEqualTo("Cripta");
+        assertThat(artifact.path("recordType").asString()).isEqualTo("creature");
+        assertThat(artifact.path("content").asString()).isEqualTo("## Cripta\n\nUm esqueleto.");
+        assertThat(artifact.path("references")).hasSize(2);
+        assertThat(streamAll(gm, turnId, null).stream().filter(event -> "delta".equals(event.name()))
+                .map(event -> JSON.readTree(event.data()).path("text").asString()).toList()).containsExactly(DRAFTED);
+        // The proposal on the turn's done is unchanged too.
+        assertThat(done(gm, turnId, null).path("proposal").path("name").asString()).isEqualTo("Emboscada na Cripta");
+    }
+
+    @Test
+    void aSaveOutsideItsLimitsIsRefusedOnItsFieldAndStoresNothing() throws Exception {
+        Gm gm = signUp();
+        UUID turnId = doneDraft(gm, source(gm, gm.campaign(), List.of(1)));
+
+        HttpResponse<String> noType = saveDraft(gm, turnId, "{\"name\":\"Cripta\",\"recordType\":null}");
+        assertProblem(noType, 400, "request.invalid");
+        assertThat(json(noType).path("params").path("field").asString()).isEqualTo("recordType");
+        HttpResponse<String> emptyType = saveDraft(gm, turnId, "{\"name\":\"Cripta\",\"recordType\":\"\"}");
+        assertThat(json(emptyType).path("params").path("field").asString()).isEqualTo("recordType");
+        HttpResponse<String> tooLong = saveDraft(gm, turnId, "{\"name\":\"Cripta\",\"recordType\":\"encounter\","
+                + "\"content\":\"" + "a".repeat(20_001) + "\"}");
+        assertProblem(tooLong, 400, "request.invalid");
+        assertThat(json(tooLong).path("params").path("field").asString()).isEqualTo("content");
+        HttpResponse<String> blankName = saveDraft(gm, turnId, "{\"name\":\"   \",\"recordType\":\"encounter\"}");
+        assertThat(json(blankName).path("params").path("field").asString()).isEqualTo("name");
+        assertProblem(saveDraft(gm, turnId, "nope"), 400, "request.invalid");
+        assertProblem(saveDraft(gm, turnId, "null"), 400, "request.invalid");
+
+        // Nothing stored: no artifact, no reference, the turn still offered.
+        assertThat(json(get(gm, "/api/v1/campaigns/" + gm.campaign() + "/artifacts")).path("total").asLong())
+                .isZero();
+        assertThat(records.artifacts.values()).noneMatch(row -> row.ownerId().equals(gm.id()));
+        assertThat(saving(gm, turnId).path("state").asString()).isEqualTo("offered");
+        assertThat(conversations.turns.get(turnId).savedRecordId()).isNull();
+        // 20,000 code points is the longest content.
+        assertThat(saveDraft(gm, turnId, "{\"name\":\"Cripta\",\"recordType\":\"encounter\",\"content\":\""
+                + "a".repeat(20_000) + "\"}").statusCode()).isEqualTo(201);
+    }
+
+    @Test
+    void onlyADoneDraftThatIsNeitherStoppedNorSilentIsOfferedSavedDeclinedOrReopened() throws Exception {
+        Gm gm = signUp();
+        List<UUID> passages = accepted(gm, 1);
+        String body = "{\"name\":\"Cripta\",\"recordType\":\"encounter\"}";
+        // Streaming: no saving, and every route refuses.
+        UUID running = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        Claim runningClaim = claim(jobOf(running));
+        postEvents(runningClaim, 1, List.of(delta("## Cripta"), citation(passages.getFirst(), 0)), List.of());
+        // Stopped.
+        UUID stopped = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        Claim stoppedClaim = claim(jobOf(stopped));
+        postEvents(stoppedClaim, 1, List.of(delta("## Cripta"), citation(passages.getFirst(), 0)), List.of());
+        assertThat(stopTurn(gm, stopped).statusCode()).isEqualTo(204);
+        // Silent.
+        UUID silent = turnId(askKind(gm, "Um dragão de gelo", null, null, "draft"));
+        Claim silentClaim = claim(jobOf(silent));
+        postEvents(silentClaim, 1, List.of(delta("Nada nas fontes serve.")), List.of());
+        assertThat(report(silentClaim, PROPOSED).statusCode()).isEqualTo(204);
+        // Failed.
+        UUID failed = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        assertThat(report(claim(jobOf(failed)), "{\"outcome\":\"failed\",\"code\":\"model.unavailable\"}")
+                .statusCode()).isEqualTo(204);
+        // An answer.
+        UUID answer = answered(gm, QUESTION, List.of(delta("Fire Bolt causa 1d10."), citation(passages.getFirst(), 0)));
+
+        for (UUID turnId : List.of(running, stopped, silent, failed, answer)) {
+            assertProblem(saveDraft(gm, turnId, body), 409, "conversation.turn_not_saveable");
+            assertProblem(saveDecline(gm, "PUT", turnId.toString()), 409, "conversation.turn_not_saveable");
+            assertProblem(saveDecline(gm, "DELETE", turnId.toString()), 409, "conversation.turn_not_saveable");
+            assertThat(conversations.turns.get(turnId).savedRecordId()).as(turnId.toString()).isNull();
+            assertThat(conversations.turns.get(turnId).saveDeclinedAt()).as(turnId.toString()).isNull();
+        }
+        UUID conversation = conversations.turns.get(running).conversationId();
+        assertThat(json(get(gm, "/api/v1/conversations/" + conversation + "/turns")).path("items"))
+                .allSatisfy(item -> assertThat(item.has("saving")).as(item.path("id").asString()).isFalse());
+        assertThat(json(get(gm, "/api/v1/campaigns/" + gm.campaign() + "/artifacts")).path("total").asLong())
+                .isZero();
+
+        // Unknown, malformed and another owner's turns are not found.
+        Gm other = signUp();
+        UUID offered = doneDraft(gm, source(gm, gm.campaign(), List.of(1)));
+        for (String id : List.of(UUID.randomUUID().toString(), "nope", offered.toString())) {
+            Gm asking = id.equals(offered.toString()) ? other : gm;
+            assertNotFound(saveDraft(asking, id, body));
+            assertNotFound(saveDecline(asking, "PUT", id));
+            assertNotFound(saveDecline(asking, "DELETE", id));
+        }
+        assertThat(saving(gm, offered).path("state").asString()).isEqualTo("offered");
+    }
+
+    @Test
+    void agoraNaoDeclinesSalvarComoArtefatoOffersAgainAndBothAreSafeToRepeat() throws Exception {
+        Gm gm = signUp();
+        UUID turnId = doneDraft(gm, source(gm, gm.campaign(), List.of(1)));
+        UUID conversation = conversations.turns.get(turnId).conversationId();
+        long version = json(get(gm, "/api/v1/conversations/" + conversation)).path("version").asLong();
+
+        for (int time = 0; time < 2; time++) {
+            HttpResponse<String> declined = saveDecline(gm, "PUT", turnId.toString());
+            assertThat(declined.statusCode()).as(declined.body()).isEqualTo(204);
+            assertThat(declined.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        }
+        JsonNode state = saving(gm, turnId);
+        assertThat(state.path("state").asString()).isEqualTo("declined");
+        assertThat(state.path("artifactId").isNull()).isTrue();
+        Instant declinedAt = conversations.turns.get(turnId).saveDeclinedAt();
+        assertThat(declinedAt).isNotNull();
+
+        for (int time = 0; time < 2; time++) {
+            assertThat(saveDecline(gm, "DELETE", turnId.toString()).statusCode()).isEqualTo(204);
+        }
+        assertThat(saving(gm, turnId).path("state").asString()).isEqualTo("offered");
+        assertThat(conversations.turns.get(turnId).saveDeclinedAt()).isNull();
+        // Neither moves the conversation's version; the turn's events are unchanged.
+        assertThat(json(get(gm, "/api/v1/conversations/" + conversation)).path("version").asLong())
+                .isEqualTo(version);
+        assertThat(streamAll(gm, turnId, null).stream().filter(event -> "delta".equals(event.name())).count())
+                .isOne();
+
+        // A declined draft can still be saved (as from another tab that still shows the card).
+        assertThat(saveDecline(gm, "PUT", turnId.toString()).statusCode()).isEqualTo(204);
+        HttpResponse<String> saved = saveDraft(gm, turnId, "{\"name\":\"Cripta\",\"recordType\":\"encounter\"}");
+        assertThat(saved.statusCode()).as(saved.body()).isEqualTo(201);
+        assertThat(saving(gm, turnId).path("state").asString()).isEqualTo("saved");
+        assertThat(logged.list).anySatisfy(event -> assertThat(event.getMessage())
+                .isEqualTo("conversation.save_declined"));
+        assertThat(logged.list).anySatisfy(event -> assertThat(event.getMessage())
+                .isEqualTo("conversation.save_reopened"));
+    }
+
+    @Test
+    void aDraftWhoseSavedArtifactIsDeletedReadsDeclinedAndCanBeSavedAgain() throws Exception {
+        Gm gm = signUp();
+        UUID turnId = doneDraft(gm, source(gm, gm.campaign(), List.of(1)));
+        String body = "{\"name\":\"Cripta\",\"recordType\":\"encounter\"}";
+        UUID first = UUID.fromString(json(saveDraft(gm, turnId, body)).path("id").asString());
+
+        // Being deleted (5.2 part B): declined.
+        assertThat(send(gm, "DELETE", "/api/v1/campaigns/" + gm.campaign() + "/artifacts/" + first, "")
+                .statusCode()).isEqualTo(202);
+        JsonNode state = saving(gm, turnId);
+        assertThat(state.path("state").asString()).isEqualTo("declined");
+        assertThat(state.path("artifactId").isNull()).isTrue();
+        // Gone, its row removed (PostgreSQL sets the turn's column to null): still declined, never offered again.
+        as(gm.id(), () -> {
+            conversations.artifactGone(first);
+            return null;
+        });
+        assertThat(conversations.turns.get(turnId).savedRecordId()).isNull();
+        assertThat(saving(gm, turnId).path("state").asString()).isEqualTo("declined");
+        assertThat(saveDecline(gm, "PUT", turnId.toString()).statusCode()).isEqualTo(204);
+
+        // "Salvar como artefato" offers it again, and a new save makes a new artifact.
+        assertThat(saveDecline(gm, "DELETE", turnId.toString()).statusCode()).isEqualTo(204);
+        assertThat(saving(gm, turnId).path("state").asString()).isEqualTo("offered");
+        HttpResponse<String> again = saveDraft(gm, turnId, body);
+        assertThat(again.statusCode()).as(again.body()).isEqualTo(201);
+        assertThat(saving(gm, turnId).path("artifactId").asString()).isEqualTo(json(again).path("id").asString())
+                .isNotEqualTo(first.toString());
+    }
+
+    @Test
+    void aDraftSavedWhileItsArtifactIsStillDeletingLetsGoOfItWhenOfferedAgain() throws Exception {
+        Gm gm = signUp();
+        UUID turnId = doneDraft(gm, source(gm, gm.campaign(), List.of(1)));
+        String body = "{\"name\":\"Cripta\",\"recordType\":\"encounter\"}";
+        UUID first = UUID.fromString(json(saveDraft(gm, turnId, body)).path("id").asString());
+        assertThat(send(gm, "DELETE", "/api/v1/campaigns/" + gm.campaign() + "/artifacts/" + first, "")
+                .statusCode()).isEqualTo(202);
+
+        // Saved again straight from declined, while the first row still exists: the turn names the new one.
+        HttpResponse<String> again = saveDraft(gm, turnId, body);
+
+        assertThat(again.statusCode()).as(again.body()).isEqualTo(201);
+        UUID second = UUID.fromString(json(again).path("id").asString());
+        assertThat(conversations.turns.get(turnId).savedRecordId()).isEqualTo(second);
+        assertThat(saving(gm, turnId).path("state").asString()).isEqualTo("saved");
+    }
+
+    @Test
+    void aSaveThatLosesTheRaceAfterWritingTheArtifactRollsItAllBack() throws Exception {
+        Gm gm = signUp();
+        UUID turnId = doneDraft(gm, source(gm, gm.campaign(), List.of(1, 2)));
+        // Another save commits between this one's read of the turn and its update.
+        conversations.loseNextSave.set(true);
+
+        HttpResponse<String> lost = saveDraft(gm, turnId, "{\"name\":\"Cripta\",\"recordType\":\"encounter\"}");
+
+        assertProblem(lost, 409, "conversation.turn_saved");
+        // Nothing of the artifact written before the refusal is left: no identity, version, reference or index job.
+        assertThat(records.artifacts.values()).noneMatch(row -> row.ownerId().equals(gm.id()));
+        assertThat(artifactVersions.rows.values()).noneMatch(row -> row.ownerId().equals(gm.id()));
+        assertThat(artifactReferences.rows.values()).noneMatch(row -> row.ownerId().equals(gm.id()));
+        assertThat(jobs.rows.values()).noneMatch(job -> job.ownerId().equals(gm.id())
+                && job.kind().equals("index.artifact"));
+        assertThat(conversations.turns.get(turnId).savedRecordId()).isNull();
+        assertThat(saving(gm, turnId).path("state").asString()).isEqualTo("offered");
+    }
+
+    /** A draft, claimed, streamed with a citation of the first passage and, with two, the second; done with PROPOSED. */
+    private UUID doneDraft(Gm gm, Source source) throws Exception {
+        UUID turnId = turnId(askKind(gm, DRAFT, null, null, "draft"));
+        Claim claim = claim(jobOf(turnId));
+        List<Map<String, Object>> events = new ArrayList<>(List.of(delta(DRAFTED),
+                citation(source.passages().getFirst(), 22)));
+        if (source.passages().size() > 1) {
+            events.add(citation(source.passages().get(1), 54));
+        }
+        assertThat(postEvents(claim, 1, events, List.of()).statusCode()).isEqualTo(200);
+        assertThat(report(claim, PROPOSED).statusCode()).isEqualTo(204);
+        return turnId;
+    }
+
+    private HttpResponse<String> saveDraft(Gm gm, Object turnId, String body) throws Exception {
+        return send(gm, "POST", "/api/v1/turns/" + turnId + "/artifact", body);
+    }
+
+    private HttpResponse<String> saveDecline(Gm gm, String method, String turnId) throws Exception {
+        return send(gm, method, "/api/v1/turns/" + turnId + "/save-decline", "");
+    }
+
+    /** The stored turn's {@code saving}, as its conversation's turns read it (a missing node when absent). */
+    private JsonNode saving(Gm gm, UUID turnId) throws Exception {
+        UUID conversation = conversations.turns.get(turnId).conversationId();
+        for (JsonNode item : json(get(gm, "/api/v1/conversations/" + conversation + "/turns")).path("items")) {
+            if (item.path("id").asString().equals(turnId.toString())) {
+                return item.path("saving");
+            }
+        }
+        throw new AssertionError("turn not listed: " + turnId);
+    }
+
+    // --- limits (Story 9.3)
+
+    @Autowired
+    private io.github.gmshield.limits.data.InMemoryLimitStore limitStore;
+    @Autowired
+    private io.github.gmshield.accounts.service.Accounts accountService;
+
+    private void usedQuestions(Gm gm, int questions) {
+        limitStore.questions.put(new io.github.gmshield.limits.data.InMemoryLimitStore.AccountDay(gm.id(),
+                java.time.LocalDate.ofInstant(clock.instant(), io.github.gmshield.limits.service.UsageLimits.ZONE)),
+                questions);
+    }
+
+    private long questionsOf(Gm gm) throws Exception {
+        return json(get(gm, "/api/v1/account/usage")).path("questions").path("used").asLong();
+    }
+
+    @Test
+    void theFiftyFirstQuestionOrDraftIsRefusedAndNothingIsRecorded() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        usedQuestions(gm, 48);
+        assertThat(ask(gm, gm.campaign(), QUESTION).statusCode()).isEqualTo(201);
+        assertThat(askKind(gm, "Crie um item", null, "questions", "draft").statusCode()).isEqualTo(201);
+        assertThat(questionsOf(gm)).isEqualTo(50);
+        int turns = conversations.turns.size();
+        int rows = conversations.conversations.size();
+        int jobRows = jobs.rows.size();
+
+        for (String kind : List.of("question", "draft")) {
+            HttpResponse<String> refused = askKind(gm, QUESTION, null, "questions", kind);
+
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(429);
+            assertThat(json(refused).path("code").asString()).isEqualTo("limit.questions");
+            assertThat(json(refused).path("params").path("value").asInt()).isEqualTo(50);
+            assertThat(json(refused).path("params").path("used").asInt()).isEqualTo(50);
+            assertThat(json(refused).path("params").path("resetsAt").asString()).endsWith("T03:00:00Z");
+            assertThat(refused.headers().firstValue("Retry-After"))
+                    .contains(json(refused).path("params").path("retryAfterSeconds").asString());
+        }
+        assertThat(conversations.turns).hasSize(turns);
+        assertThat(conversations.conversations).hasSize(rows);
+        assertThat(jobs.rows).hasSize(jobRows);
+        assertThat(questionsOf(gm)).isEqualTo(50);
+
+        // A search is not counted, at the limit either; an allowlisted account is counted and not refused.
+        assertThat(createSearch(gm, gm.campaign(), QUERY, null, null).statusCode()).isEqualTo(202);
+        assertThat(questionsOf(gm)).isEqualTo(50);
+        io.github.gmshield.accounts.service.TestAccounts.allowlist(accountService, gm.id());
+        HttpResponse<String> renewed = send(gm, "POST", "/api/v1/session/renewal", "");
+        Gm allowlisted = new Gm(gm.id(), json(renewed).path("sessionToken").asString(), gm.campaign());
+        assertThat(ask(allowlisted, gm.campaign(), QUESTION).statusCode()).isEqualTo(201);
+        assertThat(questionsOf(allowlisted)).isEqualTo(51);
+    }
+
+    @Test
+    void aFailedAnswerAndADeletedConversationGiveNoQuestionBackAndAnInvalidQuestionCountsNothing() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        HttpResponse<String> asked = ask(gm, gm.campaign(), QUESTION);
+        Claim claim = claim(conversations.turns.get(turnId(asked)).jobId());
+        assertThat(report(claim, "{\"outcome\":\"failed\",\"code\":\"model.unavailable\",\"retry\":false}").statusCode())
+                .isEqualTo(204);
+        assertThat(ask(gm, gm.campaign(), QUESTION).statusCode()).isEqualTo(201);
+        assertThat(ask(gm, gm.campaign(), "  ").statusCode()).isEqualTo(400);
+        assertThat(ask(gm, UUID.randomUUID(), QUESTION).statusCode()).isEqualTo(404);
+        assertThat(send(gm, "DELETE", "/api/v1/conversations/" + conversationOf(asked), "").statusCode())
+                .isEqualTo(202);
+
+        assertThat(questionsOf(gm)).isEqualTo(2);
+    }
+
+    private HttpResponse<String> askKind(Gm gm, String question, UUID conversation, String area, String kind)
+            throws Exception {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("question", question);
+        if (conversation != null) {
+            body.put("conversationId", conversation.toString());
+        }
+        if (area != null) {
+            body.put("area", area);
+        }
+        body.put("kind", kind);
+        return send(gm, "POST", "/api/v1/campaigns/" + gm.campaign() + "/turns", JSON.writeValueAsString(body));
+    }
+
     private static String passageIds(List<UUID> passages) {
         return JSON.writeValueAsString(Map.of("ids", passages.stream().map(UUID::toString).toList()));
     }
@@ -3556,6 +4546,8 @@ class ConversationFlowTest {
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         AccountRow row = accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub)).orElseThrow();
         String session = json(response).path("sessionToken").asString();
+        // Story 10.5: a first sign-in creates no library; this is what the first-run guidance creates.
+        StarterLibrary.create(uri(""), CREDENTIAL, session);
         HttpResponse<String> campaign = client.send(HttpRequest.newBuilder(uri("/api/v1/campaigns/current"))
                 .header("Authorization", "Bearer " + CREDENTIAL).header("X-Session-Token", session).GET().build(),
                 HttpResponse.BodyHandlers.ofString());

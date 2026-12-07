@@ -21,6 +21,17 @@ import io.github.gmshield.jobs.data.InMemoryJobStream;
 import io.github.gmshield.jobs.data.JobMemoryStores;
 import io.github.gmshield.jobs.data.JobRow;
 import io.github.gmshield.jobs.service.JobSweep;
+import io.github.gmshield.knowledge.data.InMemoryRecordStore;
+import io.github.gmshield.knowledge.data.TermAliasRow;
+import io.github.gmshield.knowledge.data.TermRow;
+import io.github.gmshield.knowledge.data.ProposalRow;
+import io.github.gmshield.knowledge.data.InMemoryKnowledgeStore;
+import io.github.gmshield.knowledge.data.InMemoryOntologyStore;
+import io.github.gmshield.knowledge.data.RecordRow;
+import io.github.gmshield.library.web.StarterLibrary;
+import io.github.gmshield.limits.data.AbuseEventStore;
+import io.github.gmshield.limits.data.InMemoryUsageStore;
+import io.github.gmshield.materials.service.ExtractedRecords;
 import io.github.gmshield.library.data.LibraryTestStores;
 import io.github.gmshield.materials.data.InMemoryIndexStore;
 import io.github.gmshield.materials.data.InMemoryMaterialStore;
@@ -40,7 +51,9 @@ import io.github.gmshield.materials.data.VersionRow;
 import io.github.gmshield.materials.service.IndexReconcile;
 import io.github.gmshield.materials.service.IndexRetrySweep;
 import io.github.gmshield.materials.service.Materials;
+import io.github.gmshield.materials.service.ScopeReads;
 import io.github.gmshield.materials.service.TestMaterials;
+import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
 import io.github.gmshield.shared.service.TraceContext;
 import io.github.gmshield.vault.data.DataKeyStore;
@@ -142,6 +155,12 @@ class IngestionFlowTest {
         @Primary
         AuditStore inMemoryAudit() {
             return new InMemoryAuditStore();
+        }
+
+        @Bean
+        @Primary
+        InMemoryUsageStore inMemoryUsage() {
+            return new InMemoryUsageStore();
         }
     }
 
@@ -428,6 +447,8 @@ class IngestionFlowTest {
         VersionRow version = materials.versions.get(uploaded.versionId());
         assertThat(version.state()).isEqualTo("failed");
         assertThat(version.failureCode()).isEqualTo("ingestion.password_required");
+        // Story 9.8: not a rejected file.
+        assertThat(rejected(gm)).isZero();
         assertThat(uploads.rows).doesNotContainKey(uploaded.uploadId());
         assertThat(files.fileExists(gm.id(), uploaded.uploadId())).isFalse();
         sweep.sweep();
@@ -454,6 +475,8 @@ class IngestionFlowTest {
 
         assertThat(jobs.row(uploaded.jobId()).state()).isEqualTo("failed");
         assertThat(materials.versions.get(uploaded.versionId()).failureCode()).isEqualTo("ingestion.file_unreadable");
+        // Story 9.8: counted as a rejected file.
+        assertThat(rejected(gm)).isEqualTo(1);
         assertThat(json(get(gm, "/api/v1/materials/" + uploaded.materialId())).path("failure").asString())
                 .isEqualTo("ingestion.file_unreadable");
     }
@@ -966,7 +989,7 @@ class IngestionFlowTest {
 
     @Test
     void aTextUploadsReportGivesItsOriginalItsPagesAndItsTextsAndEndsTheChain() throws Exception {
-        Gm gm = signUp();
+        Gm gm = allowlist(signUp());
         byte[] text = "# Regras\n\nTexto da casa.\n".repeat(300).getBytes(StandardCharsets.UTF_8);
         Uploaded uploaded = upload(gm, text, "regras.md", null);
         JsonNode claim = claim(uploaded.jobId());
@@ -2281,7 +2304,7 @@ class IngestionFlowTest {
         assertThat(json(answer).toString()).isEqualTo("{\"outline\":[{\"level\":1,\"title\":\"A\",\"page\":1}],"
                 + "\"unreadable\":[{\"firstPage\":9,\"lastPage\":9},{\"firstPage\":40,\"lastPage\":41}],"
                 + "\"warnings\":[{\"code\":\"report.pages_unreadable\",\"count\":3},"
-                + "{\"code\":\"report.pages_unopened\",\"count\":2}]}");
+                + "{\"code\":\"report.pages_unopened\",\"count\":2}],\"records\":[]}");
         int stepsBefore = steps(uploaded.versionId()).size();
 
         // Matrix row "Reprocess": pages 9 and 40-41, read by two layout steps, give two new steps.
@@ -2774,6 +2797,1213 @@ class IngestionFlowTest {
         assertThat(state(gm, uploaded)).isEqualTo("needs_review");
     }
 
+    // --- Story 4.2: records
+
+    @Autowired
+    private InMemoryRecordStore records;
+    @Autowired
+    private InMemoryUsageStore usage;
+    @Autowired
+    private ExtractedRecords extracted;
+
+    @Test
+    void aRecordsStepReadsOnlyItsPagesPassagesWithTheTypeNamesAndItsRecordsAreStoredEncryptedWithTheirUsage()
+            throws Exception {
+        Gm gm = signUp();
+        UUID system = starterSystem(gm);
+        Uploaded uploaded = upload(gm, pdf(MIB), "Livro.pdf", null, "filename "
+                + Base64.getEncoder().encodeToString("Livro.pdf".getBytes(StandardCharsets.UTF_8)) + ",system "
+                + Base64.getEncoder().encodeToString(system.toString().getBytes(StandardCharsets.UTF_8)));
+        cleanReport(uploaded.jobId(), claim(uploaded.jobId()), 25, "2", true);
+        for (int i = 0; i < 4; i++) {
+            StepRow step = offeredStep(uploaded.versionId());
+            JsonNode claim = claim(step.jobId());
+            report(step, claim, step.stage().equals("triage") ? triage(step, step.firstPage(), step.lastPage(), List.of())
+                    : layout(step, claim, step.firstPage(), step.lastPage(), List.of()));
+        }
+        StepRow passages = passagesStep(uploaded.versionId());
+        // The passages report names one records step per ten pages, each over the passages of its pages.
+        report(passages, claim(passages.jobId()), passagesReport(passage(3, "Intro", "Prefácio"),
+                passage(12, "Fireball\nfake:record spell Fireball", "Magias", "Fireball"),
+                passage(15, "Shield\nA ward.", "Magias", "Shield"), passage(21, "Grappling\nA rule.", "Regras"))
+                .replace("\"next\":[]", "\"next\":[" + recordsStep(1, 10) + "," + recordsStep(11, 20) + ","
+                        + recordsStep(21, 25) + "]"));
+        List<PassageRow> stored = passages(uploaded.versionId());
+        assertThat(state(gm, uploaded)).isEqualTo("processing");
+        assertThat(steps(uploaded.versionId()).stream().filter(StepRow::inputPassages))
+                .extracting(StepRow::stage, StepRow::firstPage, StepRow::lastPage, StepRow::inputFileId)
+                .containsExactlyInAnyOrder(tuple("records", 1, 10, null), tuple("records", 11, 20, null),
+                        tuple("records", 21, 25, null));
+
+        UUID callId = UUID.randomUUID();
+        for (int round = 0; round < 3; round++) {
+            StepRow step = offeredStep(uploaded.versionId());
+            assertThat(step.stage()).isEqualTo("records");
+            // Only a records step calls a model: a claim that states no provider is refused, and the job ends failed.
+            JsonNode claim = claimWithModel(step.jobId());
+            JsonNode input = claim.path("input");
+            assertThat(claim.path("model").path("provider").asString()).isEqualTo("azure-openai");
+            assertThat(jobs.row(step.jobId()).modelProvider()).isEqualTo("azure-openai");
+            assertThat(input.path("stage").asString()).isEqualTo("records");
+            assertThat(input.path("input").asString()).isEqualTo("passages");
+            assertThat(input.path("recordTypes").toString()).isEqualTo("[\"rule\",\"spell\",\"item\"]");
+            assertThat(input.path("recordTypeNames").toString())
+                    .isEqualTo("{\"rule\":\"rule\",\"spell\":\"spell\",\"item\":\"item\"}");
+            assertThat(input.path("firstPage").asInt()).isEqualTo(step.firstPage());
+            assertThat(input.path("lastPage").asInt()).isEqualTo(step.lastPage());
+            assertThat(input.has("inputFileId")).isFalse();
+            assertThat(input(step.jobId(), claim, "source").statusCode()).isEqualTo(404);
+            assertThat(input(step.jobId(), claim, "texts").statusCode()).isEqualTo(404);
+            HttpResponse<byte[]> opened = input(step.jobId(), claim, "passages");
+            assertThat(opened.statusCode()).isEqualTo(200);
+            List<JsonNode> lines = new String(opened.body(), StandardCharsets.UTF_8).lines().map(JSON::readTree).toList();
+            // Matrix row "Spell pages": only the passages of the step's own pages, with their backend ids.
+            assertThat(lines).allSatisfy(line -> assertThat(line.path("page").asInt())
+                    .isBetween(step.firstPage(), step.lastPage()));
+            if (step.firstPage() == 1) {
+                assertThat(lines).extracting(line -> line.path("id").asString())
+                        .containsExactly(stored.get(0).id().toString());
+                // Matrix row "Prose only": no record, and the passages stay.
+                report(step, claim, "{\"pipelineVersion\":\"2\",\"records\":[],\"next\":[]}");
+            } else if (step.firstPage() == 11) {
+                assertThat(lines).extracting(line -> line.path("id").asString(), line -> line.path("text").asString(),
+                        line -> line.path("sectionPath").toString()).containsExactly(
+                        tuple(stored.get(1).id().toString(), "Fireball\nfake:record spell Fireball",
+                                "[\"Magias\",\"Fireball\"]"),
+                        tuple(stored.get(2).id().toString(), "Shield\nA ward.", "[\"Magias\",\"Shield\"]"));
+                // The usage comes with the outcome, counted once per worker-minted call id however often it is sent.
+                HttpResponse<String> reported = outcome(step.jobId(), claim, "{\"outcome\":\"done\",\"result\":"
+                        + recordsReport(record("spell", "Fireball", stored.get(1).id(), "Level", "3"),
+                        record("spell", "Shield", stored.get(2).id(), "Level", "1", "Casting time", "1 reaction"))
+                        + ",\"usage\":[" + callUsage(callId) + "," + callUsage(callId) + "]}");
+                assertThat(reported.statusCode()).as(reported.body()).isEqualTo(204);
+            } else {
+                report(step, claim, recordsReport(record("rule", "Grappling", stored.get(3).id(), "Check",
+                        "Athletics")));
+            }
+        }
+
+        assertThat(state(gm, uploaded)).isEqualTo("needs_review");
+        assertThat(usage.rows.get(callId)).satisfies(row -> {
+            assertThat(row.ownerId()).isEqualTo(gm.id());
+            assertThat(row.provider()).isEqualTo("azure-openai");
+            assertThat(row.input()).isEqualTo(1200);
+        });
+        assertThat(usage.rows.values().stream().filter(row -> row.callId().equals(callId))).hasSize(1);
+        List<RecordRow> rows = recordsOf(uploaded.versionId());
+        assertThat(rows).extracting(RecordRow::type, RecordRow::firstPage, RecordRow::passageIds).containsExactly(
+                tuple("spell", 12, List.of(stored.get(1).id())), tuple("spell", 15, List.of(stored.get(2).id())),
+                tuple("rule", 21, List.of(stored.get(3).id())));
+        assertThat(rows).allSatisfy(row -> assertThat(row.ownerId()).isEqualTo(gm.id()));
+        RecordRow shield = rows.get(1);
+        // Matrix row "Encrypted": the name and the fields are vault ciphertexts, bound to the record.
+        assertThat(new String(shield.name(), StandardCharsets.ISO_8859_1)).doesNotContain("Shield");
+        assertThat(new String(shield.fields(), StandardCharsets.ISO_8859_1)).doesNotContain("reaction");
+        assertThat(vault.decryptText(new Binding("record", "name", shield.id(), gm.id()), shield.name()))
+                .isEqualTo("Shield");
+        assertThat(JSON.readTree(vault.decrypt(new Binding("record", "fields", shield.id(), gm.id()), shield.fields()))
+                .toString()).isEqualTo("[{\"name\":\"Level\",\"value\":\"1\"},{\"name\":\"Casting time\","
+                        + "\"value\":\"1 reaction\"}]");
+        assertThat(passages(uploaded.versionId())).isEqualTo(stored);
+
+        // The quality report lists the counts by type; the records tab counts nothing until the GM accepts.
+        JsonNode reportView = json(get(gm, "/api/v1/materials/" + uploaded.materialId() + "/report"));
+        assertThat(reportView.path("records").toString())
+                .isEqualTo("[{\"type\":\"rule\",\"count\":1},{\"type\":\"spell\",\"count\":2}]");
+        assertThat(reportView.path("warnings").toString()).doesNotContain("records_unread");
+        assertThat(recordCounts(gm, system)).containsEntry("spell", 0L).containsEntry("rule", 0L);
+        accept(gm, uploaded);
+        assertThat(recordCounts(gm, system)).containsEntry("rule", 1L).containsEntry("spell", 2L)
+                .containsEntry("item", 0L).containsEntry("creature", 0L);
+        // Ids and counts only: never a name, a field or a passage's text in the log.
+        assertThat(logged.list).noneMatch(event -> event.getFormattedMessage().contains("Shield")
+                || String.valueOf(event.getKeyValuePairs()).contains("Shield")
+                || String.valueOf(event.getKeyValuePairs()).contains("reaction"));
+    }
+
+    @Test
+    void aCampaignMaterialsRecordsCountUnderItsSystemOnceAccepted() throws Exception {
+        Gm gm = signUp();
+        UUID system = starterSystem(gm);
+        String campaign = json(get(gm, "/api/v1/campaigns")).path("items").get(0).path("id").asString();
+        Uploaded uploaded = upload(gm, pdf(MIB), "Campanha.pdf", null, "filename "
+                + Base64.getEncoder().encodeToString("Campanha.pdf".getBytes(StandardCharsets.UTF_8)) + ",campaign "
+                + Base64.getEncoder().encodeToString(campaign.getBytes(StandardCharsets.UTF_8)));
+        StepRow passages = passagesStepAfterReading(uploaded, 2);
+        report(passages, claim(passages.jobId()), passagesReport(passage(1, "Bless", "Magias"))
+                .replace("\"next\":[]", "\"next\":[" + recordsStep(1, 2) + "]"));
+        StepRow step = offeredStep(uploaded.versionId());
+        report(step, claimWithModel(step.jobId()), recordsReport(record("spell", "Bless",
+                passages(uploaded.versionId()).getFirst().id())));
+        assertThat(state(gm, uploaded)).isEqualTo("needs_review");
+        assertThat(recordCounts(gm, system)).containsEntry("spell", 0L);
+
+        accept(gm, uploaded);
+
+        // The material belongs to the system's campaign, not to the system itself: its records count there too.
+        assertThat(recordCounts(gm, system)).containsEntry("spell", 1L).containsEntry("rule", 0L);
+    }
+
+    @Autowired
+    private io.github.gmshield.limits.data.InMemorySettingStore changedSettings;
+
+    /** Story 9.10. */
+    @Test
+    void aRecordsStepOfAnAllowlistedAccountGetsTheLightweightModelWhileTheCeilingIsReached() throws Exception {
+        Gm gm = allowlist(signUp());
+        Uploaded uploaded = upload(gm, pdf(MIB), "Livro.pdf", null);
+        StepRow passages = passagesStepAfterReading(uploaded, 2);
+        report(passages, claim(passages.jobId()), passagesReport(passage(1, "Um", "A"))
+                .replace("\"next\":[]", "\"next\":[" + recordsStep(1, 1) + "," + recordsStep(2, 2) + "]"));
+        StepRow before = offeredStep(uploaded.versionId());
+        JsonNode full = claimWithModel(before.jobId());
+        assertThat(full.path("model").path("tier").asString()).isEqualTo("full");
+        report(before, full, "{\"pipelineVersion\":\"2\",\"records\":[],\"next\":[]}");
+        java.time.LocalDate month = java.time.LocalDate.now(java.time.ZoneOffset.UTC).withDayOfMonth(1);
+        changedSettings.set("spending_ceiling", 1L);
+        usage.installationCosts.put(month, 10_000_000L);
+        try {
+            StepRow after = offeredStep(uploaded.versionId());
+
+            assertThat(claimWithModel(after.jobId()).path("model").path("tier").asString()).isEqualTo("lightweight");
+            assertThat(jobs.row(after.jobId()).modelTier()).isEqualTo("lightweight");
+        } finally {
+            changedSettings.rows.clear();
+            usage.installationCosts.clear();
+        }
+    }
+
+    @Test
+    void aRecordsStepClaimedWithoutTheProviderEndsAndOnlyItsPagesAreUnread() throws Exception {
+        Gm gm = signUp();
+        Uploaded uploaded = upload(gm, pdf(MIB), "Livro.pdf", null);
+        StepRow passages = passagesStepAfterReading(uploaded, 2);
+        report(passages, claim(passages.jobId()), passagesReport(passage(1, "Um", "A"))
+                .replace("\"next\":[]", "\"next\":[" + recordsStep(1, 2) + "]"));
+        StepRow step = offeredStep(uploaded.versionId());
+        // No provider stated: the claim is refused, no attempt is used, and the step ends as a failed records step.
+        HttpResponse<String> refused = worker("POST", "/internal/v1/jobs/" + step.jobId() + "/claims", null);
+        assertThat(refused.statusCode()).as(refused.body()).isEqualTo(409);
+        assertThat(jobs.row(step.jobId()).state()).isEqualTo("failed");
+        assertThat(state(gm, uploaded)).isEqualTo("needs_review");
+        assertThat(json(get(gm, "/api/v1/materials/" + uploaded.materialId() + "/report")).path("warnings").toString())
+                .contains("{\"code\":\"report.records_unread\",\"count\":2}");
+    }
+
+    @Test
+    void aRecordsReportThatBreaksARuleIsRefusedAndKeepsNothing() throws Exception {
+        Gm gm = signUp();
+        Uploaded uploaded = upload(gm, pdf(MIB), "Livro.pdf", null);
+        StepRow passages = passagesStepAfterReading(uploaded, 12);
+        // A records step over a file, or another stage over passages, is refused with the passages report.
+        for (String next : List.of("{\"stage\":\"records\",\"firstPage\":1,\"lastPage\":10,\"input\":\""
+                + UUID.randomUUID() + "\"}", "{\"stage\":\"layout\",\"firstPage\":1,\"lastPage\":10,\"input\":"
+                + "\"passages\"}", "{\"stage\":\"records\",\"input\":\"passages\"}")) {
+            HttpResponse<String> answer = outcome(passages.jobId(), claim(passages.jobId()), "{\"outcome\":\"done\","
+                    + "\"result\":" + passagesReport(passage(1, "Um", "A")).replace("\"next\":[]", "\"next\":["
+                    + next + "]") + "}");
+            assertThat(answer.statusCode()).as(next).isEqualTo(400);
+            assertThat(json(answer).path("code").asString()).isEqualTo("job.result_invalid");
+            jobs.rows.computeIfPresent(passages.jobId(), (id, row) -> row.released("offered", null, row.updatedAt()));
+        }
+        // A step that is not a records step reports no records, not even none.
+        HttpResponse<String> withRecords = outcome(passages.jobId(), claim(passages.jobId()), "{\"outcome\":\"done\","
+                + "\"result\":" + passagesReport(passage(1, "Um", "A")).replace("\"next\":[]", "\"next\":[],"
+                + "\"records\":[]") + "}");
+        assertThat(withRecords.statusCode()).as(withRecords.body()).isEqualTo(400);
+        assertThat(json(withRecords).path("code").asString()).isEqualTo("job.result_invalid");
+        jobs.rows.computeIfPresent(passages.jobId(), (id, row) -> row.released("offered", null, row.updatedAt()));
+        assertThat(passages(uploaded.versionId())).isEmpty();
+        report(passages, claim(passages.jobId()), passagesReport(passage(2, "Um", "A"), passage(11, "Dois", "B"))
+                .replace("\"next\":[]", "\"next\":[" + recordsStep(1, 10) + "," + recordsStep(11, 12) + "]"));
+        List<PassageRow> stored = passages(uploaded.versionId());
+        StepRow step = offeredStep(uploaded.versionId());
+        JsonNode claim = claimWithModel(step.jobId());
+        UUID own = step.firstPage() == 1 ? stored.get(0).id() : stored.get(1).id();
+        UUID otherRun = step.firstPage() == 1 ? stored.get(1).id() : stored.get(0).id();
+        // Matrix row "Bad output": a type that is no key's text (Story 4.4 part B: a key the step may not extract is
+        // dropped, not refused), a blank name, a passage id that was not given, a bad field.
+        for (String bad : List.of(record("Monster", "Goblin", own), record("3d6", "Goblin", own),
+                record("spell", "  ", own), record("spell", "Fireball", otherRun),
+                record("spell", "Fireball", UUID.randomUUID()), record("spell", "Fireball", own, "Level", " "),
+                "{\"type\":\"spell\",\"name\":\"Fireball\",\"fields\":[],\"passageIds\":[]}",
+                "{\"type\":\"spell\",\"name\":\"Fireball\",\"fields\":[],\"passageIds\":[\"" + own + "\",\"" + own
+                        + "\"]}")) {
+            HttpResponse<String> answer = outcome(step.jobId(), claim, "{\"outcome\":\"done\",\"result\":"
+                    + recordsReport(record("spell", "Shield", own), bad) + "}");
+            assertThat(answer.statusCode()).as(bad).isEqualTo(400);
+            assertThat(json(answer).path("code").asString()).isEqualTo("job.result_invalid");
+        }
+        // A records step must report records; a step that is not one must not.
+        assertThat(outcome(step.jobId(), claim, "{\"outcome\":\"done\",\"result\":{\"pipelineVersion\":\"2\","
+                + "\"next\":[]}}").statusCode()).isEqualTo(400);
+        // And it reports nothing but its records: passages would replace the version's, next steps start new ones.
+        for (String extra : List.of("\"passages\":[" + passage(2, "Outro", "A") + "],\"outline\":[]",
+                "\"next\":[" + recordsStep(1, 10) + "]", "\"pages\":[{\"firstPage\":1,\"lastPage\":1,"
+                        + "\"outcome\":\"read_directly\"}]")) {
+            HttpResponse<String> answer = outcome(step.jobId(), claim, "{\"outcome\":\"done\",\"result\":"
+                    + recordsReport(record("spell", "Shield", own)).replace("\"next\":[]", extra.startsWith("\"next")
+                    ? extra : "\"next\":[]," + extra) + "}");
+            assertThat(answer.statusCode()).as(extra).isEqualTo(400);
+            assertThat(json(answer).path("code").asString()).isEqualTo("job.result_invalid");
+        }
+        assertThat(passages(uploaded.versionId())).isEqualTo(stored);
+        assertThat(steps(uploaded.versionId())).filteredOn(StepRow::inputPassages).hasSize(2);
+        assertThat(recordsOf(uploaded.versionId())).isEmpty();
+        report(step, claim, recordsReport(record("spell", "Shield", own)));
+        assertThat(recordsOf(uploaded.versionId())).hasSize(1);
+        StepRow second = offeredStep(uploaded.versionId());
+        JsonNode secondClaim = claimWithModel(second.jobId());
+        report(second, secondClaim, "{\"pipelineVersion\":\"2\",\"records\":[],\"next\":[]}");
+        assertThat(state(gm, uploaded)).isEqualTo("needs_review");
+        assertThat(logged.list).noneMatch(event -> String.valueOf(event.getKeyValuePairs()).contains("Goblin"));
+    }
+
+    @Test
+    void aRecordsStepThatFailsForGoodLeavesTheVersionWithItsPassagesAndWarnsRecordsUnread() throws Exception {
+        Gm gm = signUp();
+        Uploaded uploaded = upload(gm, pdf(MIB), "Livro.pdf", null);
+        StepRow passages = passagesStepAfterReading(uploaded, 14);
+        report(passages, claim(passages.jobId()), passagesReport(passage(2, "Um", "A"), passage(12, "Dois", "B"))
+                .replace("\"next\":[]", "\"next\":[" + recordsStep(1, 10) + "," + recordsStep(11, 14) + "]"));
+        for (int round = 0; round < 2; round++) {
+            StepRow step = offeredStep(uploaded.versionId());
+            JsonNode claim = claimWithModel(step.jobId());
+            if (step.firstPage() == 1) {
+                // An outage is retried; a refusal (or a truncation) ends the step at once, with its usage.
+                HttpResponse<String> outage = outcome(step.jobId(), claim, "{\"outcome\":\"failed\",\"code\":"
+                        + "\"model.unavailable\"}");
+                assertThat(outage.statusCode()).as(outage.body()).isEqualTo(204);
+                assertThat(jobs.row(step.jobId()).state()).isIn("waiting", "offered");
+                jobs.rows.computeIfPresent(step.jobId(), (id, row) -> row.released("offered", null, row.updatedAt()));
+                JsonNode again = claimWithModel(step.jobId());
+                UUID call = UUID.randomUUID();
+                HttpResponse<String> refused = outcome(step.jobId(), again, "{\"outcome\":\"failed\",\"code\":"
+                        + "\"model.refused\",\"retry\":false,\"usage\":[" + callUsage(call) + "]}");
+                assertThat(refused.statusCode()).as(refused.body()).isEqualTo(204);
+                assertThat(jobs.row(step.jobId()).state()).isEqualTo("failed");
+                assertThat(usage.rows).containsKey(call);
+            } else {
+                report(step, claim, recordsReport(record("item", "Rope", passages(uploaded.versionId()).get(1).id())));
+            }
+        }
+        // Matrix row "Step fails for good": the version completes with its passages, and the report warns.
+        assertThat(state(gm, uploaded)).isEqualTo("needs_review");
+        assertThat(passages(uploaded.versionId())).hasSize(2);
+        JsonNode reportView = json(get(gm, "/api/v1/materials/" + uploaded.materialId() + "/report"));
+        assertThat(reportView.path("warnings").toString()).contains("{\"code\":\"report.records_unread\",\"count\":10}");
+        assertThat(reportView.path("records").toString()).isEqualTo("[{\"type\":\"item\",\"count\":1}]");
+        assertThat(actions(gm, uploaded)).contains("accept");
+        assertThat(logged.list).anyMatch(event -> event.getFormattedMessage().equals("ingestion.records_unread"));
+    }
+
+    @Test
+    void reprocessAndARestartAndADiscardRemoveTheVersionsRecordsFirst() throws Exception {
+        Gm gm = signUp();
+        // Reprocess: page 2 unreadable; the records go, and so do the unread marks.
+        Uploaded uploaded = upload(gm, pdf(MIB), "Livro.pdf", null);
+        withRecords(gm, uploaded, List.of(2));
+        assertThat(recordsOf(uploaded.versionId())).hasSize(1);
+        assertThat(steps(uploaded.versionId())).anyMatch(StepRow::recordsUnread);
+        HttpResponse<String> reprocessed = act(gm, uploaded, "reprocess");
+        assertThat(reprocessed.statusCode()).as(reprocessed.body()).isEqualTo(200);
+        assertThat(recordsOf(uploaded.versionId())).isEmpty();
+        assertThat(passages(uploaded.versionId())).isEmpty();
+        assertThat(steps(uploaded.versionId())).noneMatch(StepRow::recordsUnread);
+        // The reprocess's steps would hold the ingestion lane.
+        endEveryUnendedJob();
+
+        // A restart (a report under another pipeline) removes them too.
+        Uploaded restarted = upload(gm, pdf(MIB), "Outro.pdf", null);
+        StepRow passages = passagesStepAfterReading(restarted, 3);
+        report(passages, claim(passages.jobId()), passagesReport(passage(1, "Um", "A"), passage(3, "Tres", "B"))
+                .replace("\"next\":[]", "\"next\":[" + recordsStep(1, 1) + "," + recordsStep(2, 3) + "]"));
+        StepRow first = offeredStep(restarted.versionId());
+        assertThat(first.firstPage()).isEqualTo(1);
+        report(first, claimWithModel(first.jobId()), recordsReport(record("spell", "Bless",
+                passages(restarted.versionId()).get(0).id())));
+        assertThat(recordsOf(restarted.versionId())).hasSize(1);
+        StepRow second = offeredStep(restarted.versionId());
+        report(second, claimWithModel(second.jobId()), "{\"pipelineVersion\":\"3\",\"records\":[],\"next\":[]}");
+        assertThat(steps(restarted.versionId())).filteredOn(step -> step.endedAt() == null)
+                .extracting(StepRow::stage).containsExactly("clean");
+        assertThat(recordsOf(restarted.versionId())).isEmpty();
+        assertThat(passages(restarted.versionId())).isEmpty();
+        endEveryUnendedJob();
+
+        // A discard removes them with the rest of the version.
+        Uploaded discarded = upload(gm, pdf(MIB), "Terceiro.pdf", null);
+        withRecords(gm, discarded, List.of());
+        assertThat(recordsOf(discarded.versionId())).hasSize(1);
+        HttpResponse<String> gone = act(gm, discarded, "discard");
+        assertThat(gone.statusCode()).as(gone.body()).isEqualTo(200);
+        assertThat(recordsOf(discarded.versionId())).isEmpty();
+        assertThat(passages(discarded.versionId())).isEmpty();
+    }
+
+    @Test
+    void theSameRunReportedAgainReplacesItsRecordsAndAnotherOwnerSeesNone() throws Exception {
+        Gm gm = signUp();
+        Gm other = signUp();
+        Uploaded uploaded = upload(gm, pdf(MIB), "Livro.pdf", null);
+        withRecords(gm, uploaded, List.of());
+        UUID passageId = passages(uploaded.versionId()).getFirst().id();
+        List<ExtractedRecords.Extracted> two = List.of(
+                new ExtractedRecords.Extracted("spell", "Bless", List.of(), List.of(passageId), 1),
+                new ExtractedRecords.Extracted("item", "Rope", List.of(new ExtractedRecords.Field("Weight", "10 lb")),
+                        List.of(passageId), 1));
+        // Matrix row "Repeat": the same run's records are replaced, never added to.
+        for (int round = 0; round < 2; round++) {
+            OwnerContext.callAs(gm.id(), () -> new TransactionTemplate(transactions).execute(status ->
+                    extracted.replaceRange(uploaded.versionId(), 1, 2, two)));
+        }
+        assertThat(recordsOf(uploaded.versionId())).extracting(RecordRow::type).containsExactly("spell", "item");
+        // Another owner's call sees and removes nothing of it.
+        assertThat(OwnerContext.callAs(other.id(), () -> extracted.countsByType(List.of(uploaded.versionId()))))
+                .isEmpty();
+        Integer removed = OwnerContext.callAs(other.id(), () -> new TransactionTemplate(transactions).execute(status ->
+                extracted.removeVersion(uploaded.versionId())));
+        assertThat(removed).isZero();
+        assertThat(OwnerContext.callAs(gm.id(), () -> extracted.countsByType(List.of(uploaded.versionId()))))
+                .containsEntry("spell", 1L).containsEntry("item", 1L);
+    }
+
+    /**
+     * A PDF of two pages read to review, {@code unreadable} pages unreadable, with one passage on page 1 and one records
+     * step over both pages that reports one spell from it; with an unreadable page, a second records step (pages 2 to
+     * 2) fails for good first.
+     */
+    private void withRecords(Gm gm, Uploaded uploaded, List<Integer> unreadable) throws Exception {
+        JsonNode cleanClaim = claim(uploaded.jobId());
+        UUID original = output(uploaded.jobId(), cleanClaim, pdf(4000));
+        UUID batch = output(uploaded.jobId(), cleanClaim, pdf(3000));
+        report(steps(uploaded.versionId()).getFirst(), cleanClaim, "{\"pipelineVersion\":\"2\",\"pageTotal\":2,"
+                + "\"original\":{\"fileId\":\"" + original + "\"},\"batches\":[{\"fileId\":\"" + batch
+                + "\",\"firstPage\":1,\"lastPage\":2}],\"next\":[{\"stage\":\"triage\",\"firstPage\":1,\"lastPage\":2,"
+                + "\"input\":\"" + batch + "\"}," + passagesStep(2) + "]}");
+        StepRow triage = offeredStep(uploaded.versionId());
+        report(triage, claim(triage.jobId()), triage(triage, 1, 2, List.of()));
+        StepRow layout = offeredStep(uploaded.versionId());
+        JsonNode layoutClaim = claim(layout.jobId());
+        report(layout, layoutClaim, layout(layout, layoutClaim, 1, 2, unreadable));
+        StepRow passages = offeredStep(uploaded.versionId());
+        String next = unreadable.isEmpty() ? recordsStep(1, 2) : recordsStep(1, 1) + "," + recordsStep(2, 2);
+        report(passages, claim(passages.jobId()), passagesReport(passage(1, "Um", "A"))
+                .replace("\"outline\":[]", "\"outline\":[" + section(1, "A", 1) + "]")
+                .replace("\"next\":[]", "\"next\":[" + next + "]"));
+        for (int round = 0; round < (unreadable.isEmpty() ? 1 : 2); round++) {
+            StepRow step = offeredStep(uploaded.versionId());
+            JsonNode claim = claimWithModel(step.jobId());
+            if (step.firstPage() == 2) {
+                assertThat(outcome(step.jobId(), claim, "{\"outcome\":\"failed\",\"code\":\"model.truncated\","
+                        + "\"retry\":false}").statusCode()).isEqualTo(204);
+            } else {
+                report(step, claim, recordsReport(record("spell", "Bless", passages(uploaded.versionId()).getFirst()
+                        .id(), "Level", "1")));
+            }
+        }
+        assertThat(state(gm, uploaded)).isEqualTo("needs_review");
+    }
+
+    private static String recordsStep(int first, int last) {
+        return "{\"stage\":\"records\",\"firstPage\":" + first + ",\"lastPage\":" + last + ",\"input\":\"passages\"}";
+    }
+
+    private static String recordsReport(String... found) {
+        return "{\"pipelineVersion\":\"2\",\"records\":[" + String.join(",", found) + "],\"next\":[]}";
+    }
+
+    /** A record of {@code type} named {@code name} from one passage, with fields as name, value, name, value... */
+    private static String record(String type, String name, UUID passageId, String... fields) {
+        StringBuilder pairs = new StringBuilder();
+        for (int i = 0; i + 1 < fields.length; i += 2) {
+            pairs.append(pairs.isEmpty() ? "" : ",").append("{\"name\":\"").append(fields[i])
+                    .append("\",\"value\":\"").append(fields[i + 1]).append("\"}");
+        }
+        return "{\"type\":\"" + type + "\",\"name\":\"" + name + "\",\"fields\":[" + pairs + "],\"passageIds\":[\""
+                + passageId + "\"]}";
+    }
+
+    private static String callUsage(UUID callId) {
+        return "{\"callId\":\"" + callId + "\",\"responseId\":\"chatcmpl-1\",\"input\":1200,\"cacheRead\":0,"
+                + "\"cacheWrite\":0,\"output\":300,\"reasoning\":0}";
+    }
+
+    /** A claim that states the provider the test mode resolves: a records step calls a model. */
+    private JsonNode claimWithModel(UUID jobId) throws Exception {
+        HttpResponse<String> claimed = worker("POST", "/internal/v1/jobs/" + jobId + "/claims",
+                "{\"providers\":[\"azure-openai\"]}".getBytes(StandardCharsets.UTF_8), "Content-Type",
+                "application/json");
+        assertThat(claimed.statusCode()).as(claimed.body()).isEqualTo(201);
+        return json(claimed);
+    }
+
+    private List<RecordRow> recordsOf(UUID versionId) {
+        return records.records.values().stream().filter(row -> row.versionId().equals(versionId))
+                .sorted(Comparator.comparingInt(RecordRow::firstPage).thenComparingInt(RecordRow::ordinal)).toList();
+    }
+
+    private UUID starterSystem(Gm gm) throws Exception {
+        return UUID.fromString(json(get(gm, "/api/v1/systems")).path("items").get(0).path("id").asString());
+    }
+
+    /** The record count of each core type of the system's records tab. */
+    private Map<String, Long> recordCounts(Gm gm, UUID system) throws Exception {
+        Map<String, Long> counts = new LinkedHashMap<>();
+        json(get(gm, "/api/v1/systems/" + system + "/record-types")).path("items")
+                .forEach(item -> counts.put(item.path("core").asString(), item.path("records").asLong()));
+        return counts;
+    }
+
+    // --- Story 4.4 (part A): ontology proposals
+
+    @Autowired
+    private InMemoryOntologyStore ontology;
+    @Autowired
+    private InMemoryKnowledgeStore knowledge;
+    @Autowired
+    private io.github.gmshield.library.service.SystemDeletion systemDeletion;
+    @Autowired
+    private io.github.gmshield.library.data.InMemoryDeletionStore deletionRows;
+
+    private static final String TALENTS = "Talentos são habilidades especiais que um personagem aprende.\n"
+            + "Pontos de Vida (PV): medem a saúde do personagem.\n"
+            + "Truque, Magia, Spell, Feitiço, Perícia e Ofício são palavras deste livro.";
+
+    @Test
+    void aRecordsStepProposesATypeAndATermQuotedFromItsPassagesStoredEncryptedOnTheTabAndTheMaterialPage()
+            throws Exception {
+        Gm gm = signUp();
+        Gm other = signUp();
+        UUID system = starterSystem(gm);
+        Uploaded uploaded = uploadTo(gm, "Livro.pdf", system);
+        // Matrix rows "Type found" and "Term found": the quotes are found across the passage's line break.
+        withProposals(gm, uploaded, TALENTS, passage -> proposal("record_type", "Talento", "",
+                example(passage, "Talentos são habilidades"), example(passage, "um   personagem aprende. Pontos")) + ","
+                + proposal("term", "Pontos de Vida", "Pontos de Vida (PV): medem a saúde do personagem.",
+                example(passage, "Pontos de Vida (PV)")));
+
+        JsonNode tab = json(get(gm, "/api/v1/systems/" + system + "/proposals"));
+        assertThat(tab.path("total").asLong()).isEqualTo(2);
+        // Both were stored in one millisecond, and ids of one millisecond sort randomly (Ids): pick each by its kind.
+        boolean typeFirst = tab.path("items").get(0).path("kind").asString().equals("record_type");
+        JsonNode type = tab.path("items").get(typeFirst ? 0 : 1);
+        assertThat(type.path("kind").asString()).isEqualTo("record_type");
+        assertThat(type.path("name").asString()).isEqualTo("Talento");
+        assertThat(type.path("definition").isNull()).isTrue();
+        assertThat(type.path("state").asString()).isEqualTo("pending");
+        assertThat(type.path("systemId").asString()).isEqualTo(system.toString());
+        assertThat(type.path("materialId").asString()).isEqualTo(uploaded.materialId());
+        assertThat(type.path("materialName").asString()).isEqualTo("Livro.pdf");
+        assertThat(type.path("examples").toString()).isEqualTo("[{\"page\":1,\"quote\":\"Talentos são habilidades\"},"
+                + "{\"page\":1,\"quote\":\"um   personagem aprende. Pontos\"}]");
+        JsonNode term = tab.path("items").get(typeFirst ? 1 : 0);
+        assertThat(term.path("kind").asString()).isEqualTo("term");
+        assertThat(term.path("definition").asString()).isEqualTo("Pontos de Vida (PV): medem a saúde do personagem.");
+        assertThat(json(get(gm, "/api/v1/materials/" + uploaded.materialId() + "/proposals"))).isEqualTo(tab);
+        // A proposal joins nothing by itself: no type and no term yet.
+        assertThat(json(get(gm, "/api/v1/systems/" + system + "/record-types")).path("total").asLong()).isEqualTo(8);
+        assertThat(json(get(gm, "/api/v1/systems/" + system + "/terms")).path("total").asLong()).isZero();
+
+        // Stored encrypted: no name, definition or example in plaintext.
+        for (ProposalRow row : proposalsOf(uploaded.materialId())) {
+            String stored = new String(row.name(), StandardCharsets.ISO_8859_1) + new String(row.examples(),
+                    StandardCharsets.ISO_8859_1) + (row.definition() == null ? ""
+                    : new String(row.definition(), StandardCharsets.ISO_8859_1));
+            assertThat(stored).doesNotContain("Talento").doesNotContain("Pontos").doesNotContain("habilidades");
+        }
+        // Another owner: not found, as an unknown id.
+        assertThat(get(other, "/api/v1/systems/" + system + "/proposals").statusCode()).isEqualTo(404);
+        assertThat(get(other, "/api/v1/materials/" + uploaded.materialId() + "/proposals").statusCode()).isEqualTo(404);
+        assertThat(get(other, "/api/v1/systems/" + system + "/terms").statusCode()).isEqualTo(404);
+        assertThat(decide(other, "approval", type.path("id").asString(), "{\"version\":0}").statusCode())
+                .isEqualTo(404);
+        assertThat(logged.list).anyMatch(event -> event.getFormattedMessage().equals("ingestion.proposals_recorded"));
+        assertThat(logged.list).noneMatch(event -> event.getFormattedMessage().contains("Talento")
+                || String.valueOf(event.getKeyValuePairs()).contains("Talento"));
+    }
+
+    @Autowired
+    private io.github.gmshield.library.data.InMemoryLibraryStore libraryRows;
+
+    /**
+     * Story 10.4: a version of a file the sample library's setup took in is accepted on reaching review, its pending
+     * proposal approved as proposed; another material's version stays in review with its proposal pending.
+     */
+    @Test
+    void aSampleLibraryFileReachingReviewIsAcceptedWithItsProposalApprovedAndAnotherStaysInReview() throws Exception {
+        // Another material, not marked, first: it ends in review, so no job of it is in the marked one's way.
+        Gm gm = signUp();
+        UUID system = starterSystem(gm);
+        Uploaded unmarked = uploadTo(gm, "Livro.pdf", system);
+        withProposals(gm, unmarked, TALENTS, passage -> proposal("record_type", "Talento", "",
+                example(passage, "Talentos")));
+        Uploaded marked = uploadTo(gm, "Exemplo.pdf", system);
+        libraryRows.sampleFiles.put(marked.materialId(), UUID.fromString(marked.materialId()));
+        StepRow step = recordsStepOf(gm, marked, TALENTS, List.of());
+        report(step, claimWithModel(step.jobId()), proposalsReport(proposal("term", "Pontos de Vida",
+                "medem a saúde", example(passages(marked.versionId()).getFirst().id(), "Pontos de Vida"))));
+
+        assertThat(state(gm, marked)).isEqualTo("ready");
+        assertThat(proposalsOf(marked.materialId())).singleElement().extracting(ProposalRow::state)
+                .isEqualTo("approved");
+        assertThat(state(gm, unmarked)).isEqualTo("needs_review");
+        assertThat(proposalsOf(unmarked.materialId())).singleElement().extracting(ProposalRow::state)
+                .isEqualTo("pending");
+    }
+
+    @Test
+    void aKnownARepeatedOrAnUnverifiedProposalIsDroppedAndARepeatWithinTheVersionAddsExamples() throws Exception {
+        Gm gm = signUp();
+        UUID system = starterSystem(gm);
+        Uploaded first = uploadTo(gm, "Livro.pdf", system);
+        withProposals(gm, first, TALENTS, passage -> proposal("term", "Pontos de Vida", "medem a saúde",
+                example(passage, "Pontos de Vida")) + "," + proposal("record_type", "Truque", "",
+                example(passage, "Truque")));
+        approve(gm, pending(gm, system, "Pontos de Vida"), "{\"version\":0}");
+
+        Uploaded second = uploadTo(gm, "Bestiario.pdf", system);
+        withProposals(gm, second, TALENTS, passage -> String.join(",",
+                // Matrix row "Known": a core name in pt-BR and in en, and the approved term (case and space aside).
+                proposal("record_type", "Magia", "", example(passage, "Magia")),
+                proposal("record_type", " SPELL ", "", example(passage, "Spell")),
+                proposal("term", "pontos de vida", "medem a saúde", example(passage, "Pontos de Vida")),
+                // A name the passage never writes, beside a real quote, is dropped too.
+                proposal("record_type", "Admin", "", example(passage, "Talentos são")),
+                // Matrix row "Unverified quote": a quote not in the passage, a passage of no page of the step, and a
+                // term whose definition is not in the passage are dropped; a proposal left with one example stays.
+                proposal("record_type", "Perícia", "", example(passage, "Perícias são testes")),
+                proposal("record_type", "Ofício", "", example(UUID.randomUUID(), "Talentos")),
+                proposal("term", "Mana", "Mana é a energia mágica", example(passage, "personagem")),
+                proposal("record_type", "Talento", "", example(passage, "Talentos são"),
+                        example(passage, "nunca escrito")),
+                // A repeat within the report adds its examples to the first, up to three.
+                proposal("record_type", "talento", "", example(passage, "Talentos são habilidades especiais"),
+                        example(passage, "aprende"), example(passage, "personagem"))));
+        JsonNode listed = json(get(gm, "/api/v1/materials/" + second.materialId() + "/proposals"));
+        assertThat(listed.path("items")).extracting(item -> item.path("name").asString()).containsExactly("Talento");
+        assertThat(listed.path("items").get(0).path("examples")).extracting(item -> item.path("quote").asString())
+                .containsExactly("Talentos são", "Talentos são habilidades especiais", "aprende");
+        // The first material's type proposal is its own: the same name from another material is another proposal.
+        assertThat(json(get(gm, "/api/v1/systems/" + system + "/proposals")).path("total").asLong()).isEqualTo(2);
+
+        // Matrix row "Repeated": the same material proposes it again in the same version (another records step): its
+        // new example joins the pending proposal's.
+        UUID passage = passages(first.versionId()).getFirst().id();
+        StepRow again = repeatRecordsStep(first);
+        report(again, claimWithModel(again.jobId()), proposalsReport(proposal("record_type", "Truque", "",
+                example(passage, "Truque, Magia"))));
+        assertThat(pendingNamed(gm, system, "Truque").path("examples")).extracting(item -> item.path("quote")
+                .asString()).containsExactly("Truque", "Truque, Magia");
+        assertThat(logged.list).anyMatch(event -> event.getFormattedMessage().equals("ingestion.proposals_recorded")
+                && hasPair(event, "dropped", 8) && hasPair(event, "examplesDropped", 3));
+    }
+
+    @Test
+    void approvingMakesATypeWithAStableKeyOrATermWithItsOriginAndRefusesATakenOrInvalidName() throws Exception {
+        Gm gm = signUp();
+        UUID system = starterSystem(gm);
+        Uploaded uploaded = uploadTo(gm, "Livro.pdf", system);
+        withProposals(gm, uploaded, TALENTS, passage -> String.join(",",
+                proposal("record_type", "Talento", "", example(passage, "Talentos")),
+                proposal("record_type", "Habilidade", "", example(passage, "habilidades")),
+                proposal("term", "Pontos de Vida", "Pontos de Vida (PV): medem a saúde", example(passage, "PV")),
+                proposal("term", "Saúde", "medem a saúde", example(passage, "saúde"))));
+
+        // Matrix row "Approve": renamed to "Feat", the key is its slug.
+        String talent = pending(gm, system, "Talento");
+        assertThat(decide(gm, "approval", talent, "{\"version\":0,\"name\":\"  \"}").statusCode()).isEqualTo(400);
+        assertThat(code(decide(gm, "approval", talent, "{\"version\":0,\"name\":\"Magia\"}")))
+                .isEqualTo("ontology.name_taken");
+        assertThat(code(decide(gm, "approval", talent, "{\"version\":0,\"name\":\"" + "x".repeat(121) + "\"}")))
+                .isEqualTo("ontology.name_invalid");
+        JsonNode approved = approve(gm, talent, "{\"version\":0,\"name\":\"Feat\"}");
+        assertThat(approved.path("proposal").path("state").asString()).isEqualTo("approved");
+        assertThat(approved.path("proposal").path("version").asLong()).isEqualTo(1);
+        JsonNode type = json(get(gm, "/api/v1/record-types/" + approved.path("resultId").asString()));
+        assertThat(type.path("name").asString()).isEqualTo("Feat");
+        assertThat(type.path("key").asString()).isEqualTo("feat");
+        assertThat(type.path("core").isNull()).isTrue();
+        assertThat(type.path("origin").toString()).isEqualTo("{\"kind\":\"proposal\",\"proposalId\":\"" + talent
+                + "\",\"materialId\":\"" + uploaded.materialId() + "\",\"materialName\":\"Livro.pdf\"}");
+        // A rename keeps the key; the core types' origin is core.
+        HttpResponse<String> renamed = send("PATCH", "/api/v1/record-types/" + type.path("id").asString(),
+                "{\"version\":0,\"name\":\"Façanha\"}".getBytes(StandardCharsets.UTF_8), session(gm), "Content-Type",
+                "application/json");
+        assertThat(renamed.statusCode()).as(renamed.body()).isEqualTo(200);
+        assertThat(json(renamed).path("key").asString()).isEqualTo("feat");
+        JsonNode types = json(get(gm, "/api/v1/systems/" + system + "/record-types"));
+        assertThat(types.path("total").asLong()).isEqualTo(9);
+        assertThat(types.path("items").get(0).path("origin").toString()).isEqualTo("{\"kind\":\"core\","
+                + "\"proposalId\":null,\"materialId\":null,\"materialName\":null}");
+        assertThat(types.path("items").get(0).path("key").asString()).isEqualTo("rule");
+        // The approved type's name is taken for another proposal now, and a type's name refuses a term.
+        assertThat(code(decide(gm, "approval", pending(gm, system, "Habilidade"), "{\"version\":0,\"name\":\"FAÇANHA \"}")))
+                .isEqualTo("ontology.name_taken");
+        String hp = pending(gm, system, "Pontos de Vida");
+        assertThat(code(decide(gm, "approval", hp, "{\"version\":0,\"name\":\"Façanha\"}")))
+                .isEqualTo("ontology.name_taken");
+
+        // A term, as proposed, with its quoted definition and origin.
+        JsonNode term = approve(gm, hp, "{\"version\":0}");
+        JsonNode terms = json(get(gm, "/api/v1/systems/" + system + "/terms"));
+        assertThat(terms.path("total").asLong()).isEqualTo(1);
+        assertThat(terms.path("items").get(0).path("id").asString()).isEqualTo(term.path("resultId").asString());
+        assertThat(terms.path("items").get(0).path("name").asString()).isEqualTo("Pontos de Vida");
+        assertThat(terms.path("items").get(0).path("definition").asString())
+                .isEqualTo("Pontos de Vida (PV): medem a saúde");
+        assertThat(terms.path("items").get(0).path("aliases").toString()).isEqualTo("[]");
+        assertThat(terms.path("items").get(0).path("origin").path("proposalId").asString()).isEqualTo(hp);
+        // A type's name cannot become a term, nor a term's a type's.
+        assertThat(code(decide(gm, "approval", pending(gm, system, "Saúde"), "{\"version\":0,\"name\":\"Façanha\"}")))
+                .isEqualTo("ontology.name_taken");
+        assertThat(code(decide(gm, "approval", pending(gm, system, "Habilidade"),
+                "{\"version\":0,\"name\":\"pontos de vida\"}"))).isEqualTo("ontology.name_taken");
+        // Stored encrypted: a term's name and definition.
+        TermRow row = ontology.terms.values().stream().filter(found -> found.proposalId().equals(UUID.fromString(hp)))
+                .findFirst().orElseThrow();
+        assertThat(new String(row.name(), StandardCharsets.ISO_8859_1) + new String(row.definition(),
+                StandardCharsets.ISO_8859_1)).doesNotContain("Pontos").doesNotContain("saúde");
+        assertThat(logged.list).anyMatch(event -> event.getFormattedMessage().equals("knowledge.proposal_approved"));
+
+        // A rename of a type that is not core checks the whole name space: a term, an alias, a core name in pt-BR.
+        approve(gm, "merge", pending(gm, system, "Saúde"), "{\"version\":0,\"targetId\":\"" + term.path("resultId")
+                .asString() + "\"}");
+        for (String taken : List.of("Pontos de Vida", " saúde ", "Magia")) {
+            HttpResponse<String> refused = send("PATCH", "/api/v1/record-types/" + type.path("id").asString(),
+                    ("{\"version\":1,\"name\":\"" + taken + "\"}").getBytes(StandardCharsets.UTF_8), session(gm),
+                    "Content-Type", "application/json");
+            assertThat(refused.statusCode()).as(taken).isEqualTo(409);
+            assertThat(code(refused)).as(taken).isEqualTo("ontology.record_type_name_taken");
+        }
+        // A name whose slug is a core key gets a suffix: a core key is never an approved type's.
+        JsonNode spellLike = approve(gm, pending(gm, system, "Habilidade"), "{\"version\":0,\"name\":\"Spell!\"}");
+        assertThat(json(get(gm, "/api/v1/record-types/" + spellLike.path("resultId").asString())).path("key")
+                .asString()).isEqualTo("spell_2");
+    }
+
+    @Test
+    void mergingATermProposalAddsAnAliasAndATypeProposalOnlyClosesWhileAWrongTargetIsRefused() throws Exception {
+        Gm gm = signUp();
+        UUID system = starterSystem(gm);
+        UUID otherSystem = UUID.fromString(json(send("POST", "/api/v1/systems", "{\"name\":\"Outro\"}"
+                .getBytes(StandardCharsets.UTF_8), session(gm), "Content-Type", "application/json")).path("id")
+                .asString());
+        Uploaded uploaded = uploadTo(gm, "Livro.pdf", system);
+        withProposals(gm, uploaded, TALENTS, passage -> String.join(",",
+                proposal("term", "Pontos de Vida", "Pontos de Vida (PV): medem a saúde", example(passage, "PV")),
+                proposal("term", "PV", "Pontos de Vida (PV)", example(passage, "(PV)")),
+                proposal("record_type", "Feitiço", "", example(passage, "Feitiço"))));
+        String term = approve(gm, pending(gm, system, "Pontos de Vida"), "{\"version\":0}").path("resultId").asString();
+        String spell = json(get(gm, "/api/v1/systems/" + system + "/record-types")).path("items").get(1).path("id")
+                .asString();
+        String otherSpell = json(get(gm, "/api/v1/systems/" + otherSystem + "/record-types")).path("items").get(1)
+                .path("id").asString();
+        String pv = pending(gm, system, "PV");
+        String feitico = pending(gm, system, "Feitiço");
+
+        // Matrix row "Merge", refused: a target of the other kind, of another system, unknown or malformed.
+        for (String target : List.of(spell, UUID.randomUUID().toString(), "nada")) {
+            assertThat(code(decide(gm, "merge", pv, "{\"version\":0,\"targetId\":\"" + target + "\"}")))
+                    .isEqualTo("ontology.merge_target_invalid");
+        }
+        for (String target : List.of(term, otherSpell)) {
+            assertThat(code(decide(gm, "merge", feitico, "{\"version\":0,\"targetId\":\"" + target + "\"}")))
+                    .isEqualTo("ontology.merge_target_invalid");
+        }
+        assertThat(decide(gm, "merge", pv, "{\"version\":0}").statusCode()).isEqualTo(400);
+
+        JsonNode merged = approve(gm, "merge", pv, "{\"version\":0,\"targetId\":\"" + term + "\"}");
+        assertThat(merged.path("proposal").path("state").asString()).isEqualTo("merged");
+        assertThat(merged.path("resultId").asString()).isEqualTo(term);
+        JsonNode terms = json(get(gm, "/api/v1/systems/" + system + "/terms"));
+        assertThat(terms.path("total").asLong()).isEqualTo(1);
+        assertThat(terms.path("items").get(0).path("aliases").toString()).isEqualTo("[\"PV\"]");
+        TermAliasRow alias = ontology.aliases.values().stream().findFirst().orElseThrow();
+        assertThat(new String(alias.name(), StandardCharsets.ISO_8859_1)).doesNotContain("PV");
+        // A type proposal merged into a type (a core one here) only closes: no type is added.
+        approve(gm, "merge", feitico, "{\"version\":0,\"targetId\":\"" + spell + "\"}");
+        assertThat(json(get(gm, "/api/v1/systems/" + system + "/record-types")).path("total").asLong()).isEqualTo(8);
+        assertThat(json(get(gm, "/api/v1/systems/" + system + "/proposals")).path("total").asLong()).isZero();
+    }
+
+    @Test
+    void aRejectedProposalIsNotRaisedAgainOnReprocessAndAStaleDecisionIsRefused() throws Exception {
+        Gm gm = signUp();
+        UUID system = starterSystem(gm);
+        Uploaded uploaded = uploadTo(gm, "Livro.pdf", system);
+        withProposals(gm, uploaded, TALENTS, List.of(2), passage -> String.join(",",
+                proposal("record_type", "Talento", "", example(passage, "Talentos")),
+                proposal("record_type", "Perícia", "", example(passage, "Perícia"))));
+        String talent = pending(gm, system, "Talento");
+        String skill = pending(gm, system, "Perícia");
+
+        // Matrix row "Stale": a decision on an older version, or a second decision, is refused and changes nothing.
+        assertThat(code(decide(gm, "rejection", talent, "{\"version\":3}"))).isEqualTo("request.stale_version");
+        JsonNode rejected = approve(gm, "rejection", talent, "{\"version\":0}");
+        assertThat(rejected.path("proposal").path("state").asString()).isEqualTo("rejected");
+        assertThat(rejected.path("resultId").isNull()).isTrue();
+        assertThat(code(decide(gm, "approval", talent, "{\"version\":0}"))).isEqualTo("request.stale_version");
+        assertThat(code(decide(gm, "approval", talent, "{\"version\":1}"))).isEqualTo("request.stale_version");
+        assertThat(json(get(gm, "/api/v1/systems/" + system + "/record-types")).path("total").asLong()).isEqualTo(8);
+
+        // Matrix rows "Reject, then reprocess" and "Version cleared": the pending one goes, the rejected one stays
+        // and is not raised again when the reprocessed version proposes both again.
+        HttpResponse<String> reprocessed = act(gm, uploaded, "reprocess");
+        assertThat(reprocessed.statusCode()).as(reprocessed.body()).isEqualTo(200);
+        assertThat(ontology.proposals).doesNotContainKey(UUID.fromString(skill));
+        assertThat(ontology.proposals.get(UUID.fromString(talent)).state()).isEqualTo("rejected");
+        assertThat(ontology.proposals.get(UUID.fromString(talent)).versionId()).isNull();
+        StepRow layout = offeredStep(uploaded.versionId());
+        JsonNode layoutClaim = claim(layout.jobId());
+        report(layout, layoutClaim, layout(layout, layoutClaim, 2, 2, List.of()));
+        StepRow passages = offeredStep(uploaded.versionId());
+        report(passages, claim(passages.jobId()), passagesReport(passage(1, TALENTS, "A"))
+                .replace("\"next\":[]", "\"next\":[" + recordsStep(1, 2) + "]"));
+        UUID passage = passages(uploaded.versionId()).getFirst().id();
+        StepRow records = offeredStep(uploaded.versionId());
+        report(records, claimWithModel(records.jobId()), proposalsReport(String.join(",",
+                proposal("record_type", "Talento", "", example(passage, "Talentos")),
+                proposal("record_type", "Perícia", "", example(passage, "Perícia")))));
+        assertThat(json(get(gm, "/api/v1/systems/" + system + "/proposals")).path("items"))
+                .extracting(item -> item.path("name").asString()).containsExactly("Perícia");
+    }
+
+    @Test
+    void aRestartOrADiscardClearsPendingProposalsAndADeletedMaterialKeepsOnlyApprovedOnesWithoutIt()
+            throws Exception {
+        Gm gm = signUp();
+        UUID system = UUID.fromString(json(send("POST", "/api/v1/systems", "{\"name\":\"Passageiro\"}"
+                .getBytes(StandardCharsets.UTF_8), session(gm), "Content-Type", "application/json")).path("id")
+                .asString());
+        Uploaded uploaded = uploadTo(gm, "Livro.pdf", system);
+        withProposals(gm, uploaded, TALENTS, passage -> String.join(",",
+                proposal("record_type", "Talento", "", example(passage, "Talentos")),
+                proposal("term", "Pontos de Vida", "Pontos de Vida (PV): medem a saúde", example(passage, "PV")),
+                proposal("term", "PV", "Pontos de Vida (PV)", example(passage, "(PV)")),
+                proposal("record_type", "Perícia", "", example(passage, "Perícia"))));
+        String type = approve(gm, pending(gm, system, "Talento"), "{\"version\":0}").path("resultId").asString();
+        String term = approve(gm, pending(gm, system, "Pontos de Vida"), "{\"version\":0}").path("resultId").asString();
+        approve(gm, "merge", pending(gm, system, "PV"), "{\"version\":0,\"targetId\":\"" + term + "\"}");
+
+        // A discard clears the version's pending proposal; the decided ones stay.
+        HttpResponse<String> discarded = act(gm, uploaded, "discard");
+        assertThat(discarded.statusCode()).as(discarded.body()).isEqualTo(200);
+        assertThat(proposalsOf(uploaded.materialId())).extracting(ProposalRow::state)
+                .containsExactlyInAnyOrder("approved", "approved", "merged");
+        assertThat(proposalsOf(uploaded.materialId())).allMatch(row -> row.versionId() == null);
+
+        // Matrix row "Material deleted": only the approved ones stay, without their material; the alias stays too.
+        HttpResponse<String> deleted = send("DELETE", "/api/v1/materials/" + uploaded.materialId(), null, session(gm));
+        assertThat(deleted.statusCode()).as(deleted.body()).isEqualTo(202);
+        UUID deletion = deletionRows.rows.values().stream()
+                .filter(row -> row.targetId().equals(UUID.fromString(uploaded.materialId()))).findFirst().orElseThrow()
+                .id();
+        assertThat(systemDeletion.run(gm.id(), deletion)).isTrue();
+        assertThat(ontology.proposals.values()).filteredOn(row -> row.systemId().equals(system))
+                .extracting(ProposalRow::state).containsExactlyInAnyOrder("approved", "approved");
+        assertThat(ontology.proposals.values()).filteredOn(row -> row.systemId().equals(system))
+                .allMatch(row -> row.materialId() == null);
+        assertThat(json(get(gm, "/api/v1/record-types/" + type)).path("origin").toString()).isEqualTo("{\"kind\":"
+                + "\"proposal\",\"proposalId\":\"" + knowledge.recordTypes.get(UUID.fromString(type)).proposalId()
+                + "\",\"materialId\":null,\"materialName\":null}");
+        JsonNode terms = json(get(gm, "/api/v1/systems/" + system + "/terms"));
+        assertThat(terms.path("items").get(0).path("aliases").toString()).isEqualTo("[\"PV\"]");
+        assertThat(terms.path("items").get(0).path("origin").path("materialId").isNull()).isTrue();
+
+        // A system's deletion takes its aliases, terms, approved types and proposals.
+        assertThat(OwnerContext.callAs(gm.id(), () -> systemDeletion.delete(system))).isTrue();
+        UUID ofSystem = deletionRows.rows.values().stream().filter(row -> row.targetId().equals(system)).findFirst()
+                .orElseThrow().id();
+        assertThat(systemDeletion.run(gm.id(), ofSystem)).isTrue();
+        assertThat(ontology.proposals.values()).noneMatch(row -> row.systemId().equals(system));
+        assertThat(ontology.terms.values()).noneMatch(row -> row.systemId().equals(system));
+        assertThat(ontology.aliases.values()).noneMatch(row -> row.systemId().equals(system));
+        assertThat(knowledge.recordTypes.values()).noneMatch(row -> row.systemId().equals(system));
+
+        // A restart (a report under another pipeline) clears the pending ones of the restarted version. The deletions'
+        // index removals would hold the ingestion lane.
+        endEveryUnendedJob();
+        Uploaded restarted = uploadTo(gm, "Outro.pdf", starterSystem(gm));
+        withProposals(gm, restarted, TALENTS, passage -> proposal("record_type", "Ofício", "",
+                example(passage, "Ofício")));
+        assertThat(proposalsOf(restarted.materialId())).hasSize(1);
+        StepRow again = repeatRecordsStep(restarted);
+        report(again, claimWithModel(again.jobId()), "{\"pipelineVersion\":\"3\",\"records\":[],\"next\":[]}");
+        assertThat(proposalsOf(restarted.materialId())).isEmpty();
+    }
+
+    @Test
+    void proposalsComeFromARecordsStepOnlyAndAReportWithMalformedProposalsIsRefusedAndKeepsNothing()
+            throws Exception {
+        Gm gm = signUp();
+        UUID system = starterSystem(gm);
+        Uploaded uploaded = uploadTo(gm, "Livro.pdf", system);
+        StepRow passages = passagesStepAfterReading(uploaded, 2);
+        // A passages report carrying proposals is refused.
+        HttpResponse<String> refused = outcome(passages.jobId(), claim(passages.jobId()), "{\"outcome\":\"done\","
+                + "\"result\":" + passagesReport(passage(1, TALENTS, "A")).replace("\"next\":[]",
+                "\"proposals\":[],\"next\":[" + recordsStep(1, 2) + "]") + "}");
+        assertThat(refused.statusCode()).as(refused.body()).isEqualTo(400);
+        assertThat(refused.body()).contains("job.result_invalid");
+        endEveryUnendedJob();
+
+        Uploaded other = uploadTo(gm, "Outro.pdf", system);
+        StepRow step = recordsStepOf(gm, other);
+        UUID passage = passages(other.versionId()).getFirst().id();
+        String fine = proposal("record_type", "Talento", "", example(passage, "Talentos"));
+        JsonNode claim = claimWithModel(step.jobId());
+        for (String bad : List.of(
+                String.join(",", java.util.Collections.nCopies(21, fine)),
+                proposal("verb", "Talento", "", example(passage, "Talentos")),
+                proposal("record_type", " ", "", example(passage, "Talentos")),
+                proposal("record_type", "x".repeat(121), "", example(passage, "Talentos")),
+                proposal("term", "Talento", "x".repeat(501), example(passage, "Talentos")),
+                proposal("record_type", "Talento", "", example(passage, "a"), example(passage, "b"),
+                        example(passage, "c"), example(passage, "d")),
+                proposal("record_type", "Talento", "", example(passage, "x".repeat(201))),
+                "{\"kind\":\"record_type\",\"name\":\"Talento\",\"examples\":[{\"passageId\":\"nada\",\"quote\":\"T\"}]}",
+                "{\"kind\":\"record_type\",\"name\":\"Talento\"}")) {
+            HttpResponse<String> answered = outcome(step.jobId(), claim, "{\"outcome\":\"done\",\"result\":"
+                    + proposalsReport(bad) + "}");
+            assertThat(answered.statusCode()).as(bad + ": " + answered.body()).isEqualTo(400);
+        }
+        assertThat(proposalsOf(other.materialId())).isEmpty();
+        // A well-formed report is then taken.
+        report(step, claim, proposalsReport(fine));
+        assertThat(proposalsOf(other.materialId())).hasSize(1);
+    }
+
+    @Autowired
+    private io.github.gmshield.materials.service.OntologyProposals proposalPort;
+
+    @Test
+    void aMaterialInTwoSystemsProposesToEachAndEachSystemDecidesOnItsOwn() throws Exception {
+        Gm gm = signUp();
+        UUID first = starterSystem(gm);
+        UUID second = UUID.fromString(json(send("POST", "/api/v1/systems", "{\"name\":\"Pathfinder\"}"
+                .getBytes(StandardCharsets.UTF_8), session(gm), "Content-Type", "application/json")).path("id")
+                .asString());
+        Uploaded uploaded = upload(gm, pdf(MIB), "Livro.pdf", null, "filename " + Base64.getEncoder().encodeToString(
+                "Livro.pdf".getBytes(StandardCharsets.UTF_8)) + ",systems " + Base64.getEncoder().encodeToString(
+                (first + "," + second).getBytes(StandardCharsets.UTF_8)));
+        withProposals(gm, uploaded, TALENTS, passage -> proposal("record_type", "Talento", "",
+                example(passage, "Talentos são")));
+
+        for (UUID system : List.of(first, second)) {
+            JsonNode listed = json(get(gm, "/api/v1/systems/" + system + "/proposals"));
+            assertThat(listed.path("items")).extracting(item -> item.path("name").asString()).containsExactly("Talento");
+            assertThat(listed.path("items").get(0).path("systemId").asString()).isEqualTo(system.toString());
+        }
+        assertThat(json(get(gm, "/api/v1/materials/" + uploaded.materialId() + "/proposals")).path("total").asLong())
+                .isEqualTo(2);
+        // Deciding in one system leaves the other's pending.
+        approve(gm, pending(gm, first, "Talento"), "{\"version\":0}");
+        assertThat(json(get(gm, "/api/v1/systems/" + first + "/proposals")).path("total").asLong()).isZero();
+        assertThat(json(get(gm, "/api/v1/systems/" + second + "/proposals")).path("total").asLong()).isEqualTo(1);
+        assertThat(json(get(gm, "/api/v1/systems/" + second + "/record-types")).path("total").asLong()).isEqualTo(8);
+    }
+
+    @Test
+    void aPendingProposalOfASupersededVersionMovesToTheNewVersionThatProposesItAgain() throws Exception {
+        Gm gm = signUp();
+        UUID system = starterSystem(gm);
+        Uploaded old = uploadTo(gm, "Livro.pdf", system);
+        withProposals(gm, old, TALENTS, passage -> proposal("record_type", "Talento", "", example(passage, "Talentos")));
+        accept(gm, old);
+        // The accept's index changes would hold the ingestion lane.
+        endEveryUnendedJob();
+        Uploaded replacement = replace(gm, old.materialId(), pdf(MIB), "Livro 2a impressao.pdf");
+        withProposals(gm, replacement, TALENTS, passage -> proposal("record_type", "Talento", "",
+                example(passage, "Talentos são")));
+        ProposalRow moved = proposalsOf(old.materialId()).getFirst();
+        assertThat(proposalsOf(old.materialId())).hasSize(1);
+        assertThat(moved.versionId()).isEqualTo(replacement.versionId());
+
+        // The old version's removal no longer takes it.
+        OwnerContext.runAs(gm.id(), () -> new TransactionTemplate(transactions).executeWithoutResult(status ->
+                proposalPort.clearPending(old.versionId())));
+        assertThat(pendingNamed(gm, system, "Talento").path("examples")).extracting(item -> item.path("quote")
+                .asString()).containsExactly("Talentos são");
+        assertThat(ontology.proposals.get(moved.id()).versionId()).isEqualTo(replacement.versionId());
+    }
+
+    // --- Story 4.4 (part B): approved record types are extracted
+
+    @Test
+    void anApprovedTypeIsOfferedByNameAtTheNextIngestionAndItsRecordsAreStoredReportedAndCounted() throws Exception {
+        Gm gm = signUp();
+        UUID system = starterSystem(gm);
+        Uploaded first = uploadTo(gm, "Livro.pdf", system);
+        withProposals(gm, first, TALENTS, passage -> proposal("record_type", "Talento", "",
+                example(passage, "Talentos são")) + "," + proposal("record_type", "Perícia", "",
+                example(passage, "Perícia")));
+        String talent = approve(gm, pending(gm, system, "Talento"), "{\"version\":0}").path("resultId").asString();
+        assertThat(json(get(gm, "/api/v1/record-types/" + talent)).path("key").asString()).isEqualTo("talento");
+        approve(gm, pending(gm, system, "Perícia"), "{\"version\":0,\"name\":\"Vantagem\"}");
+        endEveryUnendedJob();
+
+        // Matrix row "Approved, then ingested": the next material's records step offers the key with its name.
+        Uploaded second = uploadTo(gm, "Bestiario.pdf", system);
+        StepRow step = recordsStepOf(gm, second);
+        JsonNode claim = claimWithModel(step.jobId());
+        assertThat(claim.path("input").path("recordTypes").toString())
+                .isEqualTo("[\"rule\",\"spell\",\"item\",\"talento\",\"vantagem\"]");
+        assertThat(claim.path("input").path("recordTypeNames").toString()).isEqualTo("{\"rule\":\"rule\","
+                + "\"spell\":\"spell\",\"item\":\"item\",\"talento\":\"Talento\",\"vantagem\":\"Vantagem\"}");
+        UUID passage = passages(second.versionId()).getFirst().id();
+        report(step, claim, recordsReport(record("vantagem", "Sortudo de Verdade", passage),
+                record("talento", "Ataque Poderoso", passage, "Custo", "1 PM"), record("spell", "Luz", passage),
+                record("talento", "Sortudo", passage)));
+        assertThat(recordsOf(second.versionId())).extracting(RecordRow::type)
+                .containsExactly("vantagem", "talento", "spell", "talento");
+        // Matrix row "Report names": the core types first, then the other keys alphabetically, whatever their order.
+        assertThat(json(get(gm, "/api/v1/materials/" + second.materialId() + "/report")).path("records").toString())
+                .isEqualTo("[{\"type\":\"spell\",\"count\":1},{\"type\":\"talento\",\"count\":2},"
+                        + "{\"type\":\"vantagem\",\"count\":1}]");
+        accept(gm, second);
+        assertThat(json(get(gm, "/api/v1/record-types/" + talent)).path("records").asLong()).isEqualTo(2);
+        assertThat(json(get(gm, "/api/v1/record-types/" + talent + "/records")).path("items"))
+                .extracting(item -> item.path("name").asString()).containsExactly("Ataque Poderoso", "Sortudo");
+        assertThat(logged.list).anyMatch(event -> event.getFormattedMessage().equals("ingestion.records_recorded")
+                && hasPair(event, "approved", 3) && hasPair(event, "spell", 1) && hasPair(event, "dropped", 0));
+        // A log line names a core key, never an approved one.
+        assertThat(logged.list).noneMatch(event -> event.getFormattedMessage().contains("talento")
+                || String.valueOf(event.getKeyValuePairs()).contains("talento")
+                || String.valueOf(event.getKeyValuePairs()).contains("Ataque"));
+        // Matrix row "Delete in use".
+        HttpResponse<String> inUse = send("DELETE", "/api/v1/record-types/" + talent, null, session(gm));
+        assertThat(inUse.statusCode()).as(inUse.body()).isEqualTo(409);
+        assertThat(code(inUse)).isEqualTo("ontology.record_type_in_use");
+    }
+
+    @Test
+    void aKeyGoneBeforeTheReportOrNeverExtractedIsDroppedAndCountedNeverRefused() throws Exception {
+        Gm gm = signUp();
+        UUID system = starterSystem(gm);
+        Uploaded first = uploadTo(gm, "Livro.pdf", system);
+        withProposals(gm, first, TALENTS, passage -> proposal("record_type", "Talento", "",
+                example(passage, "Talentos são")));
+        String talent = approve(gm, pending(gm, system, "Talento"), "{\"version\":0}").path("resultId").asString();
+        endEveryUnendedJob();
+        Uploaded second = uploadTo(gm, "Bestiario.pdf", system);
+        StepRow step = recordsStepOf(gm, second);
+        JsonNode claim = claimWithModel(step.jobId());
+        assertThat(claim.path("input").path("recordTypes").toString()).contains("talento");
+
+        // Matrix row "Key gone at report": the type is deleted between the claim and the report.
+        HttpResponse<String> deleted = send("DELETE", "/api/v1/record-types/" + talent, null, session(gm));
+        assertThat(deleted.statusCode()).as(deleted.body()).isEqualTo(204);
+        UUID passage = passages(second.versionId()).getFirst().id();
+        // A core type a step never extracts (creature) and an unknown key are dropped the same way.
+        report(step, claim, recordsReport(record("talento", "Ataque Poderoso", passage), record("spell", "Luz",
+                passage), record("creature", "Goblin", passage), record("monster", "Goblin", passage)));
+        assertThat(recordsOf(second.versionId())).extracting(RecordRow::type).containsExactly("spell");
+        assertThat(state(gm, second)).isEqualTo("needs_review");
+        assertThat(logged.list).anyMatch(event -> event.getFormattedMessage().equals("ingestion.records_recorded")
+                && hasPair(event, "records", 1) && hasPair(event, "dropped", 3) && hasPair(event, "approved", 0));
+    }
+
+    @Test
+    void aMaterialMovedToAnotherSystemBeforeTheReportDropsTheRecordsOfKeysItLeftBehind() throws Exception {
+        Gm gm = signUp();
+        UUID system = starterSystem(gm);
+        UUID other = UUID.fromString(json(send("POST", "/api/v1/systems", "{\"name\":\"Pathfinder\"}"
+                .getBytes(StandardCharsets.UTF_8), session(gm), "Content-Type", "application/json")).path("id")
+                .asString());
+        Uploaded first = uploadTo(gm, "Livro.pdf", system);
+        withProposals(gm, first, TALENTS, passage -> proposal("record_type", "Talento", "",
+                example(passage, "Talentos são")));
+        approve(gm, pending(gm, system, "Talento"), "{\"version\":0}");
+        endEveryUnendedJob();
+        Uploaded second = uploadTo(gm, "Bestiario.pdf", system);
+        StepRow step = recordsStepOf(gm, second);
+        JsonNode claim = claimWithModel(step.jobId());
+        assertThat(claim.path("input").path("recordTypes").toString()).contains("talento");
+
+        // The material leaves the system that approved `talento` between the claim and the report.
+        HttpResponse<String> moved = send("PATCH", "/api/v1/materials/" + second.materialId(), ("{\"version\":0,"
+                + "\"belonging\":{\"systems\":[\"" + other + "\"]}}").getBytes(StandardCharsets.UTF_8), session(gm),
+                "Content-Type", "application/json");
+        assertThat(moved.statusCode()).as(moved.body()).isEqualTo(200);
+        UUID passage = passages(second.versionId()).getFirst().id();
+        report(step, claim, recordsReport(record("talento", "Ataque Poderoso", passage), record("spell", "Luz",
+                passage)));
+        assertThat(recordsOf(second.versionId())).extracting(RecordRow::type).containsExactly("spell");
+        assertThat(logged.list).anyMatch(event -> event.getFormattedMessage().equals("ingestion.records_recorded")
+                && hasPair(event, "records", 1) && hasPair(event, "dropped", 1) && hasPair(event, "approved", 0));
+    }
+
+    @Test
+    void aMaterialInTwoSystemsExtractsTheKeysOfBothNamedByTheFirstThatHasEach() throws Exception {
+        Gm gm = signUp();
+        UUID first = starterSystem(gm);
+        UUID second = UUID.fromString(json(send("POST", "/api/v1/systems", "{\"name\":\"Pathfinder\"}"
+                .getBytes(StandardCharsets.UTF_8), session(gm), "Content-Type", "application/json")).path("id")
+                .asString());
+        Uploaded both = upload(gm, pdf(MIB), "Livro.pdf", null, "filename " + Base64.getEncoder().encodeToString(
+                "Livro.pdf".getBytes(StandardCharsets.UTF_8)) + ",systems " + Base64.getEncoder().encodeToString(
+                (first + "," + second).getBytes(StandardCharsets.UTF_8)));
+        withProposals(gm, both, TALENTS, passage -> proposal("record_type", "Talento", "",
+                example(passage, "Talentos são")) + "," + proposal("record_type", "Perícia", "",
+                example(passage, "Perícia")));
+        // Only the second system approves "Talento"; both approve "Perícia", under two names with one key.
+        approve(gm, pending(gm, second, "Talento"), "{\"version\":0}");
+        approve(gm, pending(gm, first, "Perícia"), "{\"version\":0}");
+        approve(gm, pending(gm, second, "Perícia"), "{\"version\":0,\"name\":\"Pericia\"}");
+        endEveryUnendedJob();
+
+        Uploaded next = upload(gm, pdf(MIB), "Outro.pdf", null, "filename " + Base64.getEncoder().encodeToString(
+                "Outro.pdf".getBytes(StandardCharsets.UTF_8)) + ",systems " + Base64.getEncoder().encodeToString(
+                (first + "," + second).getBytes(StandardCharsets.UTF_8)));
+        StepRow step = recordsStepOf(gm, next);
+        JsonNode input = claimWithModel(step.jobId()).path("input");
+        List<String> keys = new ArrayList<>();
+        input.path("recordTypes").forEach(key -> keys.add(key.asString()));
+        assertThat(keys).containsExactlyInAnyOrder("rule", "spell", "item", "pericia", "talento");
+        assertThat(keys.subList(0, 3)).containsExactly("rule", "spell", "item");
+        assertThat(input.path("recordTypeNames").path("talento").asString()).isEqualTo("Talento");
+        // One key approved in both systems is offered once, named by the first system that has it.
+        assertThat(input.path("recordTypeNames").path("pericia").asString()).isIn("Perícia", "Pericia");
+        assertThat(input.path("recordTypeNames").size()).isEqualTo(5);
+    }
+
+    @Test
+    void anApprovedNameWhoseSlugStartsWithADigitGetsAKeyThatStartsWithALetter() throws Exception {
+        Gm gm = signUp();
+        UUID system = starterSystem(gm);
+        Uploaded uploaded = uploadTo(gm, "Livro.pdf", system);
+        withProposals(gm, uploaded, TALENTS, passage -> proposal("record_type", "Talento", "",
+                example(passage, "Talentos são")));
+        // Matrix row "Digit slug".
+        String type = approve(gm, pending(gm, system, "Talento"), "{\"version\":0,\"name\":\"3d6 Tabela\"}")
+                .path("resultId").asString();
+        assertThat(json(get(gm, "/api/v1/record-types/" + type)).path("key").asString()).isEqualTo("t_3d6_tabela");
+    }
+
+    /** A PDF upload attached to {@code system}. */
+    private Uploaded uploadTo(Gm gm, String name, UUID system) throws Exception {
+        return upload(gm, pdf(MIB), name, null, "filename " + Base64.getEncoder().encodeToString(
+                name.getBytes(StandardCharsets.UTF_8)) + ",system " + Base64.getEncoder().encodeToString(
+                system.toString().getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private void withProposals(Gm gm, Uploaded uploaded, String text,
+                               java.util.function.Function<UUID, String> proposals) throws Exception {
+        withProposals(gm, uploaded, text, List.of(), proposals);
+    }
+
+    /**
+     * A PDF of two pages read to review ({@code unreadable} pages unreadable), with one passage of {@code text} on page 1
+     * and one records step over both pages, whose report carries no record and the proposals {@code proposals} gives
+     * for that passage's id.
+     */
+    private void withProposals(Gm gm, Uploaded uploaded, String text, List<Integer> unreadable,
+                               java.util.function.Function<UUID, String> proposals) throws Exception {
+        StepRow step = recordsStepOf(gm, uploaded, text, unreadable);
+        report(step, claimWithModel(step.jobId()), proposalsReport(proposals.apply(
+                passages(uploaded.versionId()).getFirst().id())));
+        assertThat(state(gm, uploaded)).isEqualTo("needs_review");
+    }
+
+    private StepRow recordsStepOf(Gm gm, Uploaded uploaded) throws Exception {
+        return recordsStepOf(gm, uploaded, TALENTS, List.of());
+    }
+
+    /** As {@link #withProposals}, up to the records step, which is answered here. */
+    private StepRow recordsStepOf(Gm gm, Uploaded uploaded, String text, List<Integer> unreadable) throws Exception {
+        JsonNode cleanClaim = claim(uploaded.jobId());
+        UUID original = output(uploaded.jobId(), cleanClaim, pdf(4000));
+        UUID batch = output(uploaded.jobId(), cleanClaim, pdf(3000));
+        report(steps(uploaded.versionId()).getFirst(), cleanClaim, "{\"pipelineVersion\":\"2\",\"pageTotal\":2,"
+                + "\"original\":{\"fileId\":\"" + original + "\"},\"batches\":[{\"fileId\":\"" + batch
+                + "\",\"firstPage\":1,\"lastPage\":2}],\"next\":[{\"stage\":\"triage\",\"firstPage\":1,\"lastPage\":2,"
+                + "\"input\":\"" + batch + "\"}," + passagesStep(2) + "]}");
+        StepRow triage = offeredStep(uploaded.versionId());
+        report(triage, claim(triage.jobId()), triage(triage, 1, 2, List.of()));
+        StepRow layout = offeredStep(uploaded.versionId());
+        JsonNode layoutClaim = claim(layout.jobId());
+        report(layout, layoutClaim, layout(layout, layoutClaim, 1, 2, unreadable));
+        StepRow passages = offeredStep(uploaded.versionId());
+        report(passages, claim(passages.jobId()), passagesReport(passage(1, text, "A"))
+                .replace("\"outline\":[]", "\"outline\":[" + section(1, "A", 1) + "]")
+                .replace("\"next\":[]", "\"next\":[" + recordsStep(1, 2) + "]"));
+        return offeredStep(uploaded.versionId());
+    }
+
+    /**
+     * A second records step of the version over its two pages, as a repeated report of the passages step would name
+     * it: the version back to processing, its passages kept.
+     */
+    private StepRow repeatRecordsStep(Uploaded uploaded) {
+        UUID owner = materials.versions.get(uploaded.versionId()).ownerId();
+        OwnerContext.runAs(owner, () -> new TransactionTemplate(transactions).executeWithoutResult(status -> {
+            materials.changeVersionState(uploaded.versionId(), "processing", Instant.now());
+            jobService.create("ingestion", created -> materials.insertStep(StepRow.records(Ids.newId(), owner,
+                    uploaded.versionId(), created.id(), "records", 1, 2, Instant.now())));
+        }));
+        return offeredStep(uploaded.versionId());
+    }
+
+    private static String proposalsReport(String proposals) {
+        return "{\"pipelineVersion\":\"2\",\"records\":[],\"proposals\":[" + proposals + "],\"next\":[]}";
+    }
+
+    private static String proposal(String kind, String name, String definition, String... examples) {
+        return "{\"kind\":\"" + kind + "\",\"name\":\"" + name + "\",\"definition\":\"" + definition
+                + "\",\"examples\":[" + String.join(",", examples) + "]}";
+    }
+
+    private static String example(UUID passageId, String quote) {
+        return "{\"passageId\":\"" + passageId + "\",\"quote\":\"" + quote + "\"}";
+    }
+
+    private List<ProposalRow> proposalsOf(String materialId) {
+        return ontology.proposals.values().stream()
+                .filter(row -> UUID.fromString(materialId).equals(row.materialId())).toList();
+    }
+
+    /** The id of the system's pending proposal named {@code name}. */
+    private String pending(Gm gm, UUID system, String name) throws Exception {
+        return pendingNamed(gm, system, name).path("id").asString();
+    }
+
+    private JsonNode pendingNamed(Gm gm, UUID system, String name) throws Exception {
+        for (JsonNode item : json(get(gm, "/api/v1/systems/" + system + "/proposals?limit=50")).path("items")) {
+            if (item.path("name").asString().equals(name)) {
+                return item;
+            }
+        }
+        throw new AssertionError("no pending proposal " + name);
+    }
+
+    private HttpResponse<String> decide(Gm gm, String decision, String proposalId, String body) throws Exception {
+        return send("POST", "/api/v1/proposals/" + proposalId + "/" + decision, body.getBytes(StandardCharsets.UTF_8),
+                session(gm), "Content-Type", "application/json");
+    }
+
+    private JsonNode approve(Gm gm, String proposalId, String body) throws Exception {
+        return approve(gm, "approval", proposalId, body);
+    }
+
+    private JsonNode approve(Gm gm, String decision, String proposalId, String body) throws Exception {
+        HttpResponse<String> decided = decide(gm, decision, proposalId, body);
+        assertThat(decided.statusCode()).as(decided.body()).isEqualTo(200);
+        assertThat(decided.headers().firstValue("Cache-Control")).hasValue("no-store");
+        return json(decided);
+    }
+
+    private static String code(HttpResponse<String> answer) {
+        return json(answer).path("code").asString();
+    }
+
+    /** Whether a log event carries this key with this value (no pattern over the pairs' text, Sonar S8786). */
+    private static boolean hasPair(ILoggingEvent event, String key, Object value) {
+        List<org.slf4j.event.KeyValuePair> pairs = event.getKeyValuePairs();
+        return pairs != null && pairs.stream().anyMatch(pair -> pair.key.equals(key)
+                && String.valueOf(pair.value).equals(String.valueOf(value)));
+    }
+
     // --- Story 2.1: the index
 
     @Autowired
@@ -2782,6 +4012,8 @@ class IngestionFlowTest {
     private IndexReconcile reconciles;
     @Autowired
     private io.github.gmshield.jobs.service.Jobs jobService;
+    @Autowired
+    private ScopeReads scopeReads;
 
     @Test
     void acceptingAVersionCreatesItsIndexChangesInRunsOf200InTheAcceptTransaction() throws Exception {
@@ -3259,7 +4491,8 @@ class IngestionFlowTest {
 
     private List<IndexChangeRow> indexChanges(UUID versionId) {
         return index.changes.values().stream().filter(row -> row.versionId().equals(versionId))
-                .sorted(Comparator.comparingInt(IndexChangeRow::firstOrdinal)).toList();
+                .sorted(Comparator.comparing(IndexChangeRow::records).thenComparingInt(IndexChangeRow::firstOrdinal))
+                .toList();
     }
 
     private void report(IndexChangeRow change, JsonNode claim, String result) throws Exception {
@@ -3275,6 +4508,336 @@ class IngestionFlowTest {
                 "Content-Type", "application/json");
         assertThat(stated.statusCode()).as(stated.body()).isEqualTo(404);
         reconciles.settled().get(10, TimeUnit.SECONDS);
+    }
+
+    // --- Story 4.2 part B: the records runs
+
+    @Test
+    void acceptingAVersionWithRecordsIndexesThemInRunsByPageAndTheRecipeWaitsForThem() throws Exception {
+        Gm gm = signUp();
+        endEveryUnendedJob();
+        Uploaded uploaded = reviewedWithPassages(gm, 250);
+        // 230 records, 15 a page from page 1: the 200th is on page 14, whose last record is the 210th.
+        List<ExtractedRecords.Extracted> found = storeRecords(gm, uploaded, 230, 15);
+        accept(gm, uploaded);
+
+        // Matrix row "Accept with records": 2 passages runs, then 2 records runs, cut by first page.
+        List<IndexChangeRow> changes = indexChanges(uploaded.versionId());
+        assertThat(changes).extracting(IndexChangeRow::records, IndexChangeRow::firstOrdinal,
+                IndexChangeRow::lastOrdinal, IndexChangeRow::recipe).containsExactly(tuple(false, 0, 199, null),
+                tuple(false, 200, 249, null), tuple(true, 1, 14, null), tuple(true, 15, 16, null));
+        assertThat(changes).allSatisfy(change -> assertThat(jobs.row(change.jobId()).kind()).isEqualTo("index.change"));
+        List<RecordRow> stored = recordsOf(uploaded.versionId());
+        Map<UUID, Integer> served = new LinkedHashMap<>();
+
+        for (IndexChangeRow change : changes) {
+            JsonNode claim = claim(change.jobId());
+            JsonNode input = claim.path("input");
+            String name = change.records() ? "records" : "passages";
+            String other = change.records() ? "passages" : "records";
+            assertThat(input.propertyNames()).containsExactlyInAnyOrder("source", "owner", "kind", "language",
+                    "tokenKey", name);
+            assertThat(input.path(name).asString()).isEqualTo(name);
+            // Exactly one input per run: a passages run serves no records, a records run no passages.
+            assertThat(input(change.jobId(), claim, other).statusCode()).isEqualTo(404);
+            HttpResponse<byte[]> opened = input(change.jobId(), claim, name);
+            assertThat(opened.statusCode()).isEqualTo(200);
+            List<JsonNode> lines = new String(opened.body(), StandardCharsets.UTF_8).lines().map(JSON::readTree)
+                    .toList();
+            if (change.records()) {
+                assertThat(lines).allSatisfy(line -> {
+                    assertThat(line.propertyNames()).containsExactly("id", "page", "type", "name", "fields");
+                    assertThat(line.path("page").asInt()).isBetween(change.firstOrdinal(), change.lastOrdinal());
+                    served.put(UUID.fromString(line.path("id").asString()), line.path("page").asInt());
+                });
+                assertThat(lines).hasSize(change.firstOrdinal() == 1 ? 210 : 20);
+            } else {
+                assertThat(lines).hasSize(change.firstOrdinal() == 0 ? 200 : 50);
+            }
+            // The version records the recipe only once every run is done, its records runs included.
+            assertThat(materials.versions.get(uploaded.versionId()).indexRecipe()).isNull();
+            report(change, claim, "{\"indexRecipe\":\"1\",\"points\":" + lines.size() + "}");
+        }
+
+        assertThat(materials.versions.get(uploaded.versionId()).indexRecipe()).isEqualTo("1");
+        // One line per record, in page order, its id the record's id, its page the record's first page.
+        assertThat(served.keySet()).containsExactlyElementsOf(stored.stream().map(RecordRow::id).toList());
+        assertThat(served.values()).containsExactlyElementsOf(stored.stream().map(RecordRow::firstPage).toList());
+        RecordRow first = stored.getFirst();
+        assertThat(found.getFirst().name()).isEqualTo("Magia 0");
+        assertThat(served).containsEntry(first.id(), 1);
+        // Names and fields leave only through the input: no log line holds them.
+        assertThat(logged.list).noneMatch(event -> event.getFormattedMessage().contains("Magia")
+                || String.valueOf(event.getKeyValuePairs()).contains("Magia")
+                || String.valueOf(event.getKeyValuePairs()).contains("Componente"));
+        assertThat(logged.list).anyMatch(event -> event.getFormattedMessage().equals("index.records_opened")
+                && String.valueOf(event.getKeyValuePairs()).contains("records=\"210\""));
+    }
+
+    @Test
+    void aRecordsRunServesEachRecordDecryptedWithItsTypeAndFieldsInOrder() throws Exception {
+        Gm gm = signUp();
+        endEveryUnendedJob();
+        Uploaded uploaded = reviewedWithPassages(gm, 2);
+        UUID passageId = passages(uploaded.versionId()).getFirst().id();
+        OwnerContext.callAs(gm.id(), () -> new TransactionTemplate(transactions).execute(status ->
+                extracted.replaceRange(uploaded.versionId(), 1, 10, List.of(
+                        new ExtractedRecords.Extracted("spell", "Bola de Fogo", List.of(
+                                new ExtractedRecords.Field("Nível", "3"),
+                                new ExtractedRecords.Field("Alcance", "45 m\n\"longo\"")), List.of(passageId), 2),
+                        new ExtractedRecords.Extracted("item", "Corda", List.of(), List.of(passageId), 7)))));
+        accept(gm, uploaded);
+        List<IndexChangeRow> changes = indexChanges(uploaded.versionId());
+        assertThat(changes).extracting(IndexChangeRow::records).containsExactly(false, true);
+        IndexChangeRow passagesRun = changes.get(0);
+        IndexChangeRow run = changes.get(1);
+        assertThat(run).extracting(IndexChangeRow::firstOrdinal, IndexChangeRow::lastOrdinal).containsExactly(2, 7);
+        report(passagesRun, claim(passagesRun.jobId()), "{\"indexRecipe\":\"1\"}");
+        List<RecordRow> stored = recordsOf(uploaded.versionId());
+
+        JsonNode claim = claim(run.jobId());
+        List<JsonNode> lines = new String(input(run.jobId(), claim, "records").body(), StandardCharsets.UTF_8).lines()
+                .map(JSON::readTree).toList();
+
+        assertThat(lines).extracting(JsonNode::toString).containsExactly(
+                "{\"id\":\"" + stored.get(0).id() + "\",\"page\":2,\"type\":\"spell\",\"name\":\"Bola de Fogo\","
+                        + "\"fields\":[{\"name\":\"Nível\",\"value\":\"3\"},{\"name\":\"Alcance\","
+                        + "\"value\":\"45 m\\n\\\"longo\\\"\"}]}",
+                "{\"id\":\"" + stored.get(1).id() + "\",\"page\":7,\"type\":\"item\",\"name\":\"Corda\","
+                        + "\"fields\":[]}");
+        report(run, claim, "{\"indexRecipe\":\"1\"}");
+        assertThat(materials.versions.get(uploaded.versionId()).indexRecipe()).isEqualTo("1");
+    }
+
+    @Test
+    void aVersionWithoutRecordsGetsPassagesRunsOnlyAndAVersionNeverAcceptedNone() throws Exception {
+        Gm gm = signUp();
+        endEveryUnendedJob();
+        Uploaded prose = reviewedWithPassages(gm, 3);
+        accept(gm, prose);
+        // Matrix row "No records": passages runs only, as before.
+        assertThat(indexChanges(prose.versionId())).extracting(IndexChangeRow::records, IndexChangeRow::firstOrdinal,
+                IndexChangeRow::lastOrdinal).containsExactly(tuple(false, 0, 2));
+        // Its index change would hold the ingestion lane.
+        endEveryUnendedJob();
+
+        // Records of a version under review get no run, so no point.
+        Uploaded reviewed = reviewedWithPassages(gm, 3);
+        storeRecords(gm, reviewed, 5, 5);
+        assertThat(indexChanges(reviewed.versionId())).isEmpty();
+        endEveryUnendedJob();
+    }
+
+    @Test
+    void aFailedRecordsRunIsRetriedAsARecordsRunAndNeverShowsInSearchOrTheNotices() throws Exception {
+        Gm gm = signUp();
+        endEveryUnendedJob();
+        Uploaded uploaded = reviewedWithPassages(gm, 3);
+        storeRecords(gm, uploaded, 4, 2);
+        accept(gm, uploaded);
+        List<IndexChangeRow> changes = indexChanges(uploaded.versionId());
+        assertThat(changes).extracting(IndexChangeRow::records).containsExactly(false, true);
+        IndexChangeRow passagesRun = changes.get(0);
+        IndexChangeRow recordsRun = changes.get(1);
+        List<UUID> version = List.of(uploaded.versionId());
+
+        // While both runs are pending, the notice counts the 3 passages; the records add nothing.
+        assertThat(OwnerContext.callAs(gm.id(), () -> scopeReads.indexing(version)))
+                .contains(new ScopeReads.Indexing(3));
+        assertThat(OwnerContext.callAs(gm.id(), () -> scopeReads.pendingPassages(version))).hasSize(3);
+        report(passagesRun, claim(passagesRun.jobId()), "{\"indexRecipe\":\"1\"}");
+        // Matrix row "Search": the passages are indexed; the pending records run changes neither the notice nor search.
+        assertThat(OwnerContext.callAs(gm.id(), () -> scopeReads.indexing(version))).isEmpty();
+        assertThat(OwnerContext.callAs(gm.id(), () -> scopeReads.pendingPassages(version))).isEmpty();
+        assertThat(materials.versions.get(uploaded.versionId()).indexRecipe()).isNull();
+
+        // Matrix row "Records run fails": Ollama or Qdrant down; the notices stay as if there were no records.
+        fail(recordsRun);
+        assertThat(OwnerContext.callAs(gm.id(), () -> scopeReads.failed(version))).isEmpty();
+        assertThat(OwnerContext.callAs(gm.id(), () -> scopeReads.indexing(version))).isEmpty();
+        assertThat(OwnerContext.callAs(gm.id(), () -> scopeReads.pendingPassages(version))).isEmpty();
+
+        // The sweep retries it like a passages run: a new job, the same pages, still a records run.
+        onlyTheseFailedRunsToRetry(gm);
+        assertThat(retries.sweep()).isEqualTo(1);
+        IndexChangeRow moved = indexChanges(uploaded.versionId()).get(1);
+        assertThat(moved.jobId()).isNotEqualTo(recordsRun.jobId());
+        assertThat(moved).extracting(IndexChangeRow::records, IndexChangeRow::firstOrdinal, IndexChangeRow::lastOrdinal,
+                IndexChangeRow::retries).containsExactly(true, 1, 2, 1);
+        JsonNode claim = claim(moved.jobId());
+        assertThat(claim.path("input").path("records").asString()).isEqualTo("records");
+        assertThat(new String(input(moved.jobId(), claim, "records").body(), StandardCharsets.UTF_8).lines())
+                .hasSize(4);
+        report(moved, claim, "{\"indexRecipe\":\"1\"}");
+        assertThat(materials.versions.get(uploaded.versionId()).indexRecipe()).isEqualTo("1");
+    }
+
+    @Test
+    void aRecordsRunFailedForGoodIsCutAgainAloneAtTheNextReconcileAndANewRecipeIndexesTheWholeSetAgain()
+            throws Exception {
+        Gm gm = signUp();
+        endEveryUnendedJob();
+        String recipe = "r" + UUID.randomUUID().toString().substring(0, 8);
+        Uploaded uploaded = reviewedWithPassages(gm, 3);
+        storeRecords(gm, uploaded, 4, 2);
+        accept(gm, uploaded);
+        List<UUID> version = List.of(uploaded.versionId());
+        IndexChangeRow passagesRun = indexChanges(uploaded.versionId()).get(0);
+        report(passagesRun, claim(passagesRun.jobId()), "{\"indexRecipe\":\"" + recipe + "\"}");
+        IndexChangeRow passagesDone = indexChanges(uploaded.versionId()).get(0);
+        assertThat(passagesDone.recipe()).isEqualTo(recipe);
+        // The records run fails, and so does each of its 3 retries: the sweep has none left.
+        IndexChangeRow recordsRun = indexChanges(uploaded.versionId()).get(1);
+        fail(recordsRun);
+        for (int retry = 1; retry <= IndexChangeRow.MAX_RETRIES; retry++) {
+            onlyTheseFailedRunsToRetry(gm);
+            assertThat(retries.sweep()).isEqualTo(1);
+            recordsRun = indexChanges(uploaded.versionId()).get(1);
+            fail(recordsRun);
+        }
+        assertThat(retries.sweep()).isZero();
+        assertThat(materials.versions.get(uploaded.versionId()).indexRecipe()).isNull();
+
+        // Matrix row "Records run failed for good, then a backend start": the reconcile under the same recipe cuts
+        // only the records runs again; the passages row, its points and the notices stay as they are.
+        stateRecipeWithoutClaim(recipe);
+        List<IndexChangeRow> restarted = indexChanges(uploaded.versionId());
+        assertThat(restarted).hasSize(2);
+        assertThat(restarted.get(0)).isEqualTo(passagesDone);
+        IndexChangeRow fresh = restarted.get(1);
+        assertThat(fresh.jobId()).isNotEqualTo(recordsRun.jobId());
+        assertThat(fresh).extracting(IndexChangeRow::records, IndexChangeRow::firstOrdinal, IndexChangeRow::lastOrdinal,
+                IndexChangeRow::recipe, IndexChangeRow::retries).containsExactly(true, 1, 2, null, 0);
+        assertThat(jobs.row(fresh.jobId()).state()).isIn("waiting", "offered");
+        assertThat(materials.versions.get(uploaded.versionId()).indexRecipe()).isNull();
+        assertThat(OwnerContext.callAs(gm.id(), () -> scopeReads.indexing(version))).isEmpty();
+        assertThat(OwnerContext.callAs(gm.id(), () -> scopeReads.failed(version))).isEmpty();
+        assertThat(OwnerContext.callAs(gm.id(), () -> scopeReads.pendingPassages(version))).isEmpty();
+        assertThat(logged.list).filteredOn(event -> "index.records_restarted".equals(event.getFormattedMessage())
+                        && event.getKeyValuePairs().toString().contains(uploaded.versionId().toString()))
+                .singleElement().satisfies(event -> assertThat(event.getKeyValuePairs().toString())
+                        .contains("recordJobs=\"1\"").contains("replaced=\"1\"").doesNotContain("Magia"));
+        // The recipe is recorded once the new records run is done. The reconcile may have given other tests' versions
+        // new sets too: none of them takes the lane from this run.
+        jobs.rows.replaceAll((id, row) -> !id.equals(fresh.jobId()) && Set.of("waiting", "offered", "running")
+                .contains(row.state()) ? row.released("cancelled", null, row.updatedAt()) : row);
+        sweep.sweep();
+        assertThat(jobs.row(fresh.jobId()).state()).isEqualTo("offered");
+        JsonNode claim = claim(fresh.jobId());
+        assertThat(new String(input(fresh.jobId(), claim, "records").body(), StandardCharsets.UTF_8).lines())
+                .hasSize(4);
+        report(fresh, claim, "{\"indexRecipe\":\"" + recipe + "\"}");
+        assertThat(materials.versions.get(uploaded.versionId()).indexRecipe()).isEqualTo(recipe);
+
+        // Matrix row "New recipe stated": the passages are at the old recipe, so the whole set is created again.
+        stateRecipeWithoutClaim("r" + UUID.randomUUID().toString().substring(0, 8));
+        List<IndexChangeRow> renewed = indexChanges(uploaded.versionId());
+        assertThat(renewed).extracting(IndexChangeRow::records, IndexChangeRow::firstOrdinal,
+                IndexChangeRow::lastOrdinal, IndexChangeRow::recipe).containsExactly(tuple(false, 0, 2, null),
+                tuple(true, 1, 2, null));
+        assertThat(renewed.get(0).jobId()).isNotEqualTo(passagesDone.jobId());
+        assertThat(renewed.get(1).jobId()).isNotEqualTo(fresh.jobId());
+        assertThat(materials.versions.get(uploaded.versionId()).indexRecipe()).isNull();
+        endEveryUnendedJob();
+    }
+
+    @Test
+    void aReconcileIndexesTheWholeSetAgainWhenOnePassagesRunAmongSeveralDoesNotReportTheRecipe() throws Exception {
+        Gm gm = signUp();
+        endEveryUnendedJob();
+        String recipe = "r" + UUID.randomUUID().toString().substring(0, 8);
+        Uploaded uploaded = reviewedWithPassages(gm, 401);
+        storeRecords(gm, uploaded, 4, 2);
+        accept(gm, uploaded);
+        List<IndexChangeRow> changes = indexChanges(uploaded.versionId());
+        assertThat(changes).extracting(IndexChangeRow::records, IndexChangeRow::firstOrdinal)
+                .containsExactly(tuple(false, 0), tuple(false, 200), tuple(false, 400), tuple(true, 1));
+        // Passages runs 0 and 2 report the recipe; run 1 fails, and so does each of its 3 retries. (The ingestion lane
+        // offers one job at a time, in order; the records run is ended so that the retries are offered.)
+        report(changes.get(0), claim(changes.get(0).jobId()), "{\"indexRecipe\":\"" + recipe + "\"}");
+        IndexChangeRow failing = changes.get(1);
+        fail(failing);
+        report(changes.get(2), claim(changes.get(2).jobId()), "{\"indexRecipe\":\"" + recipe + "\"}");
+        endEveryUnendedJob();
+        for (int retry = 1; retry <= IndexChangeRow.MAX_RETRIES; retry++) {
+            onlyTheseFailedRunsToRetry(gm);
+            assertThat(retries.sweep()).isEqualTo(1);
+            failing = indexChanges(uploaded.versionId()).get(1);
+            fail(failing);
+        }
+        assertThat(retries.sweep()).isZero();
+        List<IndexChangeRow> before = indexChanges(uploaded.versionId());
+
+        stateRecipeWithoutClaim(recipe);
+
+        // Not every passages run reports the recipe: the whole set is created again, passages and records runs alike.
+        List<IndexChangeRow> after = indexChanges(uploaded.versionId());
+        assertThat(after).extracting(IndexChangeRow::records, IndexChangeRow::firstOrdinal, IndexChangeRow::recipe,
+                IndexChangeRow::retries).containsExactly(tuple(false, 0, null, 0), tuple(false, 200, null, 0),
+                tuple(false, 400, null, 0), tuple(true, 1, null, 0));
+        assertThat(after).extracting(IndexChangeRow::jobId).doesNotContainAnyElementsOf(
+                before.stream().map(IndexChangeRow::jobId).toList());
+        assertThat(logged.list).noneMatch(event -> "index.records_restarted".equals(event.getFormattedMessage())
+                && event.getKeyValuePairs().toString().contains(uploaded.versionId().toString()));
+        endEveryUnendedJob();
+    }
+
+    @Test
+    void aReconcileWhosePassagesRunsReportTheRecipeAndThatHasNoRecordToCutRecordsTheRecipe() throws Exception {
+        Gm gm = signUp();
+        endEveryUnendedJob();
+        String recipe = "r" + UUID.randomUUID().toString().substring(0, 8);
+        Uploaded uploaded = reviewedWithPassages(gm, 3);
+        accept(gm, uploaded);
+        IndexChangeRow passagesRun = indexChanges(uploaded.versionId()).getFirst();
+        report(passagesRun, claim(passagesRun.jobId()), "{\"indexRecipe\":\"" + recipe + "\"}");
+        IndexChangeRow passagesDone = indexChanges(uploaded.versionId()).getFirst();
+        // Every run of the set reports the recipe, yet the version holds none (as no route leaves it today).
+        OwnerContext.runAs(gm.id(), () -> new TransactionTemplate(transactions).executeWithoutResult(status ->
+                materials.recordIndexRecipe(uploaded.versionId(), null)));
+
+        stateRecipeWithoutClaim(recipe);
+
+        // Nothing is indexed again: the set is complete under the recipe, which the version records.
+        assertThat(indexChanges(uploaded.versionId())).containsExactly(passagesDone);
+        assertThat(materials.versions.get(uploaded.versionId()).indexRecipe()).isEqualTo(recipe);
+        endEveryUnendedJob();
+    }
+
+    @Test
+    void discardingAVersionCancelsItsRecordsRunsWithItsPassagesRuns() throws Exception {
+        Gm gm = signUp();
+        endEveryUnendedJob();
+        Uploaded uploaded = reviewedWithPassages(gm, 3);
+        storeRecords(gm, uploaded, 2, 1);
+        // A version under review has no index change: a records run is recorded here, as a removed ready version may
+        // still have one.
+        UUID change = OwnerContext.callAs(gm.id(), () -> new TransactionTemplate(transactions).execute(status ->
+                jobService.create("index.change", job -> index.insertChange(new IndexChangeRow(job.id(), gm.id(),
+                        uploaded.versionId(), 1, 2, null, 0, true))).id()));
+
+        // Matrix row "Remove / discard": the run is cancelled, and the removal (by owner and source) takes its points.
+        assertThat(act(gm, uploaded, "discard").statusCode()).isEqualTo(200);
+
+        assertThat(jobs.row(change).state()).isEqualTo("cancelled");
+        assertThat(index.removals.values()).anyMatch(row -> row.versionId().equals(uploaded.versionId()));
+        endEveryUnendedJob();
+    }
+
+    /**
+     * Stores {@code count} spell records of the version, {@code perPage} a page from page 1, through the port as a
+     * records step would: record i is "Magia i" with one field, read from the version's first passage.
+     */
+    private List<ExtractedRecords.Extracted> storeRecords(Gm gm, Uploaded uploaded, int count, int perPage) {
+        UUID passageId = passages(uploaded.versionId()).getFirst().id();
+        List<ExtractedRecords.Extracted> found = IntStream.range(0, count).mapToObj(i ->
+                new ExtractedRecords.Extracted("spell", "Magia " + i, List.of(new ExtractedRecords.Field("Componente",
+                        "V" + i)), List.of(passageId), 1 + i / perPage)).toList();
+        int lastPage = 1 + (count - 1) / perPage;
+        OwnerContext.callAs(gm.id(), () -> new TransactionTemplate(transactions).execute(status ->
+                extracted.replaceRange(uploaded.versionId(), 1, lastPage, found)));
+        assertThat(recordsOf(uploaded.versionId())).hasSize(count);
+        return found;
     }
 
     // --- owners
@@ -3598,7 +5161,8 @@ class IngestionFlowTest {
                 .containsExactly("image-" + set.uploadIds().get(0), "image-" + last, "image-" + set.uploadIds().get(2));
         // A place whose image has not failed is neither replaced nor left out.
         SetMade other = createSet(gm, "Outra", List.of(jpeg(9000)), List.of("x.jpg"));
-        assertReplaceOverTwoGibibytesIsRefused(gm);
+        Gm allowlisted = allowlist(signUp());
+        assertReplaceOverTwoGibibytesIsRefused(allowlisted);
         refused(setRequest(gm, "POST", "/api/v1/image-sets/" + other.versionId() + "/images/1",
                 "{\"name\":\"y.jpg\",\"length\":9000}"), "upload.image_not_failed");
         refused(setRequest(gm, "DELETE", "/api/v1/image-sets/" + other.versionId() + "/images/1", null),
@@ -3610,7 +5174,8 @@ class IngestionFlowTest {
     @Test
     void anImageWhoseFirstBytesAreNotAnImageFailsAloneWithItsReasonAndLeavesNoPiece() throws Exception {
         Gm gm = signUp();
-        SetMade set = createSet(gm, "Ficha", List.of(jpeg(9000), pdf(9000)), List.of("a.jpg", "b.jpg"));
+        SetMade set = createSet(gm, "Ficha", List.of(jpeg(9000), pdf(9000), pdf(9000)),
+                List.of("a.jpg", "b.jpg", "c.jpg"));
         UUID refused = set.uploadIds().get(1);
         HttpResponse<String> part = patch(gm, refused, 0, pdf(9000));
         assertThat(part.statusCode()).isEqualTo(415);
@@ -3619,6 +5184,9 @@ class IngestionFlowTest {
                 .containsExactly("jpeg", "png", "webp", "tiff", "bmp", "heic");
         assertThat(uploads.row(refused).state()).isEqualTo("failed");
         assertThat(uploads.row(refused).failureCode()).isEqualTo("upload.format_refused");
+        // Story 9.8: two photos of the set rejected are one event.
+        assertThat(patch(gm, set.uploadIds().get(2), 0, pdf(9000)).statusCode()).isEqualTo(415);
+        assertThat(rejected(gm)).isEqualTo(1);
         assertThat(uploads.row(refused).offset()).isZero();
         assertThat(files.fileExists(gm.id(), refused)).isFalse();
         assertThat(materials.versions.get(set.versionId()).state()).isEqualTo("uploading");
@@ -4053,6 +5621,266 @@ class IngestionFlowTest {
         return URI.create("http://127.0.0.1:" + port + path);
     }
 
+    // --- limits (Story 9.3)
+
+    @Autowired
+    private io.github.gmshield.accounts.service.Accounts accountService;
+    @Autowired
+    private io.github.gmshield.limits.data.InMemoryLimitStore limitStore;
+    @Autowired
+    private io.github.gmshield.limits.data.InMemoryAbuseEventStore events;
+
+    /** How many rejected files the account has (Story 9.8). */
+    private int rejected(Gm gm) {
+        return events.size(AbuseEventStore.Kind.UPLOAD, gm.id());
+    }
+
+    /** The account allowlisted (the limits apply to ordinary accounts only), with the session that this renews. */
+    private Gm allowlist(Gm gm) throws Exception {
+        io.github.gmshield.accounts.service.TestAccounts.allowlist(accountService, gm.id());
+        HttpResponse<String> renewed = send("POST", "/api/v1/session/renewal", null, session(gm));
+        assertThat(renewed.statusCode()).as(renewed.body()).isEqualTo(200);
+        return new Gm(gm.id(), json(renewed).path("sessionToken").asString());
+    }
+
+    /** The account's pages of this month become {@code pages}, counted for a version that is not here. */
+    private void usedPages(Gm gm, int pages) {
+        java.time.LocalDate month = java.time.LocalDate.now(io.github.gmshield.limits.service.UsageLimits.ZONE)
+                .withDayOfMonth(1);
+        limitStore.pages.values().removeIf(row -> row.ownerId().equals(gm.id()));
+        limitStore.addPages(Ids.newId(), gm.id(), month, pages);
+    }
+
+    private long pagesOf(Gm gm) throws Exception {
+        return json(get(gm, "/api/v1/account/usage")).path("pages").path("used").asLong();
+    }
+
+    private JsonNode refusedForPages(HttpResponse<String> answer) {
+        assertThat(answer.statusCode()).as(answer.body()).isEqualTo(403);
+        assertThat(json(answer).path("code").asString()).isEqualTo("limit.pages");
+        return json(answer).path("params");
+    }
+
+    /** A clean step's report of {@code total} pages in one batch; answers the version's steps before it. */
+    private void reportClean(Gm gm, Uploaded uploaded, UUID jobId, int total) throws Exception {
+        JsonNode claim = claim(jobId);
+        UUID original = output(jobId, claim, pdf(4000));
+        UUID batch = output(jobId, claim, pdf(4000));
+        HttpResponse<String> reported = outcome(jobId, claim, "{\"outcome\":\"done\",\"result\":{\"pipelineVersion\":\"1\","
+                + "\"pageTotal\":" + total + ",\"original\":{\"fileId\":\"" + original + "\"},\"batches\":[{\"fileId\":\""
+                + batch + "\",\"firstPage\":1,\"lastPage\":" + total + "}],\"next\":[{\"stage\":\"read\",\"firstPage\":1,"
+                + "\"lastPage\":" + total + ",\"input\":\"" + batch + "\"}]}}");
+        assertThat(reported.statusCode()).as(reported.body()).isEqualTo(204);
+    }
+
+    @Test
+    void aMaterialPastThePageLimitFailsWithItsTotalAndOffersNoStepAndChargesNothing() throws Exception {
+        Gm gm = signUp();
+        Uploaded uploaded = upload(gm, pdf(MIB), "Livro.pdf", null);
+        usedPages(gm, 480);
+
+        reportClean(gm, uploaded, uploaded.jobId(), 30);
+
+        JsonNode read = json(get(gm, "/api/v1/materials/" + uploaded.materialId()));
+        assertThat(read.path("state").asString()).isEqualTo("failed");
+        assertThat(read.path("failure").asString()).isEqualTo("ingestion.page_limit");
+        assertThat(read.path("pages").path("total").asInt()).isEqualTo(30);
+        assertThat(actions(gm, uploaded)).containsExactly("discard");
+        assertThat(steps(uploaded.versionId())).singleElement().satisfies(step -> assertThat(step.endedAt()).isNotNull());
+        assertThat(OwnerContext.callAs(gm.id(), () -> materials.versionFiles(uploaded.versionId()))).isEmpty();
+        assertThat(pagesOf(gm)).isEqualTo(480);
+        // The files of the refused report go with its job.
+        sweep.sweep();
+        assertThat(jobs.outputs.values()).noneMatch(output -> output.ownerId().equals(gm.id()));
+
+        JsonNode params = refusedForPages(act(gm, uploaded, "retry"));
+        assertThat(params.path("limit").asString()).isEqualTo("pages");
+        assertThat(params.path("value").asInt()).isEqualTo(500);
+        assertThat(params.path("used").asInt()).isEqualTo(480);
+        assertThat(params.path("resetsAt").asString()).endsWith("T03:00:00Z");
+        assertThat(steps(uploaded.versionId())).hasSize(1);
+        // Story 9.8: refused in processing, then at the retry: the same file, one event.
+        assertThat(events.size(AbuseEventStore.Kind.LIMIT, gm.id())).isEqualTo(1);
+
+        // Once its pages fit (a new month, or a change of tier), a retry reads the raw file again and counts them.
+        usedPages(gm, 470);
+        assertThat(actions(gm, uploaded)).containsExactly("retry", "discard");
+        assertThat(act(gm, uploaded, "retry").statusCode()).isEqualTo(200);
+        assertThat(pagesOf(gm)).isEqualTo(470);
+        reportClean(gm, uploaded, offeredStep(uploaded.versionId()).jobId(), 30);
+        assertThat(state(gm, uploaded)).isEqualTo("processing");
+        assertThat(pagesOf(gm)).isEqualTo(500);
+    }
+
+    @Test
+    void aVersionCountedBeforeIsRetriedWhateverIsUsedAndNotCountedAgain() throws Exception {
+        Gm gm = signUp();
+        Uploaded uploaded = upload(gm, pdf(MIB), "Livro.pdf", null);
+        reportClean(gm, uploaded, uploaded.jobId(), 30);
+        assertThat(pagesOf(gm)).isEqualTo(30);
+        StepRow next = offeredStep(uploaded.versionId());
+        assertThat(outcome(next.jobId(), claim(next.jobId()),
+                "{\"outcome\":\"failed\",\"code\":\"ingestion.step_failed\",\"retry\":false}").statusCode()).isEqualTo(204);
+        limitStore.addPages(Ids.newId(), gm.id(), java.time.LocalDate
+                .now(io.github.gmshield.limits.service.UsageLimits.ZONE).withDayOfMonth(1), 470);
+
+        assertThat(act(gm, uploaded, "retry").statusCode()).isEqualTo(200);
+        reportClean(gm, uploaded, offeredStep(uploaded.versionId()).jobId(), 31);
+
+        assertThat(state(gm, uploaded)).isEqualTo("processing");
+        assertThat(pagesOf(gm)).isEqualTo(500);
+    }
+
+    @Test
+    void readingAnAcceptedMaterialAgainCountsItsPagesAgainAndIsRefusedUpFrontWhenTheyDoNotFit() throws Exception {
+        Gm gm = signUp();
+        byte[] text = "# Regras\n\nTexto da casa.\n".repeat(300).getBytes(StandardCharsets.UTF_8);
+        Uploaded uploaded = upload(gm, text, "regras.md", null);
+        reportText(uploaded.jobId(), text);
+        accept(gm, uploaded);
+        assertThat(pagesOf(gm)).isEqualTo(10);
+        usedPages(gm, 491);
+        int versions = materials.versions.size();
+
+        refusedForPages(act(gm, uploaded, "reprocess"));
+        refusedForPages(act(gm, uploaded, "reprocess"));
+
+        // Story 9.8: the same version, one event.
+        assertThat(events.size(AbuseEventStore.Kind.LIMIT, gm.id())).isEqualTo(1);
+        assertThat(materials.versions).hasSize(versions);
+        usedPages(gm, 490);
+        assertThat(act(gm, uploaded, "reprocess").statusCode()).isEqualTo(200);
+        assertThat(pagesOf(gm)).isEqualTo(490);
+        UUID again = materials.versions.values().stream().filter(version -> version.ownerId().equals(gm.id())
+                && !version.id().equals(uploaded.versionId())).findFirst().orElseThrow().id();
+        reportText(offeredStep(again).jobId(), text);
+        assertThat(pagesOf(gm)).isEqualTo(500);
+    }
+
+    @Test
+    void readingAnAcceptedMaterialAgainIsRefusedWhenTheCopyOfItsFileDoesNotFitTheStorage() throws Exception {
+        Gm gm = signUp();
+        byte[] text = "# Regras\n\nTexto da casa.\n".repeat(300).getBytes(StandardCharsets.UTF_8);
+        Uploaded uploaded = upload(gm, text, "regras.md", null);
+        reportText(uploaded.jobId(), text);
+        accept(gm, uploaded);
+        // Uploads in progress leave room for one byte less than the file.
+        long file = 104857600;
+        long last = file - 2L * text.length + 1;
+        HttpResponse<String> filling = setRequest(gm, "POST", "/api/v1/image-sets", "{\"name\":\"Cheio\",\"images\":["
+                + ("{\"name\":\"a.jpg\",\"length\":" + file + "},").repeat(4)
+                + "{\"name\":\"b.jpg\",\"length\":" + last + "}]}");
+        assertThat(filling.statusCode()).as(filling.body()).isEqualTo(201);
+        int versions = materials.versions.size();
+        int steps = materials.steps.size();
+        long stored = storedFiles();
+
+        HttpResponse<String> refused = act(gm, uploaded, "reprocess");
+
+        assertThat(refused.statusCode()).as(refused.body()).isEqualTo(403);
+        assertThat(json(refused).path("code").asString()).isEqualTo("limit.storage");
+        assertThat(materials.versions).hasSize(versions);
+        assertThat(materials.steps).hasSize(steps);
+        assertThat(storedFiles()).isEqualTo(stored);
+
+        // Once there is room (the uploads in progress are gone), it is read again.
+        uploads.rows.values().removeIf(row -> row.ownerId().equals(gm.id()) && row.state().equals("open"));
+        assertThat(act(gm, uploaded, "reprocess").statusCode()).isEqualTo(200);
+        assertThat(storedFiles()).isGreaterThan(stored);
+    }
+
+    private long storedFiles() throws java.io.IOException {
+        try (java.util.stream.Stream<java.nio.file.Path> all = java.nio.file.Files.walk(filesDir)) {
+            return all.filter(java.nio.file.Files::isRegularFile).count();
+        }
+    }
+
+    @Test
+    void aReportWhoseOwnersAccountIsGoneOrUnreadableFailsTheVersionAndCountsNothing() throws Exception {
+        for (boolean gone : List.of(true, false)) {
+            Gm gm = signUp();
+            Uploaded uploaded = upload(gm, pdf(MIB), "Livro.pdf", null);
+            AccountRow row = accounts.rows.get(gm.id());
+            if (gone) {
+                accounts.rows.remove(gm.id());
+            } else {
+                // A tier edited by hand keeps its old seal.
+                accounts.put(row.withTier("allowlisted", row.sealVersion(), row.seal()));
+            }
+
+            reportClean(gm, uploaded, uploaded.jobId(), 30);
+
+            assertThat(materials.versions.get(uploaded.versionId()).state()).isEqualTo("failed");
+            assertThat(materials.versions.get(uploaded.versionId()).failureCode()).isEqualTo("ingestion.step_failed");
+            assertThat(steps(uploaded.versionId())).singleElement()
+                    .satisfies(step -> assertThat(step.endedAt()).isNotNull());
+            assertThat(limitStore.pages.values()).noneMatch(counted -> counted.ownerId().equals(gm.id()));
+        }
+    }
+
+    /** A text step's report of 10 pages, all read. */
+    private void reportText(UUID jobId, byte[] text) throws Exception {
+        JsonNode claim = claim(jobId);
+        UUID original = output(jobId, claim, text);
+        UUID pages = output(jobId, claim, "{\"pages\":[]}".getBytes(StandardCharsets.UTF_8));
+        HttpResponse<String> reported = outcome(jobId, claim, "{\"outcome\":\"done\",\"result\":{\"pipelineVersion\":\"2\","
+                + "\"pageTotal\":10,\"original\":{\"fileId\":\"" + original + "\"},\"pages\":["
+                + range(1, 10, "outcome", "read_directly") + "],\"texts\":[{\"fileId\":\"" + pages
+                + "\",\"firstPage\":1,\"lastPage\":10}],\"next\":[]}}");
+        assertThat(reported.statusCode()).as(reported.body()).isEqualTo(204);
+    }
+
+    @Test
+    void eachPhotoOfASetIsAFileAndAReplacementImageAndVersionAreCheckedToo() throws Exception {
+        Gm gm = signUp();
+        int before = materials.versions.size();
+        HttpResponse<String> large = setRequest(gm, "POST", "/api/v1/image-sets", "{\"name\":\"Grandes\",\"images\":["
+                + "{\"name\":\"a.jpg\",\"length\":9000},{\"name\":\"b.jpg\",\"length\":104857601}]}");
+        assertThat(large.statusCode()).isEqualTo(413);
+        assertThat(json(large).path("code").asString()).isEqualTo("limit.file_size");
+        assertThat(materials.versions).hasSize(before);
+
+        // 4 x 100 MB in progress, with their full size, and a failed photo, which holds nothing.
+        HttpResponse<String> created = setRequest(gm, "POST", "/api/v1/image-sets", "{\"name\":\"Cheio\",\"images\":["
+                + "{\"name\":\"1.jpg\",\"length\":104857600},{\"name\":\"2.jpg\",\"length\":104857600},"
+                + "{\"name\":\"3.jpg\",\"length\":104857600},{\"name\":\"4.jpg\",\"length\":104857600},"
+                + "{\"name\":\"5.jpg\",\"length\":9000}]}");
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+        UUID setId = UUID.fromString(json(created).path("id").asString());
+        assertThat(patch(gm, UUID.fromString(json(created).path("images").get(4).path("uploadId").asString()), 0,
+                pdf(9000)).statusCode()).isEqualTo(415);
+        assertThat(json(get(gm, "/api/v1/account/usage")).path("storage").path("used").asLong()).isEqualTo(419430400);
+        String path = "/api/v1/image-sets/" + setId + "/images/5";
+        int limits = events.size(AbuseEventStore.Kind.LIMIT, gm.id());
+        for (int attempt = 0; attempt < 2; attempt++) {
+            HttpResponse<String> tooLarge = setRequest(gm, "POST", path, "{\"name\":\"5.jpg\",\"length\":104857601}");
+            assertThat(json(tooLarge).path("code").asString()).isEqualTo("limit.file_size");
+        }
+        // Story 9.8: the same set, one event.
+        assertThat(events.size(AbuseEventStore.Kind.LIMIT, gm.id())).isEqualTo(limits + 1);
+        HttpResponse<String> replaced = setRequest(gm, "POST", path, "{\"name\":\"5.jpg\",\"length\":104857600}");
+        assertThat(replaced.statusCode()).as(replaced.body()).isEqualTo(201);
+        HttpResponse<String> full = setRequest(gm, "POST", "/api/v1/image-sets",
+                "{\"name\":\"Mais\",\"images\":[{\"name\":\"6.jpg\",\"length\":1}]}");
+        assertThat(full.statusCode()).isEqualTo(403);
+        assertThat(json(full).path("code").asString()).isEqualTo("limit.storage");
+
+        Gm other = signUp();
+        byte[] text = "# Regras\n\nTexto da casa.\n".repeat(300).getBytes(StandardCharsets.UTF_8);
+        Uploaded ready = upload(other, text, "regras.md", null);
+        reportText(ready.jobId(), text);
+        accept(other, ready);
+        int versions = materials.versions.size();
+        HttpResponse<String> newVersion = send("POST", "/api/v1/uploads", null, session(other), "Tus-Resumable", TUS,
+                "Upload-Length", "104857601", "Upload-Metadata", "filename "
+                        + Base64.getEncoder().encodeToString("a.md".getBytes(StandardCharsets.UTF_8)) + ",material "
+                        + Base64.getEncoder().encodeToString(ready.materialId().getBytes(StandardCharsets.UTF_8)));
+        assertThat(newVersion.statusCode()).as(newVersion.body()).isEqualTo(413);
+        assertThat(json(newVersion).path("code").asString()).isEqualTo("limit.file_size");
+        assertThat(materials.versions).hasSize(versions);
+        assertThat(uploads.rows.values()).noneMatch(row -> row.ownerId().equals(other.id()) && row.state().equals("open"));
+    }
+
     private Gm signUp() throws Exception {
         String sub = "ing-" + UUID.randomUUID();
         JsonNode started = json(post("/api/v1/sign-in/google", null));
@@ -4076,7 +5904,10 @@ class IngestionFlowTest {
         HttpResponse<String> response = post("/api/v1/sign-in/complete", complete);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         AccountRow row = accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub)).orElseThrow();
-        return new Gm(row.id(), json(response).path("sessionToken").asString());
+        String session = json(response).path("sessionToken").asString();
+        // Story 10.5: a first sign-in creates no library; this is what the first-run guidance creates.
+        StarterLibrary.create(uri(""), CREDENTIAL, session);
+        return new Gm(row.id(), session);
     }
 
     private HttpResponse<String> post(String path, Map<String, Object> body) throws Exception {

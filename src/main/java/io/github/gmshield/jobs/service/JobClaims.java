@@ -44,11 +44,12 @@ import tools.jackson.databind.node.JsonNodeFactory;
  *       comparison and the same event serve both.</li>
  *   <li>From Story 2.10 a claim may state the providers the worker holds a key for (at most 8, each
  *       {@code [a-z0-9-]{1,32}}; anything else is refused before the claim). A claim of a kind that calls a model
- *       ({@link JobHandler#callsModel()}) resolves the provider, model and tier through {@link ModelChoices}, records
+ *       ({@link JobHandler#callsModel(JobRef)}) resolves the provider, model and tier through {@link ModelChoices}, records
  *       them on the job row (overwriting the last claim's) and answers them with the claim. When the worker did not
  *       state that provider (no list means none), the claim rolls back without using an attempt and the job ends
  *       {@code failed} with {@code job.provider_unavailable}, as a job whose input failed does; the claim is answered
- *       {@code job.not_offered}. Any other kind's claim ignores the providers.</li>
+ *       {@code job.not_offered}. From Story 9.2 a claim that gets no model ({@link ModelRefused}) ends the same way. Any
+ *       other kind's claim ignores the providers.</li>
  * </ul>
  *
  * Every handler call runs as the job's owner ({@link OwnerWork}). Every line about a job carries the trace id of
@@ -230,6 +231,10 @@ public class JobClaims {
             endUnrunnable(offered[0], handler.get(), JobProblems.PROVIDER_UNAVAILABLE, "provider_not_stated",
                     Map.of("modelProvider", unavailable.provider(), "statedProviders", unavailable.stated()), now);
             throw JobProblems.notOffered();
+        } catch (ModelRefused refused) {
+            // The claim rolled back, attempt unused: no readable account or no price, and never another model instead.
+            endUnrunnable(offered[0], handler.get(), JobProblems.PROVIDER_UNAVAILABLE, refused.getMessage(), Map.of(), now);
+            throw JobProblems.notOffered();
         }
         ModelChoice model = claim.model();
         JobTrace.run(seen.traceId(), () -> log.atInfo().addKeyValue("jobId", jobId).addKeyValue("claimId", claim.claimId())
@@ -243,7 +248,8 @@ public class JobClaims {
     /**
      * The claim inside the owner's transaction, on the locked row: the job runs under a new claim, with the model of
      * this attempt for a kind that calls one, and the handler's input. {@code offered[0]} is the row as it was offered,
-     * for the caller to end the job when the claim fails with {@link InputFailed} or {@link ProviderUnavailable}.
+     * for the caller to end the job when the claim fails with {@link InputFailed}, {@link ProviderUnavailable} or
+     * {@link ModelRefused}.
      */
     private Claim claimLocked(UUID jobId, JobHandler handler, String grant, byte[] grantHash, Set<String> providers,
                               Instant now, JobRow[] offered) {
@@ -253,7 +259,7 @@ public class JobClaims {
         JobRow next = current.claimed(Ids.newId(), grantHash, now.plus(settings.renewEvery()),
                 now.plus(settings.claimLapse()), now);
         // Resolved again at every claim: a retry follows the setting as it is now.
-        ModelChoice model = handler.callsModel() ? models.resolve(ref(next)) : null;
+        ModelChoice model = handler.callsModel(ref(next)) ? models.resolve(ref(next)) : null;
         if (model != null) {
             if (!providers.contains(model.provider())) {
                 throw new ProviderUnavailable(model.provider(), providers);
@@ -315,21 +321,31 @@ public class JobClaims {
         report(jobId, claimId, grant, outcome, code, null, result);
     }
 
+    /** {@link #report(UUID, UUID, String, String, String, Boolean, JsonNode, List)} without usage. */
+    public void report(UUID jobId, UUID claimId, String grant, String outcome, String code, Boolean retry,
+                       JsonNode result) {
+        report(jobId, claimId, grant, outcome, code, retry, result, List.of());
+    }
+
     /**
      * The worker's outcome: {@code done} with an optional result, or {@code failed} with an optional code and an
      * optional {@code retry} ({@code false} ends the job at once). The job's change and the handler's call happen in
      * one transaction as the owner; a result the handler cannot record is {@code job.result_invalid} and changes
-     * nothing.
+     * nothing. From internal contract 1.17.0 (Story 4.2) the outcome may carry the usage of the attempt's model calls
+     * (at most {@value #MAX_USAGE}, checked as {@link #events} checks it, {@code request.invalid} otherwise), recorded
+     * once per call id for the attempt's model in that same transaction, whatever the outcome; a job whose attempt
+     * resolved no model records none.
      */
     public void report(UUID jobId, UUID claimId, String grant, String outcome, String code, Boolean retry,
-                       JsonNode result) {
+                       JsonNode result, List<CallUsage> calls) {
         boolean done = DONE.equals(outcome);
+        List<CallUsage> usage = calls == null ? List.of() : calls;
         if (!done && !FAILED.equals(outcome)
                 || code != null && (done || code.length() > MAX_CODE_LENGTH || !CODE.matcher(code).matches())
-                || result != null && !done || retry != null && done) {
+                || result != null && !done || retry != null && done || !validUsage(usage)) {
             throw JobProblems.invalid();
         }
-        Reported reported = new Reported(done, Boolean.FALSE.equals(retry), code, result);
+        Reported reported = new Reported(done, Boolean.FALSE.equals(retry), code, result, List.copyOf(usage));
         Instant now = clock.now();
         byte[] presented = hashOf(grant);
         JobRow seen = storage.joined().find(jobId).orElse(null);
@@ -372,14 +388,15 @@ public class JobClaims {
      * A numbered batch of answer events of the live claim (Story 2.4, internal contract 1.10.0), with the usage of the
      * model calls that ended since the last batch. The live claim's grant comes first ({@code job.grant_refused}, 403),
      * then the batch ({@code job.events_invalid}, 400: a number below 1, more than {@value #MAX_EVENTS} events, an
-     * event that is not a delta of 1 to {@value #MAX_DELTA} code points, a citation of a passage id at an offset from 0
-     * or (Story 3.7) a tier marker of a tier word ({@code model} too from Story 3.8) at an offset from 0, each with no
-     * other field, more than {@value #MAX_USAGE} usages, or a usage without its call id or with a negative count).
-     * Then, as the owner and on the job's locked row, the handler stores the batch ({@link JobHandler#events}: once per
-     * claim and number, a gap {@code job.batch_out_of_order}, 409; a kind without events {@code job.events_refused},
-     * 403) and the usage is recorded once per call id ({@link UsageReports}), in that one transaction. Answers whether
-     * the worker must stop (Story 2.6, the GM's stop): {@link JobHandler#stopRequested}, read in that same locked
-     * transaction after the batch, so a stop committed before it is always seen. Lines carry ids and counts only.
+     * event that is not a delta of 1 to {@value #MAX_DELTA} code points, a citation of a passage id (or, from Story 4.3
+     * part C, of a record id: exactly one of the two) at an offset from 0 or (Story 3.7) a tier marker of a tier word
+     * ({@code model} too from Story 3.8) at an offset from 0, each with no other field, more than {@value #MAX_USAGE}
+     * usages, or a usage without its call id or with a negative count). Then, as the owner and on the job's locked row,
+     * the handler stores the batch ({@link JobHandler#events}: once per claim and number, a gap
+     * {@code job.batch_out_of_order}, 409; a kind without events {@code job.events_refused}, 403) and the usage is
+     * recorded once per call id ({@link UsageReports}), in that one transaction. Answers whether the worker must stop
+     * (Story 2.6, the GM's stop): {@link JobHandler#stopRequested}, read in that same locked transaction after the
+     * batch, so a stop committed before it is always seen. Lines carry ids and counts only.
      */
     public boolean events(UUID jobId, UUID claimId, String grant, JobEventBatch batch, List<CallUsage> calls) {
         Instant now = clock.now();
@@ -437,11 +454,14 @@ public class JobClaims {
             boolean valid = event != null && switch (event.type()) {
                 case JobEvent.DELTA -> event.text() != null && !event.text().isEmpty()
                         && event.text().codePointCount(0, event.text().length()) <= MAX_DELTA
-                        && event.passageId() == null && event.offset() == null && event.tier() == null;
-                case JobEvent.CITATION -> event.text() == null && event.passageId() != null && event.offset() != null
+                        && event.passageId() == null && event.recordId() == null && event.offset() == null
+                        && event.tier() == null;
+                case JobEvent.CITATION -> event.text() == null
+                        && (event.passageId() == null) != (event.recordId() == null) && event.offset() != null
                         && event.offset() >= 0 && event.tier() == null;
-                case JobEvent.TIER -> event.text() == null && event.passageId() == null && event.offset() != null
-                        && event.offset() >= 0 && event.tier() != null && JobEvent.TIERS.contains(event.tier());
+                case JobEvent.TIER -> event.text() == null && event.passageId() == null && event.recordId() == null
+                        && event.offset() != null && event.offset() >= 0 && event.tier() != null
+                        && JobEvent.TIERS.contains(event.tier());
                 case null, default -> false;
             };
             if (!valid) {
@@ -466,8 +486,8 @@ public class JobClaims {
         return true;
     }
 
-    /** What the worker reported, once checked. */
-    private record Reported(boolean done, boolean lastAttempt, String code, JsonNode result) {
+    /** What the worker reported, once checked, with the usage of the attempt's model calls. */
+    private record Reported(boolean done, boolean lastAttempt, String code, JsonNode result, List<CallUsage> usage) {
     }
 
     /** The job's change and the handler's call, inside the owner's transaction of {@link #report}. */
@@ -491,6 +511,10 @@ public class JobClaims {
         }
         if (!storage.joined().replace(current, next)) {
             throw JobProblems.grantRefused();
+        }
+        if (!reported.usage().isEmpty() && current.modelProvider() != null) {
+            usage.record(job, new ModelChoice(current.modelProvider(), current.modelId(), current.modelTier()),
+                    reported.usage());
         }
         if (reported.done()) {
             JsonNode result = reported.result() == null ? JsonNodeFactory.instance.objectNode() : reported.result();
@@ -542,7 +566,7 @@ public class JobClaims {
     }
 
     /**
-     * Ends an offered job that cannot run (its input failed, or the worker holds no key for its provider) with
+     * Ends an offered job that cannot run (its input failed, or it gets no model) with
      * {@code code}, the handler told as the owner, in one transaction. The attempt is not used. {@code details} are
      * added to the {@code job.failed} line.
      */

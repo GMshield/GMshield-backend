@@ -17,6 +17,28 @@ public interface MaterialStore {
 
     void insertVersion(VersionRow row);
 
+    /**
+     * The bytes of the current owner's versions whose file is whole and still stored (Story 9.3): not {@code uploading},
+     * not {@code discarded}, and not failed for a password, whose files were removed.
+     */
+    long storedBytes();
+
+    /** The current owner's versions in {@code uploading} (Story 9.3). */
+    List<UUID> uploadingVersions();
+
+    /**
+     * Inserts a version that reprocessing made from the accepted version {@code reprocessedFrom} (Story 4.5: its
+     * acceptance carries that version's corrections over). The link is set once, here, and never changed.
+     */
+    void insertVersion(VersionRow row, UUID reprocessedFrom);
+
+    /**
+     * The accepted version that reprocessing read again to make the current owner's version {@code id} (Story 4.5);
+     * empty for a version made otherwise (an upload, a replacement), an unknown id, another owner's, or once that
+     * version was deleted.
+     */
+    Optional<UUID> reprocessedFrom(UUID id);
+
     /** Says that a material belongs to a game system (Story 1.14). */
     void insertMaterialSystem(MaterialSystemRow row);
 
@@ -256,6 +278,12 @@ public interface MaterialStore {
     /** The current owner's passages on a page of a version, in reading order (Story 1.19). */
     List<PassageRow> passagesOnPage(UUID versionId, int page);
 
+    /**
+     * The current owner's passages of a version on the pages {@code firstPage} to {@code lastPage}, in reading order
+     * (Story 4.2: a records step's input).
+     */
+    List<PassageRow> passagesOnPages(UUID versionId, int firstPage, int lastPage);
+
     // --- review (Story 1.20)
 
     /** The current owner's versions of a material, oldest first; empty for an unknown material or another owner's. */
@@ -263,6 +291,15 @@ public interface MaterialStore {
 
     /** Every step of the current owner's version, ended or not, oldest first. */
     List<StepRow> steps(UUID versionId);
+
+    /**
+     * The current owner's records step of this job has its pages' records unread (Story 4.2: it failed for good); false
+     * when there is no such records step.
+     */
+    boolean markRecordsUnread(UUID jobId);
+
+    /** Every records step of the current owner's version has its records read again (Story 4.2); answers how many. */
+    int clearRecordsUnread(UUID versionId);
 
     /** Deletes the current owner's outcome ranges of a version that have this outcome; answers how many went. */
     int deleteOutcomes(UUID versionId, String outcome);
@@ -283,6 +320,12 @@ public interface MaterialStore {
 
     /** The current owner's {@code ready} versions whose index recipe is not {@code recipe} (null counts as not). */
     List<VersionRow> readyOutside(String recipe);
+
+    /**
+     * The current owner's {@code ready} or {@code superseded} versions that record an index recipe (Story 10.6 part A:
+     * the versions an index count may list), oldest first.
+     */
+    List<VersionRow> indexedVersions();
 
     // --- scope (Story 2.2): what a campaign may use, read only through materials.service.ScopeReads
 

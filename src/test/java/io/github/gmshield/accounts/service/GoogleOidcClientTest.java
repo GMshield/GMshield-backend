@@ -128,6 +128,24 @@ class GoogleOidcClientTest {
     }
 
     @Test
+    void googleHostsAGmailAddressOrAWorkspaceOneAndNoOther() {
+        answer = tokenAnswer(claims());
+        assertThat(client.exchange(CODE, VERIFIER, NONCE).googleHosted()).isFalse();
+
+        answer = tokenAnswer(with("hd", "example.com"));
+        assertThat(client.exchange(CODE, VERIFIER, NONCE).googleHosted()).isTrue();
+
+        answer = tokenAnswer(with("hd", ""));
+        assertThat(client.exchange(CODE, VERIFIER, NONCE).googleHosted()).isFalse();
+
+        answer = tokenAnswer(with("email", "Renata.Mestre@GMail.com"));
+        assertThat(client.exchange(CODE, VERIFIER, NONCE).googleHosted()).isTrue();
+
+        answer = tokenAnswer(with("email", "renata@gmail.com.example"));
+        assertThat(client.exchange(CODE, VERIFIER, NONCE).googleHosted()).isFalse();
+    }
+
+    @Test
     void everyFailedClaimIsRefused() {
         Map<String, Map<String, Object>> cases = new LinkedHashMap<>();
         cases.put("iss", with("iss", "https://evil.example"));

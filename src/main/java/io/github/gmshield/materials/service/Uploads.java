@@ -1,6 +1,8 @@
 package io.github.gmshield.materials.service;
 
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.limits.service.AbuseEvents;
+import io.github.gmshield.limits.service.UsageLimits;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.MaterialSystemRow;
@@ -8,6 +10,7 @@ import io.github.gmshield.materials.data.UploadRow;
 import io.github.gmshield.materials.data.UploadStorage;
 import io.github.gmshield.materials.data.VersionRow;
 import io.github.gmshield.shared.service.ApiException;
+import io.github.gmshield.shared.service.ApiProblem;
 import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
 import io.github.gmshield.vault.service.Binding;
@@ -64,6 +67,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * first one; the {@code ready} version keeps serving until the GM accepts the new one. A refused format, a whole-file
  * mismatch or an expiry ends only the new version: the material stays {@code ready} on the old one.
  *
+ * <p>From Story 9.3 a new upload, set, replacement image or replacement version is checked against the account's limits
+ * and the server's disk ({@link UsageLimits#checkUpload}) in the transaction that creates it: a refusal stores nothing.
+ *
  * <p>Another owner's upload, an unknown one and one being removed are all "not found". Nothing here logs a name, a
  * hash, a kind or where a material belongs; the file is never held whole in memory.
  */
@@ -105,11 +111,20 @@ public class Uploads {
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final ObjectProvider<Clock> clock;
     private final IngestionStart ingestion;
+    private final ExtractedRecords records;
+    private final OntologyProposals proposals;
+    private final UsageLimits limits;
+    private final AbuseEvents events;
 
     Uploads(MaterialStore materials, UploadStorage uploads, Vault vault, FileStore files, Library library,
             ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock,
-            IngestionStart ingestion) {
+            IngestionStart ingestion, ExtractedRecords records, OntologyProposals proposals, UsageLimits limits,
+            AbuseEvents events) {
+        this.events = events;
+        this.limits = limits;
         this.ingestion = ingestion;
+        this.records = records;
+        this.proposals = proposals;
         this.materials = materials;
         this.uploads = uploads;
         this.vault = vault;
@@ -208,6 +223,7 @@ public class Uploads {
         UUID uploadId = Ids.newId();
         Instant expiresAt = now.plus(LIFETIME);
         inTransaction(() -> {
+            limits.checkUpload(owner, List.of(length));
             insertMaterial(owner, materialId, versionId, material, checked, now);
             uploads.joined().insert(new UploadRow(uploadId, owner, versionId, length, 0, 0, null, expiresAt, null, null,
                     UploadRow.OPEN, now, now));
@@ -229,6 +245,8 @@ public class Uploads {
         Instant expiresAt = now.plus(LIFETIME);
         inTransaction(() -> {
             insertReplacement(owner, materialId, versionId, now);
+            // After the material's lock, as every check of the account's use (UsageLimits); the version holds nothing yet.
+            limits.checkUpload(owner, List.of(length));
             uploads.joined().insert(new UploadRow(uploadId, owner, versionId, length, 0, 0, null, expiresAt, null, null,
                     UploadRow.OPEN, now, now));
             return null;
@@ -458,6 +476,7 @@ public class Uploads {
             if (row.member() && !Format.image(format)) {
                 // A member of an image set must be an image: it alone fails, and the set waits for the GM.
                 failMember(lease, row, owner, UploadProblems.FORMAT_REFUSED_CODE, now());
+                events.fileRejected(owner, row.versionId());
                 throw UploadProblems.imageFormatRefused();
             }
             if (format == null) {
@@ -522,12 +541,18 @@ public class Uploads {
         inTransaction(() -> {
             VersionRow version = materials.findVersion(row.versionId()).orElseThrow(UploadProblems::notFound);
             uploads.joined().delete(row.id());
+            // Story 4.2: a version's records go before it (a refused upload has none; the order holds anyway).
+            records.removeVersion(version.id());
+            // Story 4.4: and its proposals (a refused upload has none either).
+            proposals.clearPending(version.id());
             materials.deleteVersion(version.id());
             if (materials.versionsOf(version.materialId()).isEmpty()) {
+                proposals.removeMaterial(version.materialId());
                 materials.deleteMaterial(version.materialId());
             }
             return null;
         });
+        events.fileRejected(owner, row.versionId());
         files.deleteFile(owner, row.id());
         log.atInfo().addKeyValue("ownerId", owner).addKeyValue("uploadId", row.id()).log("upload.format_refused");
     }
@@ -675,7 +700,8 @@ public class Uploads {
      * Where a material belongs, checked against the owner's library in one read (Story 3.3): {@code campaign} (the id
      * of one of the owner's campaigns, archived or not), or {@code systems} (at most {@value #MAX_SYSTEMS} ids as sent;
      * a repeated id is stored once), or neither. Any malformed, unknown, another owner's or deleting id, or more than
-     * {@value #MAX_SYSTEMS} ids as sent, is {@code invalid}. The caller refuses a campaign with systems.
+     * {@value #MAX_SYSTEMS} ids as sent, is {@code invalid}. The caller refuses a campaign with systems. From Story 10.4 a
+     * sample campaign or stand-in system is {@code request.not_found} (404): nothing goes into the sample library.
      */
     Place place(String campaign, List<String> systems, Supplier<ApiException> invalid) {
         if (systems.size() > MAX_SYSTEMS) {
@@ -696,6 +722,12 @@ public class Uploads {
         if ((campaignId != null && !found.campaigns().containsKey(campaignId))
                 || !found.systems().keySet().containsAll(systemIds)) {
             throw invalid.get();
+        }
+        // Story 10.4: nothing is uploaded into, or placed in, a sample library's campaign or stand-in system.
+        if ((campaignId != null && found.campaigns().get(campaignId).sample())
+                || found.systems().values().stream().anyMatch(Library.GameSystem::sample)) {
+            log.atInfo().addKeyValue("reason", "request.not_found").log("upload.sample_refused");
+            throw new ApiException(ApiProblem.forStatus(404));
         }
         return new Place(campaignId, List.copyOf(systemIds));
     }

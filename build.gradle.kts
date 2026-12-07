@@ -9,6 +9,9 @@ plugins {
 
 val springModulithVersion = "2.2.0-RC1"
 val springdocVersion = "3.2.0"
+val pdfboxVersion = "3.0.8"
+val bouncyCastleVersion = "1.87"
+val bucket4jVersion = "8.23.0"
 
 group = "io.github.gmshield"
 version = "0.1.0"
@@ -30,10 +33,13 @@ val boundaryFixtures: SourceSet by sourceSets.creating
 
 // Integration tests (Story 1.11): run against a real PostgreSQL and Redis at the test-mode hosts
 // (postgres:5432, redis:6379), never by `check`. The pipeline's integration stage runs them in the
-// Dockerfile's `integration` stage beside throwaway services.
+// Dockerfile's `integration` stage beside throwaway services. The unit tests' classes are on their classpath too:
+// CrossOwnerAuditIntegrationTest runs CrossOwnerAuditFlowTest's routes, probes and worlds on PostgreSQL, shared
+// rather than copied (Gradle runs only this source set's own test classes). A bean in the test sources must be
+// @Profile("unit"), @TestConfiguration or @TestComponent, or component scanning puts it in every integration context.
 val integrationTest: SourceSet by sourceSets.creating {
-    compileClasspath += sourceSets.main.get().output
-    runtimeClasspath += sourceSets.main.get().output
+    compileClasspath += sourceSets.main.get().output + sourceSets.test.get().output
+    runtimeClasspath += sourceSets.main.get().output + sourceSets.test.get().output
 }
 configurations[integrationTest.implementationConfigurationName].extendsFrom(configurations.testImplementation.get())
 configurations[integrationTest.runtimeOnlyConfigurationName].extendsFrom(configurations.testRuntimeOnly.get())
@@ -50,6 +56,15 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-data-redis")
     implementation("org.springframework.modulith:spring-modulith-starter-core")
     implementation("org.springdoc:springdoc-openapi-starter-webmvc-api:$springdocVersion")
+    // Story 5.7: the artifact exports (PDF, and JPG from the PDF's pages), rendered in memory (see README.md).
+    implementation("org.apache.pdfbox:pdfbox:$pdfboxVersion")
+    // Story 8.1: the confirmation and account mails through Gmail SMTP, and password hashing (Argon2id, whose
+    // implementation in spring-security-crypto needs Bouncy Castle; see README.md).
+    implementation("org.springframework.boot:spring-boot-starter-mail")
+    implementation("org.springframework.security:spring-security-crypto")
+    implementation("org.bouncycastle:bcprov-jdk18on:$bouncyCastleVersion")
+    // Story 9.4: the request rates, token buckets in Redis through the Lettuce client Spring Boot brings (see README.md).
+    implementation("com.bucket4j:bucket4j_jdk17-lettuce:$bucket4jVersion")
     runtimeOnly("org.flywaydb:flyway-database-postgresql")
     runtimeOnly("org.postgresql:postgresql")
 
@@ -86,6 +101,9 @@ tasks.test {
     inputs.dir("openapi").withPathSensitivity(PathSensitivity.RELATIVE)
     // `./gradlew test -PupdateOpenApi` rewrites openapi/*.json instead of failing on a difference.
     systemProperty("gmshield.openapi.update", providers.gradleProperty("updateOpenApi").isPresent)
+    // Each distinct Spring test context stays cached for the run; with 30+ of them the default 512 MiB heap ran out
+    // (Story 8.6). At most 8 stay open: the least recently used is closed and built again if a later class needs it.
+    systemProperty("spring.test.context.cache.maxSize", "8")
     finalizedBy(tasks.jacocoTestReport)
 }
 
@@ -95,6 +113,9 @@ val integrationTestTask = tasks.register<Test>("integrationTest") {
     testClassesDirs = integrationTest.output.classesDirs
     classpath = integrationTest.runtimeClasspath
     useJUnitPlatform()
+    // Each cached Spring context holds its own pool of 10 database connections, and PostgreSQL allows 100: without this
+    // limit the suite ran out of them (Story 9.1). At most 8 stay open, as in `test`.
+    systemProperty("spring.test.context.cache.maxSize", "8")
     // Every run talks to the services: never up to date, never taken from the build cache.
     outputs.upToDateWhen { false }
     testLogging {

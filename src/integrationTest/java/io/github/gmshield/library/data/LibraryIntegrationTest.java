@@ -3,11 +3,15 @@ package io.github.gmshield.library.data;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
-import io.github.gmshield.accounts.data.SignInAttemptStore;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.github.gmshield.conversations.data.ConversationRow;
 import io.github.gmshield.conversations.data.ConversationStore;
 import io.github.gmshield.library.service.CampaignFingerprints;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.library.service.SystemDeletion;
+import io.github.gmshield.library.web.StarterLibrary;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.MaterialSystemRow;
@@ -15,6 +19,7 @@ import io.github.gmshield.materials.data.VersionRow;
 import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
 import io.github.gmshield.vault.service.Binding;
+import io.github.gmshield.vault.service.IntegrityException;
 import io.github.gmshield.vault.service.Vault;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
@@ -26,20 +31,26 @@ import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicBoolean;
-import org.junit.jupiter.api.BeforeEach;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.SmartInitializingSingleton;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.boot.test.context.TestConfiguration;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Primary;
+import org.springframework.context.ApplicationContext;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -48,13 +59,20 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Story 1.11 against a real PostgreSQL and Redis (test mode: postgres:5432, redis:6379): the starter library of
- * a first sign-in and its rollback with the account, the vault's data key that survives it, the owner of every
+ * Story 1.11 against a real PostgreSQL and Redis (test mode: postgres:5432, redis:6379): a first sign-in stores the
+ * account alone, its first-run guidance open (Story 10.5 removed the starter library), the vault's data key that
+ * survives a rollback, the owner of every
  * library query, and the cross-owner tests of a system and a campaign through HTTP. Story 3.1: systems by name and
  * edition, stored only encrypted, edited by version (the store's conflicts on PostgreSQL's key and version), and
  * another owner's system on every new route and on {@code ?system=}. Story 3.2: campaigns created, renamed by version,
  * archived, restored and chosen, stored only encrypted with their name fingerprint (the key and the version as the
  * store's conflicts), the fill of a fingerprint from before V23, and another owner's campaign on every new route.
+ * Story 6.1: Shields stored unnamed with each campaign, a named one only as ciphertext bound to its row, the store's
+ * conflicts on PostgreSQL's keys and version, and one first Shield for a campaign without one, whatever the lists at once.
+ * Part B: a Shield's deletion and the refusal of the last one, and two deletions at once, which the campaign's row lock
+ * makes leave one Shield. Story 6.4: a roll stored only as ciphertext, once per key whatever the repeats at once (the
+ * store's insert writes nothing for a key a concurrent insert committed), the log's order and pages, another owner's
+ * rolls not found, and the Shield's and the campaign's deletions removing the rolls.
  *
  * <p>The raw rows are read here with SQL to prove what is stored; the application itself never reads a library
  * table with native SQL.
@@ -64,8 +82,9 @@ import tools.jackson.databind.json.JsonMapper;
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT,
         properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
             "gmshield.materials.upload-sweep.enabled=false", "gmshield.materials.version-removal-sweep.enabled=false",
-            "gmshield.library.deletion-sweep.enabled=false",
-            "gmshield.materials.index-retry-sweep.enabled=false"})
+            "gmshield.library.deletion-sweep.enabled=false", "gmshield.exports.sweep.enabled=false",
+            "gmshield.materials.index-retry-sweep.enabled=false",
+            "gmshield.materials.index-count.enabled=false"})
 @ActiveProfiles("test-mode")
 class LibraryIntegrationTest {
 
@@ -73,179 +92,17 @@ class LibraryIntegrationTest {
     /** Test mode's fixed service credential (application-test-mode.yaml). */
     private static final String CREDENTIAL = "gmshield-test-mode-frontend-credential-not-a-secret";
 
-    /** The real store, which can be told to fail its next campaign insert, as a database failure would. */
-    @TestConfiguration
-    static class FailingStore {
-        @Bean
-        @Primary
-        FailableLibraryStore failableLibraryStore(JpaLibraryStore real) {
-            return new FailableLibraryStore(real);
-        }
-    }
-
-    static class FailableLibraryStore implements LibraryStore {
-        final AtomicBoolean failNextCampaign = new AtomicBoolean();
-        private final LibraryStore real;
-
-        FailableLibraryStore(LibraryStore real) {
-            this.real = real;
-        }
-
-        @Override
-        public void insertSystem(SystemRow row) {
-            real.insertSystem(row);
-        }
-
-        @Override
-        public void insertCampaign(CampaignRow row) {
-            if (failNextCampaign.getAndSet(false)) {
-                throw new IllegalStateException("campaign insert failed");
-            }
-            real.insertCampaign(row);
-        }
-
-        @Override
-        public Optional<SystemRow> updateSystem(SystemChange change) {
-            return real.updateSystem(change);
-        }
-
-        @Override
-        public boolean systemNameTaken(byte[] nameFingerprint, UUID except) {
-            return real.systemNameTaken(nameFingerprint, except);
-        }
-
-        @Override
-        public List<SystemRow> systems(UUID before, int limit) {
-            return real.systems(before, limit);
-        }
-
-        @Override
-        public List<CampaignRow> campaigns(UUID systemId, boolean archived, UUID before, int limit) {
-            return real.campaigns(systemId, archived, before, limit);
-        }
-
-        @Override
-        public List<SystemRow> systemsFrom(int offset, int limit) {
-            return real.systemsFrom(offset, limit);
-        }
-
-        @Override
-        public long systemCount() {
-            return real.systemCount();
-        }
-
-        @Override
-        public List<CampaignRow> campaignsFrom(UUID systemId, boolean archived, int offset, int limit) {
-            return real.campaignsFrom(systemId, archived, offset, limit);
-        }
-
-        @Override
-        public long campaignCount(UUID systemId, boolean archived) {
-            return real.campaignCount(systemId, archived);
-        }
-
-        @Override
-        public List<UUID> campaignIdsOf(UUID systemId) {
-            return real.campaignIdsOf(systemId);
-        }
-
-        @Override
-        public Optional<CampaignRow> updateCampaign(CampaignChange change) {
-            return real.updateCampaign(change);
-        }
-
-        @Override
-        public boolean chooseCampaign(UUID id, Instant at) {
-            return real.chooseCampaign(id, at);
-        }
-
-        @Override
-        public boolean campaignNameTaken(UUID systemId, byte[] nameFingerprint, UUID except) {
-            return real.campaignNameTaken(systemId, nameFingerprint, except);
-        }
-
-        @Override
-        public List<CampaignRow> campaignsWithoutFingerprint(UUID systemId) {
-            return real.campaignsWithoutFingerprint(systemId);
-        }
-
-        @Override
-        public boolean fillCampaignFingerprint(UUID id, byte[] nameFingerprint) {
-            return real.fillCampaignFingerprint(id, nameFingerprint);
-        }
-
-        @Override
-        public Optional<SystemRow> findSystem(UUID id) {
-            return real.findSystem(id);
-        }
-
-        @Override
-        public Optional<CampaignRow> findCampaign(UUID id) {
-            return real.findCampaign(id);
-        }
-
-        @Override
-        public List<SystemRow> findSystems(java.util.Collection<UUID> ids) {
-            return real.findSystems(ids);
-        }
-
-        @Override
-        public List<CampaignRow> findCampaigns(java.util.Collection<UUID> ids) {
-            return real.findCampaigns(ids);
-        }
-
-        @Override
-        public Optional<CampaignRow> currentCampaign() {
-            return real.currentCampaign();
-        }
-
-        @Override
-        public boolean markDeleting(UUID id, Instant at) {
-            return real.markDeleting(id, at);
-        }
-
-        @Override
-        public boolean deleting(UUID id) {
-            return real.deleting(id);
-        }
-
-        @Override
-        public List<UUID> campaignIdsOfDeleting(UUID systemId) {
-            return real.campaignIdsOfDeleting(systemId);
-        }
-
-        @Override
-        public boolean deleteDeleting(UUID id) {
-            return real.deleteDeleting(id);
-        }
-
-        @Override
-        public boolean markCampaignDeleting(UUID id, Instant at) {
-            return real.markCampaignDeleting(id, at);
-        }
-
-        @Override
-        public boolean campaignDeleting(UUID id) {
-            return real.campaignDeleting(id);
-        }
-
-        @Override
-        public boolean deleteDeletingCampaign(UUID id) {
-            return real.deleteDeletingCampaign(id);
-        }
-    }
-
     @Value("${local.server.port}")
     private int port;
 
     @Autowired
-    private FailableLibraryStore store;
+    private JpaLibraryStore store;
 
     @Autowired
     private JdbcClient jdbc;
 
     @Autowired
-    private SignInAttemptStore attempts;
+    private ApplicationContext context;
 
     @Autowired
     private Vault vault;
@@ -265,14 +122,12 @@ class LibraryIntegrationTest {
     @Autowired
     private ConversationStore conversations;
 
+    @Autowired
+    private SystemDeletion deletion;
+
     private final HttpClient client = HttpClient.newHttpClient();
 
-    @BeforeEach
-    void armNothing() {
-        store.failNextCampaign.set(false);
-    }
-
-    /** A signed-up account: its id and session, and its starter system and campaign. */
+    /** A signed-up account: its id and session, and the system and campaign it created as the first-run guidance does. */
     record Gm(UUID id, String session, UUID systemId, UUID campaignId) {
     }
 
@@ -314,7 +169,18 @@ class LibraryIntegrationTest {
     }
 
     @Test
-    void theStarterAndTheAccountAreStoredTogetherWithTheSameOwnerAndOnlyEncrypted() throws Exception {
+    void aFirstSignInStoresTheAccountAloneItsFirstRunOpenAndWhatTheGuidanceCreatesOnlyEncrypted() throws Exception {
+        String sub = "it-alone-" + UUID.randomUUID();
+        HttpResponse<String> signedIn = complete(identified(sub), "ita_" + sub.substring(sub.length() - 12), "en");
+        assertThat(signedIn.statusCode()).as(signedIn.body()).isEqualTo(200);
+        String session = json(signedIn).path("sessionToken").asString();
+        UUID alone = UUID.fromString(ok(get("/api/v1/me", session)).path("id").asString());
+        assertThat(jdbc.sql("select first_run from account where id = ?").param(alone).query(String.class).single())
+                .isEqualTo("open");
+        assertThat(count("select count(*) from system where owner_id = ?", alone)).isZero();
+        assertThat(count("select count(*) from campaign where owner_id = ?", alone)).isZero();
+        assertThat(get("/api/v1/campaigns/current", session).statusCode()).isEqualTo(404);
+
         Gm gm = signUp("en");
 
         assertThat(count("select count(*) from account where id = ?", gm.id())).isEqualTo(1);
@@ -329,34 +195,6 @@ class LibraryIntegrationTest {
         assertThat(vault.decryptText(new Binding("system", "name", gm.systemId(), gm.id()), systemName)).isEqualTo("Untitled system");
         assertThat(vault.decryptText(new Binding("campaign", "name", gm.campaignId(), gm.id()), campaignName))
                 .isEqualTo("First campaign");
-    }
-
-    @Test
-    void whenTheStarterFailsNoAccountOrSystemIsLeftAndTheRetryKeepsTheAccountIdAndKey() throws Exception {
-        String sub = "it-fail-" + UUID.randomUUID();
-        String username = "itf_" + sub.substring(sub.length() - 12);
-        String attempt = identified(sub);
-        store.failNextCampaign.set(true);
-
-        HttpResponse<String> failed = complete(attempt, username, "en");
-
-        assertThat(failed.statusCode()).isEqualTo(500);
-        assertThat(json(failed).path("code").asString()).isEqualTo("server.unexpected");
-        // The attempt keeps its account id, whose data key the callback created; nothing else was stored.
-        UUID owner = attempts.find(vault.tokenHash("sign-in", attempt)).orElseThrow().accountId();
-        assertThat(count("select count(*) from account where id = ?", owner)).isZero();
-        assertThat(count("select count(*) from system where owner_id = ?", owner)).isZero();
-        assertThat(count("select count(*) from campaign where owner_id = ?", owner)).isZero();
-        byte[] key = jdbc.sql("select wrapped from vault_data_key where owner_id = ?").param(owner).query(byte[].class).single();
-
-        HttpResponse<String> retried = complete(attempt, username, "en");
-
-        assertThat(retried.statusCode()).as(retried.body()).isEqualTo(200);
-        assertThat(count("select count(*) from account where id = ?", owner)).isEqualTo(1);
-        assertThat(count("select count(*) from system where owner_id = ?", owner)).isEqualTo(1);
-        assertThat(count("select count(*) from campaign where owner_id = ?", owner)).isEqualTo(1);
-        assertThat(jdbc.sql("select wrapped from vault_data_key where owner_id = ?").param(owner).query(byte[].class).list())
-                .containsExactly(key);
     }
 
     @Test
@@ -654,6 +492,48 @@ class LibraryIntegrationTest {
                 .isZero();
     }
 
+    // --- Story 7.1: the party's size and level ---
+
+    @Test
+    void aCampaignsPartyIsStoredOnlyEncryptedUnderItsOwnBindingAndReplacedByVersionOnPostgresql() throws Exception {
+        Gm gm = signUp("pt-BR");
+        String party = "/api/v1/campaigns/" + gm.campaignId() + "/party";
+        Map<String, Object> unset = jdbc.sql("select party_size, party_level from campaign where id = ?")
+                .param(gm.campaignId()).query().singleRow();
+        assertThat(unset).containsEntry("party_size", null).containsEntry("party_level", null);
+
+        JsonNode set = ok(send("PUT", party, gm.session(), Map.of("version", 0, "size", 4, "level", 5)));
+        assertThat(set.path("version").asLong()).isEqualTo(1);
+
+        // Acceptance: ciphertext that decrypts only under its own binding.
+        Map<String, Object> row = jdbc.sql("select party_size, party_level, version from campaign where id = ?")
+                .param(gm.campaignId()).query().singleRow();
+        byte[] size = (byte[]) row.get("party_size");
+        byte[] level = (byte[]) row.get("party_level");
+        assertThat(row).containsEntry("version", 1L);
+        assertThat(size).isNotEqualTo("4".getBytes(StandardCharsets.UTF_8));
+        assertThat(vault.decryptText(new Binding("campaign", "party_size", gm.campaignId(), gm.id()), size))
+                .isEqualTo("4");
+        assertThat(vault.decryptText(new Binding("campaign", "party_level", gm.campaignId(), gm.id()), level))
+                .isEqualTo("5");
+        assertThatThrownBy(() -> vault.decryptText(new Binding("campaign", "party_level", gm.campaignId(), gm.id()),
+                size)).isNotNull();
+        assertThatThrownBy(() -> vault.decryptText(new Binding("campaign", "name", gm.campaignId(), gm.id()), size))
+                .isNotNull();
+
+        // Clearing one writes null; a stale version writes nothing.
+        Map<String, Object> clearLevel = new java.util.HashMap<>(Map.of("version", 1, "size", 4));
+        clearLevel.put("level", null);
+        ok(send("PUT", party, gm.session(), clearLevel));
+        assertThat(count("select count(*) from campaign where id = ? and party_level is null and party_size is not null",
+                gm.campaignId())).isEqualTo(1);
+        HttpResponse<String> stale = send("PUT", party, gm.session(), Map.of("version", 1, "size", 2));
+        assertThat(stale.statusCode()).isEqualTo(409);
+        assertThat(json(stale).path("code").asString()).isEqualTo("request.stale_version");
+        assertThat(ok(get("/api/v1/campaigns/" + gm.campaignId(), gm.session())).path("partySize").asInt()).isEqualTo(4);
+        assertThat(count("select count(*) from campaign where id = ? and version = 2", gm.campaignId())).isEqualTo(1);
+    }
+
     // --- Story 3.2: campaigns ---
 
     @Test
@@ -752,7 +632,10 @@ class LibraryIntegrationTest {
                 .isInstanceOfSatisfying(LibraryConflict.class,
                         conflict -> assertThat(conflict.reason()).isEqualTo(LibraryConflict.Reason.STALE_VERSION));
         assertThat(version(gm.campaignId())).isZero();
-        // Another owner's campaign is not there to change or to choose.
+        // Another owner's campaign is not there to change or to choose. (Created as the first-run guidance does, through
+        // POST /api/v1/campaigns, it is already chosen: the foreign choice must leave that moment as it is.)
+        String chosenBefore = jdbc.sql("select chosen_at::text from campaign where id = ?").param(gm.campaignId())
+                .query(String.class).single();
         UUID b = Ids.newId();
         Optional<CampaignRow> foreign = OwnerContext.callAs(b, () -> new TransactionTemplate(transactions).execute(status ->
                 store.updateCampaign(new CampaignChange(gm.campaignId(), 0, new byte[] {1}, taken, true, now))));
@@ -760,8 +643,10 @@ class LibraryIntegrationTest {
         Boolean chosen = OwnerContext.callAs(b, () -> new TransactionTemplate(transactions).execute(status ->
                 store.chooseCampaign(gm.campaignId(), now)));
         assertThat(chosen).isFalse();
-        assertThat(jdbc.sql("select chosen_at is null and archived_at is null from campaign where id = ?")
+        assertThat(jdbc.sql("select archived_at is null from campaign where id = ?")
                 .param(gm.campaignId()).query(Boolean.class).single()).isTrue();
+        assertThat(jdbc.sql("select chosen_at::text from campaign where id = ?").param(gm.campaignId())
+                .query(String.class).single()).isEqualTo(chosenBefore);
     }
 
     @Test
@@ -852,6 +737,398 @@ class LibraryIntegrationTest {
         return material;
     }
 
+    // --- Story 6.1: Shields ---
+
+    @Test
+    void aFirstSignInAndANewCampaignEachStoreOneUnnamedShieldAndANamedOneIsOnlyCiphertextOnPostgresql()
+            throws Exception {
+        Gm gm = signUp("en");
+        Map<String, Object> first = jdbc.sql("select id, owner_id, name, name_fingerprint, version from shield"
+                + " where campaign_id = ?").param(gm.campaignId()).query().singleRow();
+        assertThat(first).containsEntry("owner_id", gm.id()).containsEntry("name", null)
+                .containsEntry("name_fingerprint", null).containsEntry("version", 0L);
+        JsonNode list = ok(get("/api/v1/campaigns/" + gm.campaignId() + "/shields", gm.session()));
+        assertThat(list.path("items")).singleElement().satisfies(item -> {
+            assertThat(item.path("id").asString()).isEqualTo(first.get("id").toString());
+            assertThat(item.path("name").isNull()).isTrue();
+        });
+        UUID campaign = UUID.fromString(created(send("POST", "/api/v1/campaigns", gm.session(),
+                Map.of("name", "Mesa de sexta", "systemId", gm.systemId().toString()))).path("id").asString());
+        assertThat(count("select count(*) from shield where campaign_id = ? and name is null", campaign)).isEqualTo(1);
+
+        // Acceptance: a stored name is ciphertext that decrypts only under its own binding.
+        JsonNode combat = created(send("POST", "/api/v1/campaigns/" + gm.campaignId() + "/shields", gm.session(),
+                Map.of("name", "Combate")));
+        UUID id = UUID.fromString(combat.path("id").asString());
+        byte[] stored = jdbc.sql("select name from shield where id = ?").param(id).query(byte[].class).single();
+        assertThat(new String(stored, StandardCharsets.ISO_8859_1)).doesNotContain("Combate").doesNotContain("ombat");
+        assertThat(vault.decryptText(new Binding("shield", "name", id, gm.id()), stored)).isEqualTo("Combate");
+        for (Binding other : List.of(new Binding("shield", "name", (UUID) first.get("id"), gm.id()),
+                new Binding("shield", "edition", id, gm.id()), new Binding("campaign", "name", id, gm.id()),
+                new Binding("shield", "name", id, Ids.newId()))) {
+            assertThatThrownBy(() -> vault.decryptText(other, stored))
+                    .isInstanceOf(io.github.gmshield.vault.service.IntegrityException.class);
+        }
+        assertThat(jdbc.sql("select name_fingerprint from shield where id = ?").param(id).query(byte[].class).single())
+                .isEqualTo(vault.fingerprint("shield", "name", "combate"));
+        JsonNode renamed = ok(send("PATCH", "/api/v1/campaigns/" + gm.campaignId() + "/shields/" + id, gm.session(),
+                Map.of("version", 0, "name", "Combate final")));
+        assertThat(renamed.path("version").asLong()).isEqualTo(1);
+        assertThat(jdbc.sql("select version from shield where id = ?").param(id).query(Long.class).single())
+                .isEqualTo(1);
+        assertThat(ok(get("/api/v1/campaigns/" + gm.campaignId() + "/shields", gm.session())).path("items"))
+                .extracting(item -> item.path("name").isNull() ? null : item.path("name").asString())
+                .containsExactly(null, "Combate final");
+    }
+
+    @Test
+    void theStoreRefusesASecondUnnamedShieldATakenShieldNameAndAStaleRenameAsConflicts() throws Exception {
+        Gm gm = signUp("pt-BR");
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        UUID combat = UUID.fromString(created(send("POST", "/api/v1/campaigns/" + gm.campaignId() + "/shields",
+                gm.session(), Map.of("name", "Combate"))).path("id").asString());
+        byte[] taken = vault.fingerprint("shield", "name", "combate");
+        UUID twin = Ids.newId();
+
+        assertThatThrownBy(() -> OwnerContext.runAs(gm.id(), () -> new TransactionTemplate(transactions)
+                .executeWithoutResult(status -> store.insertShield(ShieldRow.unnamed(twin, gm.id(), gm.campaignId(), now)))))
+                .isInstanceOfSatisfying(LibraryConflict.class,
+                        conflict -> assertThat(conflict.reason()).isEqualTo(LibraryConflict.Reason.UNNAMED_SHIELD_TAKEN));
+        assertThatThrownBy(() -> OwnerContext.runAs(gm.id(), () -> new TransactionTemplate(transactions)
+                .executeWithoutResult(status -> store.insertShield(new ShieldRow(twin, gm.id(), gm.campaignId(),
+                        new byte[] {1}, taken, 0, now)))))
+                .isInstanceOfSatisfying(LibraryConflict.class,
+                        conflict -> assertThat(conflict.reason()).isEqualTo(LibraryConflict.Reason.SHIELD_NAME_TAKEN));
+        assertThat(count("select count(*) from shield where id = ?", twin)).isZero();
+        assertThatThrownBy(() -> OwnerContext.runAs(gm.id(), () -> new TransactionTemplate(transactions).execute(status ->
+                store.renameShield(gm.campaignId(), combat, 3, new byte[] {1}, new byte[] {2}))))
+                .isInstanceOfSatisfying(LibraryConflict.class,
+                        conflict -> assertThat(conflict.reason()).isEqualTo(LibraryConflict.Reason.STALE_VERSION));
+        assertThat(jdbc.sql("select version from shield where id = ?").param(combat).query(Long.class).single()).isZero();
+        // Another owner's Shield, or one named under another campaign, is not there to rename.
+        Optional<ShieldRow> foreign = OwnerContext.callAs(Ids.newId(), () -> new TransactionTemplate(transactions)
+                .execute(status -> store.renameShield(gm.campaignId(), combat, 0, new byte[] {1}, new byte[] {2})));
+        assertThat(foreign).isEmpty();
+        Optional<ShieldRow> elsewhere = OwnerContext.callAs(gm.id(), () -> new TransactionTemplate(transactions)
+                .execute(status -> store.renameShield(Ids.newId(), combat, 0, new byte[] {1}, new byte[] {2})));
+        assertThat(elsewhere).isEmpty();
+        assertThat(jdbc.sql("select version from shield where id = ?").param(combat).query(Long.class).single()).isZero();
+    }
+
+    @Test
+    void aCampaignWithoutAShieldGetsExactlyOneWhenSeveralListsRunAtOnceOnPostgresql() throws Exception {
+        Gm gm = signUp("en");
+        // As the previous release creates a campaign after V53: no Shield.
+        jdbc.sql("delete from shield where campaign_id = ?").param(gm.campaignId()).update();
+        String path = "/api/v1/campaigns/" + gm.campaignId() + "/shields";
+
+        List<java.util.concurrent.CompletableFuture<HttpResponse<String>>> lists = new java.util.ArrayList<>();
+        for (int i = 0; i < 8; i++) {
+            lists.add(client.sendAsync(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                    .header("Authorization", "Bearer " + CREDENTIAL).header("X-Session-Token", gm.session()).GET()
+                    .build(), HttpResponse.BodyHandlers.ofString()));
+        }
+
+        List<JsonNode> pages = new java.util.ArrayList<>();
+        for (java.util.concurrent.CompletableFuture<HttpResponse<String>> list : lists) {
+            pages.add(ok(list.get(30, java.util.concurrent.TimeUnit.SECONDS)));
+        }
+        UUID only = jdbc.sql("select id from shield where campaign_id = ?").param(gm.campaignId()).query(UUID.class)
+                .single();
+        for (JsonNode page : pages) {
+            assertThat(page.path("items")).singleElement()
+                    .satisfies(item -> assertThat(item.path("id").asString()).isEqualTo(only.toString()));
+        }
+        assertThat(count("select count(*) from shield where campaign_id = ?", gm.campaignId())).isEqualTo(1);
+    }
+
+    @Test
+    void aShieldIsDeletedTheLastOneIsRefusedAndTwoDeletionsAtOnceLeaveOneOnPostgresql() throws Exception {
+        Gm gm = signUp("pt-BR");
+        String path = "/api/v1/campaigns/" + gm.campaignId() + "/shields";
+        UUID first = UUID.fromString(ok(get(path, gm.session())).path("items").get(0).path("id").asString());
+        UUID combat = UUID.fromString(created(send("POST", path, gm.session(), Map.of("name", "Combate")))
+                .path("id").asString());
+        JsonNode preview = ok(get(path + "/" + combat + "/deletion", gm.session()));
+        assertThat(preview.path("last").asBoolean()).isFalse();
+        assertThat(preview.path("notes").asLong()).isZero();
+        assertThat(preview.path("rolls").asLong()).isZero();
+
+        HttpResponse<String> deleted = send("DELETE", path + "/" + combat, gm.session(), Map.of());
+        assertThat(deleted.statusCode()).as(deleted.body()).isEqualTo(202);
+        // Story 6.2 part B: deleting at once, its row gone once its pass ran.
+        assertThat(count("select count(*) from shield where id = ? and deleting_at is null", combat)).isZero();
+        assertThat(ok(get(path + "/" + first + "/deletion", gm.session())).path("last").asBoolean()).isTrue();
+        HttpResponse<String> refused = send("DELETE", path + "/" + first, gm.session(), Map.of());
+        assertThat(refused.statusCode()).as(refused.body()).isEqualTo(409);
+        assertThat(json(refused).path("code").asString()).isEqualTo("request.last_shield");
+        assertThat(count("select count(*) from shield where id = ?", first)).isEqualTo(1);
+        notFound(send("DELETE", path + "/" + combat, gm.session(), Map.of()));
+
+        // Two Shields, two deletions at once. A transaction holds the campaign's row lock until both wait for it, so that
+        // without the lock both would count two Shields and leave none.
+        UUID second = UUID.fromString(created(send("POST", path, gm.session(), Map.of("name", "Exploração")))
+                .path("id").asString());
+        CountDownLatch locked = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        CompletableFuture<Void> holder = CompletableFuture.runAsync(() ->
+                OwnerContext.runAs(gm.id(), () -> new TransactionTemplate(transactions).executeWithoutResult(status -> {
+                    assertThat(store.lockCampaign(gm.campaignId())).isPresent();
+                    locked.countDown();
+                    try {
+                        assertThat(release.await(30, TimeUnit.SECONDS)).isTrue();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                })));
+        assertThat(locked.await(30, TimeUnit.SECONDS)).isTrue();
+        long waitingBefore = waitingOnLocks();
+        List<CompletableFuture<HttpResponse<String>>> deletions = new ArrayList<>();
+        for (UUID shield : List.of(first, second)) {
+            deletions.add(client.sendAsync(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path + "/"
+                    + shield)).header("Authorization", "Bearer " + CREDENTIAL).header("X-Session-Token", gm.session())
+                    .DELETE().build(), HttpResponse.BodyHandlers.ofString()));
+        }
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (waitingOnLocks() < waitingBefore + 2 && System.nanoTime() < until) {
+            Thread.sleep(20);
+        }
+        assertThat(waitingOnLocks()).isGreaterThanOrEqualTo(waitingBefore + 2);
+        release.countDown();
+        holder.get(30, TimeUnit.SECONDS);
+
+        List<Integer> statuses = new ArrayList<>();
+        for (CompletableFuture<HttpResponse<String>> deletion : deletions) {
+            HttpResponse<String> response = deletion.get(30, TimeUnit.SECONDS);
+            statuses.add(response.statusCode());
+            if (response.statusCode() == 409) {
+                assertThat(json(response).path("code").asString()).isEqualTo("request.last_shield");
+            }
+        }
+        assertThat(statuses).containsExactlyInAnyOrder(202, 409);
+        assertThat(count("select count(*) from shield where campaign_id = ? and deleting_at is null", gm.campaignId()))
+                .isEqualTo(1);
+        assertThat(ok(get(path, gm.session())).path("total").asLong()).isEqualTo(1);
+    }
+
+    // --- Story 6.4: stored rolls ---
+
+    @Test
+    void aRollIsStoredOnceAsCiphertextAndRepeatsAtOnceLeaveOneRowOnPostgresql() throws Exception {
+        Gm gm = signUp("pt-BR");
+        String shields = "/api/v1/campaigns/" + gm.campaignId() + "/shields";
+        UUID shield = UUID.fromString(ok(get(shields, gm.session())).path("items").get(0).path("id").asString());
+        String path = shields + "/" + shield + "/rolls";
+        UUID key = UUID.randomUUID();
+        Map<String, Object> roll = roll(key, "2d6+3", List.of(4, 5), "Iniciativa");
+
+        // Six sends of one key at once: one stores it, the others answer it, none fails.
+        List<CompletableFuture<HttpResponse<String>>> sends = new ArrayList<>();
+        for (int i = 0; i < 6; i++) {
+            sends.add(client.sendAsync(HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                    .header("Authorization", "Bearer " + CREDENTIAL).header("X-Session-Token", gm.session())
+                    .header("Content-Type", "application/json")
+                    .POST(HttpRequest.BodyPublishers.ofString(JSON.writeValueAsString(roll))).build(),
+                    HttpResponse.BodyHandlers.ofString()));
+        }
+        List<Integer> statuses = new ArrayList<>();
+        Set<String> ids = new HashSet<>();
+        for (CompletableFuture<HttpResponse<String>> send : sends) {
+            HttpResponse<String> response = send.get(30, TimeUnit.SECONDS);
+            statuses.add(response.statusCode());
+            ids.add(json(response).path("id").asString());
+        }
+        assertThat(statuses).containsOnly(200, 201).containsOnlyOnce(201);
+        assertThat(ids).hasSize(1);
+        UUID id = UUID.fromString(ids.iterator().next());
+        assertThat(count("select count(*) from roll where owner_id = ? and roll_key = ?", gm.id(), key)).isEqualTo(1);
+        Map<String, Object> row = jdbc.sql("select owner_id, shield_id, content, rolled_at from roll where id = ?")
+                .param(id).query().singleRow();
+        assertThat(row.get("owner_id")).isEqualTo(gm.id());
+        assertThat(row.get("shield_id")).isEqualTo(shield);
+        byte[] content = (byte[]) row.get("content");
+        assertThat(new String(content, StandardCharsets.ISO_8859_1)).doesNotContain("2d6").doesNotContain("Inicia");
+        assertThat(vault.decryptText(new Binding("roll", "content", id, gm.id()), content)).contains("Iniciativa");
+        assertThatThrownBy(() -> vault.decryptText(new Binding("roll", "content", id, Ids.newId()), content))
+                .isInstanceOf(IntegrityException.class);
+
+        // The same key in another Shield of the account is refused; the log reads newest first.
+        UUID combat = UUID.fromString(created(send("POST", shields, gm.session(), Map.of("name", "Combate")))
+                .path("id").asString());
+        HttpResponse<String> taken = send("POST", shields + "/" + combat + "/rolls", gm.session(), roll);
+        assertThat(taken.statusCode()).as(taken.body()).isEqualTo(409);
+        assertThat(json(taken).path("code").asString()).isEqualTo("request.roll_key_taken");
+        JsonNode newer = created(send("POST", path, gm.session(), roll(UUID.randomUUID(), "d20", List.of(20), null)));
+        JsonNode list = ok(get(path + "?limit=1", gm.session()));
+        assertThat(list.path("items").get(0)).isEqualTo(newer);
+        assertThat(list.path("total").asLong()).isEqualTo(2);
+        JsonNode rest = ok(get(path + "?limit=1&cursor=" + list.path("nextCursor").asString(), gm.session()));
+        assertThat(rest.path("items").get(0).path("id").asString()).isEqualTo(id.toString());
+        assertThat(rest.has("nextCursor")).isFalse();
+        // Another account's: not found, nothing written.
+        Gm other = signUp("en");
+        notFound(get(path, other.session()));
+        notFound(send("POST", path, other.session(), roll(UUID.randomUUID(), "d20", List.of(1), null)));
+        notFound(send("DELETE", path, other.session(), Map.of()));
+        assertThat(count("select count(*) from roll where shield_id = ?", shield)).isEqualTo(2);
+    }
+
+    @Test
+    void theLogPagesNewestFirstThroughATimeTieByIdDescAndAClearedCursorGivesAnEmptyPageOnPostgresql() throws Exception {
+        Gm gm = signUp("pt-BR");
+        String path = "/api/v1/campaigns/" + gm.campaignId() + "/shields/"
+                + ok(get("/api/v1/campaigns/" + gm.campaignId() + "/shields", gm.session())).path("items").get(0)
+                .path("id").asString() + "/rolls";
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        List<String> ids = new ArrayList<>();
+        // The oldest, two of one time, the newest: in an order that is not the log's.
+        for (Instant at : List.of(now.minusSeconds(20), now.minusSeconds(30), now.minusSeconds(20), now.minusSeconds(10),
+                now.minusSeconds(20))) {
+            Map<String, Object> roll = roll(UUID.randomUUID(), "1d6", List.of(1), null);
+            roll.put("rolledAt", at.toString());
+            ids.add(created(send("POST", path, gm.session(), roll)).path("id").asString());
+        }
+        List<String> tied = new ArrayList<>(List.of(ids.get(0), ids.get(2), ids.get(4)));
+        // The tie is by id, descending: PostgreSQL orders uuid by its bytes, as lower-case hex text sorts.
+        tied.sort(Comparator.reverseOrder());
+        List<String> expected = new ArrayList<>(List.of(ids.get(3)));
+        expected.addAll(tied);
+        expected.add(ids.get(1));
+
+        for (int limit : List.of(1, 2)) {
+            List<String> read = new ArrayList<>();
+            String cursor = null;
+            do {
+                JsonNode page = ok(get(path + "?limit=" + limit + (cursor == null ? "" : "&cursor=" + cursor), gm.session()));
+                page.path("items").forEach(item -> read.add(item.path("id").asString()));
+                assertThat(page.path("total").asLong()).isEqualTo(5);
+                cursor = page.has("nextCursor") ? page.path("nextCursor").asString() : null;
+            } while (cursor != null);
+            assertThat(read).as("limit %d", limit).containsExactlyElementsOf(expected);
+        }
+        JsonNode first = ok(get(path + "?limit=2", gm.session()));
+        String old = first.path("nextCursor").asString();
+
+        assertThat(send("DELETE", path, gm.session(), Map.of()).statusCode()).isEqualTo(204);
+        JsonNode gone = ok(get(path + "?limit=2&cursor=" + old, gm.session()));
+        assertThat(gone.path("items")).isEmpty();
+        assertThat(gone.has("nextCursor")).isFalse();
+        assertThat(gone.path("total").asLong()).isZero();
+    }
+
+    @Test
+    void theStoresInsertOfAKeyACommittedRepeatHoldsWritesNothingAndFailsNothingOnPostgresql() throws Exception {
+        Gm gm = signUp("pt-BR");
+        UUID shield = UUID.fromString(ok(get("/api/v1/campaigns/" + gm.campaignId() + "/shields", gm.session()))
+                .path("items").get(0).path("id").asString());
+        UUID key = UUID.randomUUID();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        CountDownLatch inserted = new CountDownLatch(1);
+        CountDownLatch release = new CountDownLatch(1);
+        // The first insert holds its row uncommitted while the second one waits on the key, then commits.
+        CompletableFuture<Boolean> first = CompletableFuture.supplyAsync(() -> OwnerContext.callAs(gm.id(), () ->
+                new TransactionTemplate(transactions).execute(status -> {
+                    boolean stored = store.insertRoll(new RollRow(Ids.newId(), gm.id(), shield, key, new byte[] {1}, now,
+                            now));
+                    inserted.countDown();
+                    try {
+                        assertThat(release.await(30, TimeUnit.SECONDS)).isTrue();
+                    } catch (InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return stored;
+                })));
+        assertThat(inserted.await(30, TimeUnit.SECONDS)).isTrue();
+        long waitingBefore = waitingOnLocks();
+        UUID secondId = Ids.newId();
+        CompletableFuture<Optional<RollRow>> second = CompletableFuture.supplyAsync(() -> OwnerContext.callAs(gm.id(),
+                () -> new TransactionTemplate(transactions).execute(status -> {
+                    assertThat(store.insertRoll(new RollRow(secondId, gm.id(), shield, key, new byte[] {2}, now, now)))
+                            .isFalse();
+                    return store.findRollByKey(key);
+                })));
+        long until = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (waitingOnLocks() < waitingBefore + 1 && System.nanoTime() < until) {
+            Thread.sleep(20);
+        }
+        release.countDown();
+
+        assertThat(first.get(30, TimeUnit.SECONDS)).isTrue();
+        Optional<RollRow> found = second.get(30, TimeUnit.SECONDS);
+        assertThat(found).hasValueSatisfying(row -> assertThat(row.content()).containsExactly(1));
+        assertThat(count("select count(*) from roll where roll_key = ?", key)).isEqualTo(1);
+        assertThat(count("select count(*) from roll where id = ?", secondId)).isZero();
+        // The same key is another owner's own (the key is unique per owner); that owner cannot read the first.
+        Gm other = signUp("en");
+        UUID otherShield = UUID.fromString(ok(get("/api/v1/campaigns/" + other.campaignId() + "/shields",
+                other.session())).path("items").get(0).path("id").asString());
+        Optional<RollRow> theirs = OwnerContext.callAs(other.id(), () -> new TransactionTemplate(transactions)
+                .execute(status -> store.findRollByKey(key)));
+        assertThat(theirs).isEmpty();
+        Boolean own = OwnerContext.callAs(other.id(), () -> new TransactionTemplate(transactions).execute(status ->
+                store.insertRoll(new RollRow(Ids.newId(), other.id(), otherShield, key, new byte[] {3}, now, now))));
+        assertThat(own).isTrue();
+        assertThat(count("select count(*) from roll where roll_key = ?", key)).isEqualTo(2);
+    }
+
+    @Test
+    void aShieldsAndACampaignsDeletionRemoveTheirRollsOnPostgresql() throws Exception {
+        Gm gm = signUp("pt-BR");
+        String shields = "/api/v1/campaigns/" + gm.campaignId() + "/shields";
+        UUID first = UUID.fromString(ok(get(shields, gm.session())).path("items").get(0).path("id").asString());
+        UUID combat = UUID.fromString(created(send("POST", shields, gm.session(), Map.of("name", "Combate")))
+                .path("id").asString());
+        for (UUID shield : List.of(combat, combat, first)) {
+            created(send("POST", shields + "/" + shield + "/rolls", gm.session(),
+                    roll(UUID.randomUUID(), "1d6", List.of(6), null)));
+        }
+        assertThat(ok(get(shields + "/" + combat + "/deletion", gm.session())).path("rolls").asLong()).isEqualTo(2);
+
+        assertThat(send("DELETE", shields + "/" + combat, gm.session(), Map.of()).statusCode()).isEqualTo(202);
+        notFound(get(shields + "/" + combat + "/rolls", gm.session()));
+        UUID shieldDeletion = jdbc.sql("select id from deletion where owner_id = ? and kind = 'shield' and target_id = ?")
+                .param(gm.id()).param(combat).query(UUID.class).single();
+        assertThat(deletion.run(gm.id(), shieldDeletion)).isTrue();
+        assertThat(count("select count(*) from shield where id = ?", combat)).isZero();
+        assertThat(count("select count(*) from roll where shield_id = ?", combat)).isZero();
+        assertThat(count("select count(*) from roll where shield_id = ?", first)).isEqualTo(1);
+
+        // A campaign's deletion takes its Shields' rolls before its Shields.
+        JsonNode other = created(send("POST", "/api/v1/campaigns", gm.session(), Map.of("name", "Outra",
+                "systemId", gm.systemId().toString())));
+        UUID campaign = UUID.fromString(other.path("id").asString());
+        UUID itsShield = UUID.fromString(ok(get("/api/v1/campaigns/" + campaign + "/shields", gm.session()))
+                .path("items").get(0).path("id").asString());
+        created(send("POST", "/api/v1/campaigns/" + campaign + "/shields/" + itsShield + "/rolls", gm.session(),
+                roll(UUID.randomUUID(), "1d8", List.of(8), "Dano")));
+        assertThat(send("DELETE", "/api/v1/campaigns/" + campaign, gm.session(), Map.of()).statusCode()).isEqualTo(202);
+        UUID campaignDeletion = jdbc.sql("select id from deletion where owner_id = ? and kind = 'campaign'"
+                + " and target_id = ?").param(gm.id()).param(campaign).query(UUID.class).single();
+        assertThat(deletion.run(gm.id(), campaignDeletion)).isTrue();
+        assertThat(count("select count(*) from shield where id = ?", itsShield)).isZero();
+        assertThat(count("select count(*) from roll where shield_id = ?", itsShield)).isZero();
+        assertThat(count("select count(*) from roll where shield_id = ?", first)).isEqualTo(1);
+    }
+
+    /** A roll's body, made a moment ago. */
+    private static Map<String, Object> roll(UUID key, String formula, List<Integer> results, String label) {
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("key", key.toString());
+        body.put("formula", formula);
+        body.put("results", results);
+        if (label != null) {
+            body.put("label", label);
+        }
+        body.put("rolledAt", Instant.now().minusSeconds(1).toString());
+        return body;
+    }
+
+    /** How many sessions of this database wait for a lock now. */
+    private long waitingOnLocks() {
+        return jdbc.sql("select count(*) from pg_stat_activity where datname = current_database()"
+                + " and wait_event_type = 'Lock'").query(Long.class).single();
+    }
+
     // --- helpers ---
 
     private Gm signUp(String language) throws Exception {
@@ -860,6 +1137,8 @@ class LibraryIntegrationTest {
         HttpResponse<String> response = complete(attempt, "it_" + sub.substring(sub.length() - 12), language);
         assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
         String session = json(response).path("sessionToken").asString();
+        // Story 10.5: a first sign-in creates no library; this is what the first-run guidance creates.
+        StarterLibrary.create(URI.create("http://127.0.0.1:" + port), CREDENTIAL, session, language == null ? "pt-BR" : language);
         JsonNode current = ok(get("/api/v1/campaigns/current", session));
         UUID campaignId = UUID.fromString(current.path("id").asString());
         UUID owner = jdbc.sql("select owner_id from campaign where id = ?").param(campaignId).query(UUID.class).single();
@@ -976,5 +1255,44 @@ class LibraryIntegrationTest {
 
     private static JsonNode json(HttpResponse<String> response) {
         return JSON.readTree(response.body());
+    }
+
+    /**
+     * The warm-ups at start (backend warm-up, 2026-12-01): the library's, the materials' and the conversations' each read
+     * once for an owner that holds nothing, log {@code warm_up.done}, never {@code warm_up.failed}, and write nothing.
+     * Here, not in a class of their own, so the cached context is shared (another would open another connection pool).
+     */
+    @Test
+    void eachWarmUpAtStartReadsLogsItsTimeAndWritesNothing() {
+        List<SmartInitializingSingleton> warmUps = context.getBeansOfType(SmartInitializingSingleton.class).values()
+                .stream()
+                .filter(bean -> bean.getClass().getSimpleName().endsWith("WarmUp")).toList();
+        assertThat(warmUps).extracting(bean -> bean.getClass().getSimpleName())
+                .containsExactlyInAnyOrder("LibraryWarmUp", "MaterialsWarmUp", "ConversationsWarmUp");
+        Map<String, Long> before = rowCounts();
+        ListAppender<ILoggingEvent> logged = new ListAppender<>();
+        logged.list = new CopyOnWriteArrayList<>();
+        logged.start();
+        Logger root = (Logger) org.slf4j.LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+        root.addAppender(logged);
+        try {
+            warmUps.forEach(SmartInitializingSingleton::afterSingletonsInstantiated);
+        } finally {
+            root.detachAppender(logged);
+        }
+
+        assertThat(rowCounts()).isEqualTo(before);
+        assertThat(logged.list.stream().map(ILoggingEvent::getFormattedMessage)
+                .filter(message -> message.startsWith("warm_up.")).toList())
+                .containsExactly("warm_up.done", "warm_up.done", "warm_up.done");
+    }
+
+    private Map<String, Long> rowCounts() {
+        Map<String, Long> counts = new TreeMap<>();
+        for (String table : jdbc.sql("select table_name from information_schema.tables where table_schema = 'public'"
+                + " and table_type = 'BASE TABLE'").query(String.class).list()) {
+            counts.put(table, jdbc.sql("select count(*) from \"" + table + "\"").query(Long.class).single());
+        }
+        return counts;
     }
 }

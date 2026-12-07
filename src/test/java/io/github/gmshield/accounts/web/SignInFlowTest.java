@@ -7,11 +7,14 @@ import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
 import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.AccountStore;
+import io.github.gmshield.accounts.data.GuardStore;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
+import io.github.gmshield.accounts.data.InMemoryGuardStore;
 import io.github.gmshield.accounts.data.InMemorySessionStore;
 import io.github.gmshield.accounts.data.InMemorySignInAttemptStore;
 import io.github.gmshield.accounts.data.SessionStore;
 import io.github.gmshield.accounts.data.SignInAttemptStore;
+import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.audit.data.AuditStore;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.library.data.LibraryTestStores;
@@ -121,6 +124,12 @@ class SignInFlowTest {
 
         @Bean
         @Primary
+        GuardStore inMemoryGuard(MovableClock clock) {
+            return new InMemoryGuardStore(clock);
+        }
+
+        @Bean
+        @Primary
         AuditStore inMemoryAudit() {
             return new InMemoryAuditStore();
         }
@@ -159,6 +168,8 @@ class SignInFlowTest {
         // Accounts stay between tests (each uses its own identities); attempts and sessions start empty.
         attempts.values.clear();
         sessions.clear();
+        // A failure armed by a test that stopped before the insert never reaches the next one.
+        accounts.failNextInsert.set(false);
         // Server and background threads log while a test reads the list: a copy-on-write list never throws
         // ConcurrentModificationException there (an ArrayList did, in a develop run of ConversationFlowTest).
         logged.list = new java.util.concurrent.CopyOnWriteArrayList<>();
@@ -225,15 +236,19 @@ class SignInFlowTest {
         assertThat(grant.path("expiresInSeconds").asLong()).isEqualTo(604800);
         assertThat(grant.path("renewAfterSeconds").asLong()).isEqualTo(900);
         assertThat(attempts.values).isEmpty();
-        assertThat(me(session).path("username").asString()).isEqualTo(username);
+        JsonNode me = me(session);
+        assertThat(me.path("username").asString()).isEqualTo(username);
         secrets.addAll(List.of(sub, "nova@example.test", username, session));
 
         AccountRow row = onlyAccountOf(sub);
+        // The account's id, which the browser keys its pending rolls with (Story 6.4 part B).
+        assertThat(me.path("id").asString()).isEqualTo(row.id().toString());
         assertThat(row.tier()).isEqualTo("ordinary");
         assertThat(row.state()).isEqualTo("active");
         assertThat(row.confirmed()).isTrue();
         assertThat(row.sealVersion()).isEqualTo(1);
-        assertThat(row.termsVersion()).isEqualTo("2026-11-16-draft");
+        assertThat(row.termsVersion()).isEqualTo("2026-12-03");
+        assertThat(me.path("termsAccepted").asBoolean()).isTrue();
         for (byte[] stored : new byte[][] {row.googleId(), row.email(), row.username()}) {
             assertThat(new String(stored, StandardCharsets.ISO_8859_1)).doesNotContain(sub)
                     .doesNotContain("nova@example.test").doesNotContain(username);
@@ -260,8 +275,36 @@ class SignInFlowTest {
         String second = again.path("session").path("sessionToken").asString();
         assertThat(second).isNotEqualTo(session);
         assertThat(me(second).path("username").asString()).isEqualTo(username);
+        assertThat(me(second).path("id").asString()).isEqualTo(row.id().toString());
         assertThat(accounts.rows.values().stream().filter(r -> r.id().equals(row.id()))).hasSize(1);
         secrets.add(second);
+    }
+
+    @Test
+    void aFirstSignInWhoseAccountInsertFailsKeepsTheAttemptAndARetryCreatesTheSameAccount() throws Exception {
+        String sub = "retry-" + UUID.randomUUID();
+        String username = "retry_" + sub.substring(6, 12);
+        Attempt attempt = start();
+        callback(attempt, code(sub, "retry@example.test"), 200);
+        UUID accountId = attempts.find(vault.tokenHash("sign-in", attempt.token())).orElseThrow().accountId();
+        accounts.failNextInsert.set(true);
+
+        JsonNode problem = complete(attempt.token(), username, true, 500);
+
+        assertThat(problem.path("code").asString()).isEqualTo("server.unexpected");
+        assertThat(problem.toString()).doesNotContain("account insert failed");
+        assertThat(accounts.findByGoogleIdFingerprint(vault.fingerprint("account", "google_id", sub))).isEmpty();
+        assertThat(accounts.rows).doesNotContainKey(accountId);
+        // The attempt, and the account id it holds, are kept for a retry with the same token.
+        assertThat(attempts.values).hasSize(1);
+        assertThat(attempts.find(vault.tokenHash("sign-in", attempt.token())).orElseThrow().accountId()).isEqualTo(accountId);
+
+        String session = complete(attempt.token(), username, true, 200).path("sessionToken").asString();
+
+        assertThat(onlyAccountOf(sub).id()).isEqualTo(accountId);
+        assertThat(me(session).path("id").asString()).isEqualTo(accountId.toString());
+        assertThat(attempts.values).isEmpty();
+        secrets.addAll(List.of(sub, "retry@example.test", username, session));
     }
 
     @Test
@@ -314,6 +357,36 @@ class SignInFlowTest {
                 .statusCode()).isEqualTo(400);
         assertThat(attempts.values).hasSize(1);
         assertThat(complete(attempt.token(), "Ab3", true, 200).path("sessionToken").asString()).isNotBlank();
+    }
+
+    @Test
+    void anOlderTermsVersionCreatesNothingAndNoVersionIsTheDraft() throws Exception {
+        String sub = "versions-" + UUID.randomUUID();
+        String username = "v" + sub.substring(9, 20);
+        Attempt attempt = start();
+        callback(attempt, code(sub, "versions@example.test"), 200);
+        int before = accounts.rows.size();
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("attemptToken", attempt.token());
+        body.put("username", username);
+        body.put("termsAccepted", false);
+        for (String older : new String[] {SignIn.DRAFT_TERMS_VERSION, "2999-01-01", ""}) {
+            body.put("termsVersion", older);
+            body.put("termsAccepted", false);
+            assertThat(json(post(SignInController.COMPLETE, body)).path("code").asString()).isEqualTo("request.terms_required");
+            body.put("termsAccepted", true);
+            HttpResponse<String> refused = post(SignInController.COMPLETE, body);
+            assertThat(refused.statusCode()).as(refused.body()).isEqualTo(409);
+            assertThat(json(refused).path("code").asString()).isEqualTo("request.terms_outdated");
+        }
+        assertThat(accounts.rows).hasSize(before);
+
+        // A frontend from before contract 1.87.0, in the same attempt: the draft, the text it showed.
+        body.remove("termsVersion");
+        HttpResponse<String> created = post(SignInController.COMPLETE, body);
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(200);
+        assertThat(onlyAccountOf(sub).termsVersion()).isEqualTo("2026-11-16-draft");
+        assertThat(me(json(created).path("sessionToken").asString()).path("termsAccepted").asBoolean(true)).isFalse();
     }
 
     @Test
@@ -381,7 +454,7 @@ class SignInFlowTest {
         String session = signUp(sub, "tamper@example.test", "tamper_" + sub.substring(7, 13));
         AccountRow row = onlyAccountOf(sub);
         accounts.put(new AccountRow(row.id(), "allowlisted", row.state(), row.confirmed(), row.googleId(),
-                row.googleIdFingerprint(), row.email(), row.emailFingerprint(), row.username(), row.usernameFingerprint(),
+                row.googleIdFingerprint(), row.email(), row.emailFingerprint(), row.username(), row.usernameFingerprint(), row.passwordHash(),
                 row.termsVersion(), row.termsAcceptedAt(), row.sealVersion(), row.seal()));
 
         HttpResponse<String> meResponse = get(SessionController.ME, session);
@@ -398,7 +471,7 @@ class SignInFlowTest {
 
         // A seal version raised by hand fails as well.
         accounts.put(new AccountRow(row.id(), row.tier(), row.state(), row.confirmed(), row.googleId(),
-                row.googleIdFingerprint(), row.email(), row.emailFingerprint(), row.username(), row.usernameFingerprint(),
+                row.googleIdFingerprint(), row.email(), row.emailFingerprint(), row.username(), row.usernameFingerprint(), row.passwordHash(),
                 row.termsVersion(), row.termsAcceptedAt(), row.sealVersion() + 1, row.seal()));
         assertThat(get(SessionController.ME, session).statusCode()).isEqualTo(500);
         accounts.put(row);
@@ -413,7 +486,7 @@ class SignInFlowTest {
         // Blocked the way accounts would do it: the state changed and the row sealed again.
         HexFormat hex = HexFormat.of();
         AccountRow blocked = new AccountRow(row.id(), row.tier(), "blocked", row.confirmed(), row.googleId(),
-                row.googleIdFingerprint(), row.email(), row.emailFingerprint(), row.username(), row.usernameFingerprint(),
+                row.googleIdFingerprint(), row.email(), row.emailFingerprint(), row.username(), row.usernameFingerprint(), row.passwordHash(),
                 row.termsVersion(), row.termsAcceptedAt(), row.sealVersion(),
                 vault.seal("account", row.id(), row.tier(), "blocked", hex.formatHex(row.googleIdFingerprint()),
                         hex.formatHex(row.usernameFingerprint()), hex.formatHex(row.emailFingerprint()),
@@ -421,11 +494,32 @@ class SignInFlowTest {
         accounts.put(blocked);
         int sessionsBefore = sessions.values.size();
 
-        // Google now asserts another email: the account is refused before anything changes.
+        // Google now asserts another email: the account is refused, and told it is blocked (Story 8.2), before anything
+        // changes.
+        JsonNode problem = callback(start(), code(sub, "after@example.test"), 403);
+
+        assertThat(problem.path("code").asString()).isEqualTo("request.account_blocked");
+        assertThat(onlyAccountOf(sub)).isEqualTo(blocked);
+        assertThat(sessions.values).hasSize(sessionsBefore);
+    }
+
+    @Test
+    void aDeletingAccountIsRefusedWithoutBeingCalledBlockedAndLeftUnchanged() throws Exception {
+        String sub = "deleting-" + UUID.randomUUID();
+        signUp(sub, "before@example.test", "saindo_" + sub.substring(9, 15));
+        AccountRow row = onlyAccountOf(sub);
+        HexFormat hex = HexFormat.of();
+        AccountRow deleting = row.withState("deleting", row.confirmed(), row.sealVersion(),
+                vault.seal("account", row.id(), row.tier(), "deleting", hex.formatHex(row.googleIdFingerprint()),
+                        hex.formatHex(row.usernameFingerprint()), hex.formatHex(row.emailFingerprint()),
+                        Boolean.toString(row.confirmed()), Integer.toString(row.sealVersion())));
+        accounts.put(deleting);
+        int sessionsBefore = sessions.values.size();
+
         JsonNode problem = callback(start(), code(sub, "after@example.test"), 400);
 
         assertThat(problem.path("code").asString()).isEqualTo("request.sign_in_refused");
-        assertThat(onlyAccountOf(sub)).isEqualTo(blocked);
+        assertThat(onlyAccountOf(sub)).isEqualTo(deleting);
         assertThat(sessions.values).hasSize(sessionsBefore);
     }
 
@@ -545,6 +639,7 @@ class SignInFlowTest {
         body.put("attemptToken", token);
         body.put("username", username);
         body.put("termsAccepted", terms);
+        body.put("termsVersion", SignIn.TERMS_VERSION);
         return post(SignInController.COMPLETE, body);
     }
 

@@ -4,6 +4,7 @@ import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.CurrentVersion;
 import io.github.gmshield.jobs.service.Jobs;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.limits.service.UsageLimits;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialSystemRow;
 import io.github.gmshield.materials.data.PageRangeRow;
@@ -21,6 +22,7 @@ import io.github.gmshield.vault.service.Vault;
 import java.io.IOException;
 import java.io.OutputStream;
 import java.time.Instant;
+import java.util.ArrayList;
 import java.util.Collection;
 import java.util.Comparator;
 import java.util.HashSet;
@@ -78,10 +80,22 @@ public class Materials {
     public static final String RETRY = "retry";
     public static final String DISCARD = "discard";
     public static final List<String> ACTIONS = List.of(ACCEPT, REPROCESS, RETRY, DISCARD);
+    /** The formats an original is served in (Story 8.6). */
+    public static final String ORIGINAL_PDF = "pdf";
+    public static final String ORIGINAL_TXT = "txt";
+    public static final String ORIGINAL_MARKDOWN = "markdown";
+    /** The states whose original is never served (Story 8.6). */
+    private static final Set<String> NOT_SERVED = Set.of(SUPERSEDED, "discarded");
+
     /** The report's warnings (Story 1.20): facts the backend derives, each with a count. */
     public static final String PAGES_UNREADABLE = "report.pages_unreadable";
     public static final String PAGES_UNOPENED = "report.pages_unopened";
     public static final String OUTLINE_EMPTY = "report.outline_empty";
+    /** Story 4.2: the pages whose records could not be read (a records step failed for good). */
+    public static final String RECORDS_UNREAD = "report.records_unread";
+    /** The core types' keys in their fixed order (Story 4.1), the order of the report's records by type. */
+    static final List<String> CORE_ORDER = List.of("rule", "spell", "item", "creature", "character_sheet", "encounter",
+            "dungeon", "note");
     public static final int DEFAULT_LIMIT = 20;
     public static final int MAX_LIMIT = 50;
     /** The furthest position a list page may start at (a page's {@code offset}): far past any library. */
@@ -95,6 +109,8 @@ public class Materials {
     private final Library library;
     private final FileStore files;
     private final IngestionSettings settings;
+    private final ExtractedRecords records;
+    private final UsageLimits limits;
 
     /** Those of these jobs of the bound owner that are offered or running ({@link Jobs#inProgress}). */
     @FunctionalInterface
@@ -104,17 +120,23 @@ public class Materials {
 
     @Autowired
     Materials(MaterialStore materials, UploadStorage uploads, Vault vault, FileStore files, Jobs jobs, Library library,
-              IngestionSettings settings, ObjectProvider<PlatformTransactionManager> transactions) {
-        this(materials, uploads, vault, files, jobs::inProgress, library, settings, transactions);
+              IngestionSettings settings, ExtractedRecords records, UsageLimits limits,
+              ObjectProvider<PlatformTransactionManager> transactions) {
+        this(materials, uploads, vault, files, jobs::inProgress, library, settings, records, limits, transactions);
     }
 
     /**
      * {@code library}: the campaigns of a system ({@link Library#campaignIdsOf}, Story 3.1) and the places a material
-     * belongs to ({@link Library#places}, Story 3.3).
+     * belongs to ({@link Library#places}, Story 3.3). {@code records}: the counts of a version's records by type for
+     * its report (Story 4.2). {@code limits}: whether a failed version's pages fit in its account's month, for its
+     * retry (Story 9.3).
      */
     Materials(MaterialStore materials, UploadStorage uploads, Vault vault, FileStore files, JobsInProgress inProgress,
-              Library library, IngestionSettings settings, ObjectProvider<PlatformTransactionManager> transactions) {
+              Library library, IngestionSettings settings, ExtractedRecords records, UsageLimits limits,
+              ObjectProvider<PlatformTransactionManager> transactions) {
         this.library = library;
+        this.limits = limits;
+        this.records = records;
         this.settings = settings;
         this.materials = materials;
         this.uploads = uploads;
@@ -179,20 +201,22 @@ public class Materials {
      * known) and where it {@code belongs}. From Story 3.4, {@code serving}: its {@code ready} version while that is
      * not its current one (a new version is being processed), else null. From Story 3.4 part B, {@code superseded}:
      * its superseded versions, newest first (one whose removal is recorded is discarded already, so never among them).
+     * From Story 8.6, {@code original}: the cleaned original {@link #original} serves (its format and size), or null
+     * when none is served; only the answer for one material ({@link #find}) carries it, a list row has null.
      */
     public record Material(UUID id, String name, String state, String kind, Upload upload, Pages pages,
                            String failure, List<String> actions, ImageSet imageSet, long version, Long size,
-                           Belonging belonging, Serving serving, List<Superseded> superseded) {
+                           Belonging belonging, Serving serving, List<Superseded> superseded, OriginalFile original) {
 
         public Material {
             superseded = superseded == null ? List.of() : List.copyOf(superseded);
         }
 
-        /** A material with no other version serving, and none superseded. */
+        /** A material with no other version serving, none superseded and no original. */
         public Material(UUID id, String name, String state, String kind, Upload upload, Pages pages, String failure,
                         List<String> actions, ImageSet imageSet, long version, Long size, Belonging belonging) {
             this(id, name, state, kind, upload, pages, failure, actions, imageSet, version, size, belonging, null,
-                    List.of());
+                    List.of(), null);
         }
 
         @Override
@@ -350,6 +374,75 @@ public class Materials {
         }
     }
 
+    /**
+     * The cleaned original a material serves for download (Story 8.6): its format ({@value #ORIGINAL_PDF},
+     * {@value #ORIGINAL_TXT} or {@value #ORIGINAL_MARKDOWN}) and its size in bytes.
+     */
+    public record OriginalFile(String format, long sizeBytes) {
+    }
+
+    /**
+     * A material's cleaned original (Story 8.6), as the file store holds it: streamed one decrypted piece (4 MiB) at a
+     * time, never whole in memory, with its format, media type and the file name it is saved under. {@code toString}
+     * names ids, the format and the size only.
+     */
+    public final class Original {
+        private final UUID owner;
+        private final UUID fileId;
+        private final long size;
+        private final int pieces;
+        private final String format;
+        private final String fileName;
+
+        Original(VersionFileRow file, String format, String fileName) {
+            this.owner = file.ownerId();
+            this.fileId = file.fileId();
+            this.size = file.sizeBytes();
+            this.pieces = file.pieceCount();
+            this.format = format;
+            this.fileName = fileName;
+        }
+
+        public long size() {
+            return size;
+        }
+
+        /** {@value #ORIGINAL_PDF}, {@value #ORIGINAL_TXT} or {@value #ORIGINAL_MARKDOWN}. */
+        public String format() {
+            return format;
+        }
+
+        public UUID fileId() {
+            return fileId;
+        }
+
+        /** The media type the original is served as. */
+        public String mediaType() {
+            return switch (format) {
+                case ORIGINAL_TXT -> "text/plain;charset=utf-8";
+                case ORIGINAL_MARKDOWN -> "text/markdown;charset=utf-8";
+                default -> "application/pdf";
+            };
+        }
+
+        /** The name the file is saved under: the material's name with its format's extension, never twice. */
+        public String fileName() {
+            return fileName;
+        }
+
+        /** Writes the original, one piece at a time; a piece missing (a deletion meanwhile) fails mid-stream. */
+        public void writeTo(OutputStream out) throws IOException {
+            for (int index = 0; index < pieces; index++) {
+                out.write(files.readPiece(owner, fileId, index));
+            }
+        }
+
+        @Override
+        public String toString() {
+            return "Original[fileId=" + fileId + ", format=" + format + ", size=" + size + "]";
+        }
+    }
+
     /** A run of pages, {@code firstPage} to {@code lastPage} inclusive. */
     public record PageRun(int firstPage, int lastPage) {
     }
@@ -358,14 +451,21 @@ public class Materials {
     public record Warning(String code, int count) {
     }
 
+    /** How many records of one core type a version has (Story 4.2): the type's key and the count, never 0. */
+    public record RecordCount(String type, long count) {
+    }
+
     /**
      * The quality report of a version (Story 1.20): its outline in reading order, its unreadable pages as runs, and
-     * its warnings. The counts are the material's {@link Pages}.
+     * its warnings. The counts are the material's {@link Pages}. From Story 4.2, its records by type, in the core
+     * types' order, each type with at least one.
      */
-    public record Report(List<Section> outline, List<PageRun> unreadable, List<Warning> warnings) {
+    public record Report(List<Section> outline, List<PageRun> unreadable, List<Warning> warnings,
+                         List<RecordCount> records) {
         @Override
         public String toString() {
-            return "Report[sections=" + outline.size() + ", unreadable=" + unreadable.size() + "]";
+            return "Report[sections=" + outline.size() + ", unreadable=" + unreadable.size() + ", records="
+                    + records.size() + "]";
         }
     }
 
@@ -433,9 +533,118 @@ public class Materials {
         return new Page(views(page, true), next, total);
     }
 
+    /**
+     * A material as the data export lists it (Story 8.6 part B): its view (as a list row shows it), its current
+     * version's format, and the cleaned original {@link #original} serves (null for none).
+     */
+    record Listed(Material material, String format, OriginalFile original) {
+    }
+
+    /** One page of {@link Listed} materials, and the cursor of the next (null on the last). */
+    record ListedPage(List<Listed> items, UUID nextCursor) {
+    }
+
+    /**
+     * Every material of the owner in any state, newest first as {@link #list} pages them, after the material
+     * {@code cursor} when it is given, at most {@code limit} (1 to {@value #MAX_LIMIT}), each with its format and the
+     * original it serves: one read of the original's file per material of the page (Story 8.6 part B, the data
+     * export, which runs in the background). A material whose every place is being deleted is left out.
+     */
+    ListedPage listedWithOriginals(UUID cursor, int limit) {
+        checkList(null, cursor, 0, limit);
+        return reading(() -> {
+            List<CurrentVersion> found = materials.currentIn(STATES, cursor, limit + 1);
+            List<CurrentVersion> page = found.size() > limit ? found.subList(0, limit) : found;
+            UUID next = found.size() > limit ? page.getLast().material().id() : null;
+            Map<UUID, Material> shown = views(page, true).stream()
+                    .collect(Collectors.toMap(Material::id, Function.identity()));
+            List<Listed> items = new ArrayList<>(page.size());
+            for (CurrentVersion row : page) {
+                Material material = shown.get(row.material().id());
+                if (material != null) {
+                    items.add(new Listed(material, row.version().format(), servedOriginal(row)
+                            .map(served -> new OriginalFile(served.format(), served.file().sizeBytes())).orElse(null)));
+                }
+            }
+            return new ListedPage(items, next);
+        });
+    }
+
     /** The owner's material with this id; empty for an unknown id or another owner's. */
     public Optional<Material> find(UUID id) {
         return reading(() -> materials.current(id).map(found -> views(List.of(found), false).getFirst()));
+    }
+
+    /**
+     * The cleaned original of the owner's material (Story 8.6), as ingestion stored it ({@code version_file} role
+     * {@value VersionFileRow#ORIGINAL}): a PDF with its active content removed, a text or Markdown file unchanged, or
+     * the one PDF assembled from an image set. It is the current version's when that version has one, else the newest
+     * {@code ready} version's; never a superseded or discarded version's. Empty for an unknown material, another
+     * owner's, or one with neither. The transaction only finds the file: the pieces are read as they are written,
+     * after it.
+     */
+    public Optional<Original> original(UUID materialId) {
+        return reading(() -> materials.current(materialId).flatMap(current -> servedOriginal(current)
+                .map(found -> new Original(found.file(), found.format(), originalName(name(current.material()),
+                        found.format())))));
+    }
+
+    /** The original a material serves, with its format: the file and the version it belongs to. */
+    private record ServedOriginal(VersionFileRow file, String format) {
+    }
+
+    private Optional<ServedOriginal> servedOriginal(CurrentVersion current) {
+        Optional<ServedOriginal> own = servedOriginal(current.version());
+        if (own.isPresent()) {
+            return own;
+        }
+        List<VersionRow> ready = materials.readyOf(List.of(current.material().id()));
+        return ready.isEmpty() ? Optional.empty() : servedOriginal(ready.getLast());
+    }
+
+    private Optional<ServedOriginal> servedOriginal(VersionRow version) {
+        String format = originalFormat(version.format());
+        if (format == null || NOT_SERVED.contains(version.state())) {
+            return Optional.empty();
+        }
+        return materials.versionFiles(version.id(), Set.of(VersionFileRow.ORIGINAL)).stream().findFirst()
+                .map(file -> new ServedOriginal(file, format));
+    }
+
+    /**
+     * The format a version's cleaned original is served in: a PDF and an image set (assembled into one PDF) as
+     * {@value #ORIGINAL_PDF}, text and Markdown as themselves; null for any other format.
+     */
+    static String originalFormat(String versionFormat) {
+        if (versionFormat == null) {
+            return null;
+        }
+        return switch (versionFormat) {
+            case "pdf", Format.IMAGES -> ORIGINAL_PDF;
+            case "txt" -> ORIGINAL_TXT;
+            case "markdown" -> ORIGINAL_MARKDOWN;
+            default -> null;
+        };
+    }
+
+    /**
+     * The name an original is saved under: the material's name with the format's extension ({@code pdf}, {@code txt}
+     * or {@code md}), which is not added again when the name already ends with it (in any case; {@code .markdown}
+     * counts for Markdown).
+     */
+    static String originalName(String name, String format) {
+        String base = name == null || name.isBlank() ? "original" : name.strip();
+        String lower = base.toLowerCase(java.util.Locale.ROOT);
+        return switch (format) {
+            case ORIGINAL_TXT -> lower.endsWith(".txt") ? base : base + ".txt";
+            case ORIGINAL_MARKDOWN -> lower.endsWith(".md") || lower.endsWith(".markdown") ? base : base + ".md";
+            default -> lower.endsWith(".pdf") ? base : base + ".pdf";
+        };
+    }
+
+    private String name(MaterialRow material) {
+        return vault.decryptText(new Binding(Uploads.MATERIAL, Uploads.FIELD_NAME, material.id(), material.ownerId()),
+                material.name());
     }
 
     /**
@@ -473,7 +682,8 @@ public class Materials {
      * The quality report of the owner's material (Story 1.20): its current version's, while that version needs review
      * or is ready; empty for an unknown material, another owner's, or a version in any other state. The warnings:
      * {@value #PAGES_UNREADABLE} (the unreadable pages), {@value #PAGES_UNOPENED} (those of them with no page view: their
-     * reading crashed) and {@value #OUTLINE_EMPTY} (no section was found), each only when it holds.
+     * reading crashed) and {@value #OUTLINE_EMPTY} (no section was found), each only when it holds; from Story 4.2,
+     * {@value #RECORDS_UNREAD} (the pages of its records steps that failed for good), and its records by type.
      */
     public Optional<Report> report(UUID materialId) {
         return reading(() -> materials.current(materialId).map(CurrentVersion::version)
@@ -498,8 +708,25 @@ public class Materials {
                     if (outline.isEmpty()) {
                         warnings.add(new Warning(OUTLINE_EMPTY, 0));
                     }
-                    return new Report(outline, unreadable, List.copyOf(warnings));
+                    int unread = materials.steps(version.id()).stream().filter(StepRow::recordsUnread)
+                            .mapToInt(step -> step.lastPage() - step.firstPage() + 1).sum();
+                    if (unread > 0) {
+                        warnings.add(new Warning(RECORDS_UNREAD, unread));
+                    }
+                    return new Report(outline, unreadable, List.copyOf(warnings), recordCounts(version.id()));
                 }));
+    }
+
+    /** A version's records by type (Story 4.2), in the core types' order, then the other keys; none: left out. */
+    private List<RecordCount> recordCounts(UUID versionId) {
+        Map<String, Long> counts = records.countsByType(List.of(versionId));
+        // The core types in their fixed order, then (Story 4.4 part B) the other keys alphabetically.
+        List<RecordCount> found = new ArrayList<>(CORE_ORDER.stream()
+                .filter(type -> counts.getOrDefault(type, 0L) > 0).map(type -> new RecordCount(type, counts.get(type)))
+                .toList());
+        counts.keySet().stream().filter(type -> !CORE_ORDER.contains(type) && counts.get(type) > 0).sorted()
+                .forEach(type -> found.add(new RecordCount(type, counts.get(type))));
+        return List.copyOf(found);
     }
 
     /** The states whose report and pages the GM reads (Story 1.20). */
@@ -600,9 +827,10 @@ public class Materials {
         Map<UUID, List<PageRangeRow>> layers = byVersion(materials.pageLayers(counted));
         Map<UUID, List<PageRangeRow>> outcomes = byVersion(materials.pageOutcomes(counted));
         // The step in progress: the version's unended steps, then which of their jobs are offered or running.
-        // A held step has no job, and one over every text file reads no page: neither is ever in progress here.
+        // A held step has no job, and one over every text file or (Story 4.2) over passages reads no page: none is ever
+        // in progress here.
         List<StepRow> unended = counted.isEmpty() ? List.of() : materials.unendedSteps(counted).stream()
-                .filter(step -> step.jobId() != null && !step.inputTexts()).toList();
+                .filter(step -> step.jobId() != null && !step.inputTexts() && !step.inputPassages()).toList();
         Set<UUID> running = unended.isEmpty() ? Set.of()
                 : inProgress.of(unended.stream().map(StepRow::jobId).toList());
         Map<UUID, List<StepRow>> current = unended.stream().filter(step -> running.contains(step.jobId()))
@@ -618,25 +846,29 @@ public class Materials {
                 .collect(Collectors.groupingBy(VersionRow::materialId, java.util.LinkedHashMap::new,
                         Collectors.mapping(version -> new Superseded(version.id(), version.createdAt(),
                                 version.pageTotal(), version.sizeBytes()), Collectors.toList())));
+        // Story 8.6: the original served, for the answer of one material only (a list row has null: no read per row).
+        Map<UUID, OriginalFile> originals = new java.util.HashMap<>();
+        if (!listed) {
+            rows.forEach(row -> servedOriginal(row).ifPresent(served -> originals.put(row.material().id(),
+                    new OriginalFile(served.format(), served.file().sizeBytes()))));
+        }
         return rows.stream().map(row -> {
             UploadRow upload = Uploads.UPLOADING.equals(row.version().state()) ? open.get(row.version().id()) : null;
             Integer total = row.version().pageTotal();
             Pages pages = total == null ? null : pages(total, layers.getOrDefault(row.version().id(), List.of()),
                     outcomes.getOrDefault(row.version().id(), List.of()),
                     current.getOrDefault(row.version().id(), List.of()));
-            return new Material(row.material().id(),
-                    vault.decryptText(new Binding(Uploads.MATERIAL, Uploads.FIELD_NAME, row.material().id(),
-                            row.material().ownerId()), row.material().name()),
+            return new Material(row.material().id(), name(row.material()),
                     row.version().state(), row.material().kind(),
                     upload == null ? null : new Upload(upload.id(), upload.offset(), upload.length(), upload.expiresAt()),
                     pages, FAILED.equals(row.version().state()) ? row.version().failureCode() : null,
                     actions(row.version().state(), pages == null ? 0 : pages.unreadable(),
-                            IngestionSteps.retryCheck(materials, uploads, settings,
+                            IngestionSteps.retryCheck(materials, uploads, settings, limits,
                                     row.version()) == IngestionSteps.RetryCheck.ALLOWED),
                     imageSet(row.version(), sets.get(row.version().id())), row.material().version(),
                     row.version().sizeBytes(), belongings.getOrDefault(row.material().id(), Belonging.NOWHERE),
                     serving(serving.get(row.material().id())),
-                    superseded.getOrDefault(row.material().id(), List.of()));
+                    superseded.getOrDefault(row.material().id(), List.of()), originals.get(row.material().id()));
         }).toList();
     }
 

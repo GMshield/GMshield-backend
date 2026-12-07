@@ -11,6 +11,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import javax.crypto.SecretKey;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
 import org.springframework.stereotype.Service;
 
 /**
@@ -25,6 +26,8 @@ import org.springframework.stereotype.Service;
  * subkeys derived by HKDF from the index key, separated by purpose and by entity and field. Fields that
  * grant power are sealed (AD-20): an HMAC-SHA256 over the row id and the sealed values, under a subkey of
  * the entity, checked on every load.
+ *
+ * <p>Passwords (Story 8.1) are hashed here with Argon2id, salted for each hash, and only the encoded hash leaves.
  */
 @Service
 public class Vault {
@@ -33,6 +36,11 @@ public class Vault {
     static final int HEADER_BYTES = 1 + 4;
     private static final byte[] INDEX_SALT = "gmshield/vault/index/v1".getBytes(StandardCharsets.US_ASCII);
     private static final Logger log = LoggerFactory.getLogger(Vault.class);
+    /**
+     * Argon2id with OWASP's first recommended setting (19 MiB of memory, 2 passes, 1 lane), a 16-byte salt and a
+     * 32-byte hash. The encoded form names its parameters, so a later change still verifies the older hashes.
+     */
+    static final Argon2PasswordEncoder PASSWORDS = new Argon2PasswordEncoder(16, 32, 1, 19 * 1024, 2);
 
     private final DataKeys dataKeys;
     private final VaultKeys keys;
@@ -41,6 +49,20 @@ public class Vault {
     Vault(DataKeys dataKeys, VaultKeys keys) {
         this.dataKeys = dataKeys;
         this.keys = keys;
+    }
+
+    /** Whether the owner has a data key (Story 8.7); asking never creates one, unlike {@link #encrypt}. */
+    public boolean hasDataKey(UUID ownerId) {
+        return dataKeys.exists(ownerId);
+    }
+
+    /**
+     * Destroys the owner's data keys (Story 8.7: an account's deletion, once nothing writes for the owner any more):
+     * everything encrypted for the owner can never be read again. A later {@link #encrypt} for the owner would make a new
+     * key, so the caller makes sure none comes.
+     */
+    public void destroyDataKeys(UUID ownerId) {
+        dataKeys.destroy(ownerId);
     }
 
     public byte[] encrypt(Binding binding, byte[] plaintext) {
@@ -92,6 +114,23 @@ public class Vault {
     /** The keyed hash under which a token (a session, a grant) is stored; never equal to a fingerprint. */
     public byte[] tokenHash(String purpose, String token) {
         return VaultCrypto.hmac(subkey("token", purpose), token.getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
+     * The password's Argon2id hash in its encoded form ({@code $argon2id$v=19$m=19456,t=2,p=1$<salt>$<hash>}), salted
+     * anew on every call. The password is never kept, logged or put in an exception.
+     */
+    public String hashPassword(String password) {
+        Objects.requireNonNull(password, "password");
+        return PASSWORDS.encode(password);
+    }
+
+    /** Whether the password is the one an encoded hash of {@link #hashPassword} was made from; false for no hash. */
+    public boolean passwordMatches(String password, String encodedHash) {
+        if (password == null || encodedHash == null || encodedHash.isEmpty()) {
+            return false;
+        }
+        return PASSWORDS.matches(password, encodedHash);
     }
 
     /**

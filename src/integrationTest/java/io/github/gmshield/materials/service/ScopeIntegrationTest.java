@@ -9,6 +9,7 @@ import io.github.gmshield.library.data.CampaignRow;
 import io.github.gmshield.library.data.LibraryStore;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.materials.data.IndexChangeRow;
 import io.github.gmshield.materials.data.IndexStore;
 import io.github.gmshield.materials.data.MaterialRow;
@@ -55,8 +56,9 @@ import org.springframework.transaction.support.TransactionTemplate;
 @SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
     "gmshield.materials.upload-sweep.enabled=false",
     "gmshield.materials.version-removal-sweep.enabled=false",
-    "gmshield.library.deletion-sweep.enabled=false",
+    "gmshield.library.deletion-sweep.enabled=false", "gmshield.exports.sweep.enabled=false",
     "gmshield.materials.index-retry-sweep.enabled=false",
+    "gmshield.materials.index-count.enabled=false",
     "gmshield.files.dir=${java.io.tmpdir}/gmshield-scope-it"})
 @ActiveProfiles("test-mode")
 class ScopeIntegrationTest {
@@ -92,7 +94,7 @@ class ScopeIntegrationTest {
     void aCampaignsScopeIsResolvedAndReadOnPostgres() {
         UUID owner = Ids.newId();
         Library.Campaign campaign = as(owner, () -> {
-            library.createStarter(Language.EN);
+            TestLibraries.starter(library, Language.EN);
             return library.currentCampaign().orElseThrow();
         });
         UUID system = campaign.system().id();
@@ -139,7 +141,7 @@ class ScopeIntegrationTest {
     void aMovedMaterialIsResolvedFromWhereItBelongsNowWithNoIndexWrite() {
         UUID owner = Ids.newId();
         Library.Campaign campaign = as(owner, () -> {
-            library.createStarter(Language.EN);
+            TestLibraries.starter(library, Language.EN);
             return library.currentCampaign().orElseThrow();
         });
         UUID system = campaign.system().id();
@@ -177,7 +179,7 @@ class ScopeIntegrationTest {
     void theOldVersionServesUntilItsReplacementIsAcceptedThenOnlyTheNewOneOnPostgres() {
         UUID owner = Ids.newId();
         Library.Campaign campaign = as(owner, () -> {
-            library.createStarter(Language.EN);
+            TestLibraries.starter(library, Language.EN);
             return library.currentCampaign().orElseThrow();
         });
         UUID old = material(owner, campaign.id(), null, "ready").getFirst();

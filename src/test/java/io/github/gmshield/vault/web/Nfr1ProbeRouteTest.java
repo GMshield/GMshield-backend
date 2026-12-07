@@ -8,6 +8,7 @@ import ch.qos.logback.core.read.ListAppender;
 import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.AccountStore;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
+import io.github.gmshield.accounts.service.SignIn;
 import io.github.gmshield.shared.service.JsonLineLogFormatter;
 import io.github.gmshield.vault.data.DataKeyStore;
 import io.github.gmshield.vault.data.InMemoryDataKeyStore;
@@ -128,7 +129,7 @@ class Nfr1ProbeRouteTest {
 
         // Story 1.9: the text is also a real account row's Google id and email address, stored encrypted.
         AccountRow account = ((InMemoryAccountStore) accounts).rows.values().stream()
-                .filter(candidate -> candidate.termsVersion().endsWith("draft")).findFirst().orElseThrow();
+                .filter(candidate -> candidate.termsVersion().equals(SignIn.TERMS_VERSION)).findFirst().orElseThrow();
         for (byte[] value : new byte[][] {account.googleId(), account.email(), account.username()}) {
             assertThat(new String(value, StandardCharsets.ISO_8859_1)).doesNotContain(TEXT);
         }

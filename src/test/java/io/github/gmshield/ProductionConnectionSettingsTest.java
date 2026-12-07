@@ -50,6 +50,8 @@ class ProductionConnectionSettingsTest {
 
         assertThat(yaml.getProperty("gmshield.vault.master-key")).hasToString("${GMSHIELD_VAULT_MASTER_KEY}");
         assertThat(yaml.getProperty("gmshield.vault.index-key")).hasToString("${GMSHIELD_VAULT_INDEX_KEY}");
+        assertThat(yaml.getProperty("gmshield.vault.previous-master-key"))
+                .hasToString("${GMSHIELD_VAULT_PREVIOUS_MASTER_KEY:}");
         assertThat(yaml.getProperty("gmshield.files.dir")).hasToString("${GMSHIELD_FILES_DIR:/var/lib/gmshield/files}");
         assertThat(yaml.getProperty("spring.flyway.locations")).hasToString("classpath:db/migration");
     }
@@ -61,6 +63,7 @@ class ProductionConnectionSettingsTest {
         assertThat(yaml.getProperty("gmshield.google.client-id")).hasToString("${GMSHIELD_GOOGLE_CLIENT_ID}");
         assertThat(yaml.getProperty("gmshield.google.client-secret")).hasToString("${GMSHIELD_GOOGLE_CLIENT_SECRET}");
         assertThat(yaml.getProperty("gmshield.public-url")).hasToString("${GMSHIELD_PUBLIC_URL}");
+        assertThat(yaml.getProperty("gmshield.first-administrator")).hasToString("${GMSHIELD_FIRST_ADMINISTRATOR:}");
     }
 
     @Test

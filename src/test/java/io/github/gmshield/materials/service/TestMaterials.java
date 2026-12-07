@@ -25,6 +25,133 @@ public final class TestMaterials {
     private TestMaterials() {
     }
 
+    /** Records that are never stored (Story 4.2), for the tests that build the services by hand. */
+    public static final ExtractedRecords NO_RECORDS = new ExtractedRecords() {
+        @Override
+        public int replaceRange(UUID versionId, int firstPage, int lastPage, List<Extracted> records) {
+            return 0;
+        }
+
+        @Override
+        public int removeVersion(UUID versionId) {
+            return 0;
+        }
+
+        @Override
+        public java.util.Map<String, Long> countsByType(Collection<UUID> versionIds) {
+            return java.util.Map.of();
+        }
+
+        @Override
+        public List<Listed> ofType(Collection<UUID> versionIds, String type) {
+            return List.of();
+        }
+
+        @Override
+        public List<Integer> firstPages(UUID versionId) {
+            return List.of();
+        }
+
+        @Override
+        public List<Stored> readRange(UUID versionId, int firstPage, int lastPage) {
+            return List.of();
+        }
+
+        @Override
+        public List<Located> located(Collection<UUID> ids, Reach reach) {
+            return List.of();
+        }
+
+        @Override
+        public Set<UUID> deleted(Collection<UUID> ids) {
+            return Set.of();
+        }
+
+        @Override
+        public int pointsRemoved(Collection<UUID> ids) {
+            return 0;
+        }
+
+        @Override
+        public List<Located> named(Collection<UUID> versionIds, String name) {
+            return List.of();
+        }
+
+        @Override
+        public java.util.Map<UUID, String> names(Collection<UUID> ids) {
+            return java.util.Map.of();
+        }
+
+        @Override
+        public List<Content> read(Collection<UUID> ids, Reach reach) {
+            return List.of();
+        }
+
+        @Override
+        public Carried carryCorrections(UUID fromVersionId, UUID toVersionId,
+                                        java.util.function.Function<List<UUID>, java.util.Optional<Remapped>> remap) {
+            return new Carried(0, 0, 0, 0, 0);
+        }
+    };
+
+    /** Proposals that are never stored (Story 4.4), for the tests that build the services by hand. */
+    public static final OntologyProposals NO_PROPOSALS = new OntologyProposals() {
+        @Override
+        public Outcome store(UUID materialId, UUID versionId, Collection<UUID> systemIds, List<Proposed> proposals) {
+            return new Outcome(0, 0, proposals.size());
+        }
+
+        @Override
+        public int clearPending(UUID versionId) {
+            return 0;
+        }
+
+        @Override
+        public int removeMaterial(UUID materialId) {
+            return 0;
+        }
+    };
+
+    /** Term matches with no ontology and no record (Story 4.6): nothing matches. */
+    public static final TermMatches NO_TERMS = new TermMatches() {
+        @Override
+        public Ontological ontology(UUID systemId, Collection<String> names) {
+            return Ontological.NONE;
+        }
+
+        @Override
+        public List<ExtractedRecords.Located> records(Collection<UUID> versionIds, Set<String> recordTypes,
+                                                      Collection<String> names, int limit) {
+            return List.of();
+        }
+    };
+
+    /**
+     * Record type keys for the tests that build the services by hand (Story 4.4 part B): every system has the core keys
+     * only, and a records step extracts rule, spell and item.
+     */
+    public static final RecordTypeKeys CORE_KEYS = new RecordTypeKeys() {
+        @Override
+        public List<Named> extraction(Collection<UUID> systemIds) {
+            return List.of(new Named("rule", "rule"), new Named("spell", "spell"), new Named("item", "item"));
+        }
+
+        @Override
+        public List<String> extractionKeys(Collection<UUID> systemIds) {
+            return List.of("rule", "spell", "item");
+        }
+
+        @Override
+        public Set<String> keysOf(UUID systemId) {
+            return Set.copyOf(CORE);
+        }
+
+        @Override
+        public List<Named> named(UUID systemId) {
+            return RecordTypeKeys.CORE.stream().map(key -> new Named(key, key.replace('_', ' '))).toList();
+        }
+    };
+
     /** {@link Materials#passage}, package-private since Story 2.2, for the HTTP flow tests of {@code materials.web}. */
     public static Optional<Materials.Passage> passage(Materials materials, UUID id) {
         return materials.passage(id);

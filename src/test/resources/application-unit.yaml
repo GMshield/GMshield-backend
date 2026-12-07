@@ -13,8 +13,20 @@ gmshield:
   vault:
     master-key: AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQE=
     index-key: AgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgI=
+    # Nor does the master-key re-wrap at start (F6): it reads the database. The tests switch it on or call it.
+    master-rewrap:
+      enabled: false
   files:
     dir: ${java.io.tmpdir}/gmshield-unit-files
+  # The deletion ledger (Story 8.7): a folder of its own for each Spring context, so no context replays another's lines.
+  accounts:
+    ledger-dir: ${java.io.tmpdir}/gmshield-unit-ledger/${random.uuid}
+    # The sweep of automatic blocks (Story 9.8) never runs on its own; the tests call it.
+    block-sweep:
+      enabled: false
+    # Nor does the round of incident notice mails (Story 10.3); the tests call it.
+    incident-mail:
+      enabled: false
   # A Google client that exists nowhere: outside test mode the unit tests never reach Google.
   google:
     client-id: unit-client.apps.example
@@ -37,10 +49,31 @@ gmshield:
       enabled: false
     index-retry-sweep:
       enabled: false
+    # Nor the index count (Story 10.6 part A): the tests call it.
+    index-count:
+      enabled: false
+    # Nor the warm-up at start (backend warm-up, 2026-12-01): it reads the database. it reads the database. Library and conversations below too.
+    warm-up:
+      enabled: false
   # Nor does the system deletion sweep, nor its one-shot passes (Story 3.1 part B): the tests run them.
   library:
     deletion-sweep:
       enabled: false
     # Nor does the campaign fingerprint fill at start (Story 3.2): the tests run it.
     campaign-fingerprints:
+      enabled: false
+    # Nor the warm-up at start (backend warm-up, 2026-12-01): it reads the database.
+    warm-up:
+      enabled: false
+  # Nor does the data export's sweep, nor its one-shot passes (Story 8.6 part B): the tests run them.
+  exports:
+    sweep:
+      enabled: false
+  # Nor the conversations' warm-up at start (backend warm-up, 2026-12-01): it reads the database.
+  conversations:
+    warm-up:
+      enabled: false
+  # Nor does the fill of the core record types at start (Story 4.1): the tests run it.
+  knowledge:
+    core-backfill:
       enabled: false

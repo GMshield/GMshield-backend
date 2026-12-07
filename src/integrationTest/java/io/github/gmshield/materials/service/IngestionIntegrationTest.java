@@ -2,11 +2,25 @@ package io.github.gmshield.materials.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.assertj.core.api.Assertions.tuple;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
+import io.github.gmshield.conversations.data.SearchResultRow;
+import io.github.gmshield.conversations.data.SearchStore;
+import io.github.gmshield.conversations.service.Searches;
+import io.github.gmshield.jobs.service.CallUsage;
 import io.github.gmshield.jobs.service.JobClaims;
 import io.github.gmshield.jobs.service.JobFiles;
 import io.github.gmshield.jobs.service.JobSweep;
 import io.github.gmshield.jobs.service.Jobs;
+import io.github.gmshield.knowledge.data.RecordRow;
+import io.github.gmshield.knowledge.data.RecordStore;
+import io.github.gmshield.knowledge.service.Ontology;
+import io.github.gmshield.knowledge.service.Records;
+import io.github.gmshield.library.service.Language;
+import io.github.gmshield.library.service.Library;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.StaleIndexes;
 import io.github.gmshield.materials.data.OutlineRow;
@@ -16,9 +30,16 @@ import io.github.gmshield.materials.data.PassageRow;
 import io.github.gmshield.materials.data.PendingRemovals;
 import io.github.gmshield.materials.data.StepRow;
 import io.github.gmshield.materials.data.VersionFileRow;
+import io.github.gmshield.scope.service.CampaignScopes;
+import io.github.gmshield.scope.service.ResolvedScope;
+import io.github.gmshield.scope.service.ScopeSettings;
+import io.github.gmshield.scope.service.ScopedRecord;
+import io.github.gmshield.scope.service.Scopes;
+import io.github.gmshield.scope.service.Tier;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.Ids;
 import io.github.gmshield.shared.service.OwnerContext;
+import io.github.gmshield.vault.service.Binding;
 import io.github.gmshield.vault.service.FileStore;
 import io.github.gmshield.vault.service.Vault;
 import java.io.ByteArrayInputStream;
@@ -34,16 +55,19 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.stream.IntStream;
 import java.util.stream.Stream;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
@@ -67,8 +91,9 @@ import tools.jackson.databind.json.JsonMapper;
 @SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
     "gmshield.materials.upload-sweep.enabled=false",
     "gmshield.materials.version-removal-sweep.enabled=false",
-    "gmshield.library.deletion-sweep.enabled=false",
+    "gmshield.library.deletion-sweep.enabled=false", "gmshield.exports.sweep.enabled=false",
     "gmshield.materials.index-retry-sweep.enabled=false",
+    "gmshield.materials.index-count.enabled=false",
     "gmshield.files.dir=${java.io.tmpdir}/gmshield-ingestion-it"})
 @ActiveProfiles("test-mode")
 class IngestionIntegrationTest {
@@ -76,6 +101,8 @@ class IngestionIntegrationTest {
     private static final JsonMapper JSON = JsonMapper.builder().build();
     private static final int MIB = 1024 * 1024;
 
+    @Autowired
+    private Accounts accounts;
     @Autowired
     private Uploads uploads;
     @Autowired
@@ -180,7 +207,7 @@ class IngestionIntegrationTest {
 
     @Test
     void aSetsImagesStepReadsEachImageInOrderAndItsReportRemovesEveryImagesRawUpload() throws Exception {
-        UUID owner = Ids.newId();
+        UUID owner = TestAccounts.ordinary(accounts);
         byte[] first = image(0xd8, 70_000);
         byte[] second = image(0x50, 9000);
         ImageSets.Created set = as(owner, () -> imageSets.create("Ficha", Uploads.Details.NONE, List.of(
@@ -1124,7 +1151,7 @@ class IngestionIntegrationTest {
             ByteArrayOutputStream read = new ByteArrayOutputStream();
             JobFiles.Opened opened = jobFiles.open(claim.jobId(), claim.claimId(), claim.grant(), "passages");
             opened.input().writeTo(read);
-            List<tools.jackson.databind.JsonNode> lines = read.toString(StandardCharsets.UTF_8).lines()
+            List<JsonNode> lines = read.toString(StandardCharsets.UTF_8).lines()
                     .map(JSON::readTree).toList();
             assertThat(lines).hasSize((int) change.get("last_ordinal") - (int) change.get("first_ordinal") + 1);
             assertThat(lines.getFirst().path("ordinal").asInt()).isEqualTo(change.get("first_ordinal"));
@@ -1229,6 +1256,300 @@ class IngestionIntegrationTest {
         assertThat(jdbc.sql("select state from job where id = ?").param(claim.jobId()).query(String.class).single())
                 .isEqualTo("done");
         freeTheIngestionLane();
+    }
+
+    // --- Story 4.2 part B: the records runs on Postgres
+
+    @Autowired
+    private ExtractedRecords extracted;
+    @Value("${gmshield.jobs.max-attempts}")
+    private int maxAttempts;
+
+    @Test
+    void anAcceptWithRecordsCreatesRecordsRunsWhoseRecipeTheVersionWaitsForAndARetryKeepsThemOnPostgres()
+            throws Exception {
+        Chain chain = reviewed(4, List.of());
+        UUID passageId = jdbc.sql("select id from passage where version_id = ? order by ordinal limit 1")
+                .param(chain.versionId()).query(UUID.class).single();
+        write(chain.owner(), () -> extracted.replaceRange(chain.versionId(), 1, 4, List.of(
+                new ExtractedRecords.Extracted("spell", "Fireball", List.of(new ExtractedRecords.Field("Level", "3")),
+                        List.of(passageId), 1),
+                new ExtractedRecords.Extracted("item", "Rope", List.of(), List.of(passageId), 3))));
+        List<UUID> recordIds = jdbc.sql("select id from record where version_id = ? order by first_page")
+                .param(chain.versionId()).query(UUID.class).list();
+
+        as(chain.owner(), () -> actions.act(chain.materialId(), "accept"));
+
+        // One passages run, then one records run over pages 1 to 3: its first and last page in the ordinal columns.
+        List<Map<String, Object>> changes = jdbc.sql("select c.job_id, c.first_ordinal, c.last_ordinal, c.records,"
+                + " c.recipe, j.kind from index_change c join job j on j.id = c.job_id where c.version_id = ?"
+                + " order by c.records, c.first_ordinal").param(chain.versionId()).query().listOfRows();
+        assertThat(changes).satisfiesExactly(
+                passages -> assertThat(passages).containsEntry("records", false).containsEntry("first_ordinal", 0)
+                        .containsEntry("kind", "index.change"),
+                records -> assertThat(records).containsEntry("records", true).containsEntry("first_ordinal", 1)
+                        .containsEntry("last_ordinal", 3).containsEntry("kind", "index.change"));
+        JobClaims.Claim passagesClaim = claims.claim((UUID) changes.get(0).get("job_id"));
+        claims.report(passagesClaim.jobId(), passagesClaim.claimId(), passagesClaim.grant(), "done", null, null,
+                JSON.readTree("{\"indexRecipe\":\"it-1\"}"));
+        // The passages are indexed; the version still waits for its records run.
+        assertThat(versionRecipe(chain)).isNull();
+
+        UUID recordsJob = (UUID) changes.get(1).get("job_id");
+        // Its last attempt: the worker reports Qdrant down with no retry flag, so the job ends failed.
+        jdbc.sql("update job set attempt = ? where id = ?").params(maxAttempts - 1, recordsJob).update();
+        JobClaims.Claim failing = claims.claim(recordsJob);
+        assertThat(failing.input().path("records").asString()).isEqualTo("records");
+        assertThat(failing.input().has("passages")).isFalse();
+        claims.report(failing.jobId(), failing.claimId(), failing.grant(), "failed", "index.store_unavailable", null,
+                null);
+        assertThat(jdbc.sql("select state from job where id = ?").param(recordsJob).query(String.class).single())
+                .isEqualTo("failed");
+        jdbc.sql("update job set state = 'cancelled' where kind = 'index.change' and state = 'failed'"
+                + " and owner_id <> ?").param(chain.owner()).update();
+
+        assertThat(retrySweep.sweep()).isEqualTo(1);
+
+        Map<String, Object> moved = jdbc.sql("select job_id, first_ordinal, last_ordinal, records, retries"
+                + " from index_change where version_id = ? and records").param(chain.versionId()).query().singleRow();
+        assertThat(moved).doesNotContainEntry("job_id", recordsJob).containsEntry("first_ordinal", 1)
+                .containsEntry("last_ordinal", 3).containsEntry("retries", 1);
+        JobClaims.Claim retried = claims.claim((UUID) moved.get("job_id"));
+        ByteArrayOutputStream read = new ByteArrayOutputStream();
+        jobFiles.open(retried.jobId(), retried.claimId(), retried.grant(), "records").input().writeTo(read);
+        List<JsonNode> lines = read.toString(StandardCharsets.UTF_8).lines().map(JSON::readTree)
+                .toList();
+        assertThat(lines).extracting(line -> line.path("id").asString())
+                .containsExactlyElementsOf(recordIds.stream().map(UUID::toString).toList());
+        assertThat(lines.getFirst().toString()).isEqualTo("{\"id\":\"" + recordIds.getFirst() + "\",\"page\":1,"
+                + "\"type\":\"spell\",\"name\":\"Fireball\",\"fields\":[{\"name\":\"Level\",\"value\":\"3\"}]}");
+        claims.report(retried.jobId(), retried.claimId(), retried.grant(), "done", null, null,
+                JSON.readTree("{\"indexRecipe\":\"it-1\"}"));
+
+        assertThat(versionRecipe(chain)).isEqualTo("it-1");
+        freeTheIngestionLane();
+    }
+
+    @Test
+    void recordsWrittenLaterPagesFirstAreRunAndServedByFirstPageThenOrdinalAndAReconcileCutsOnlyThemAgainOnPostgres()
+            throws Exception {
+        Chain chain = reviewed(4, List.of());
+        UUID passageId = jdbc.sql("select id from passage where version_id = ? order by ordinal limit 1")
+                .param(chain.versionId()).query(UUID.class).single();
+        // The records step of pages 11-20 reports before the one of pages 1-10, and neither lists its records by page:
+        // record ids, minted in that order, follow neither the pages nor the ordinals.
+        List<ExtractedRecords.Extracted> later = new ArrayList<>();
+        later.add(record("Tarde 15", 15, passageId));
+        IntStream.range(0, 200).forEach(i -> later.add(record("Página 12 n" + i, 12, passageId)));
+        write(chain.owner(), () -> extracted.replaceRange(chain.versionId(), 11, 20, later));
+        write(chain.owner(), () -> extracted.replaceRange(chain.versionId(), 1, 10, List.of(
+                record("Cedo 3", 3, passageId), record("Cedo 1", 1, passageId))));
+        List<UUID> byPage = jdbc.sql("select id from record where version_id = ? order by first_page, ordinal")
+                .param(chain.versionId()).query(UUID.class).list();
+        assertThat(jdbc.sql("select id from record where version_id = ? order by id").param(chain.versionId())
+                .query(UUID.class).list()).isNotEqualTo(byPage);
+
+        as(chain.owner(), () -> actions.act(chain.materialId(), "accept"));
+
+        // The first run takes 200 records (pages 1, 3 and 198 of page 12), then the rest of page 12; then page 15.
+        List<Map<String, Object>> changes = jdbc.sql("select job_id, first_ordinal, last_ordinal, records, recipe"
+                + " from index_change where version_id = ? order by records, first_ordinal")
+                .param(chain.versionId()).query().listOfRows();
+        assertThat(changes).extracting(row -> row.get("records"), row -> row.get("first_ordinal"),
+                row -> row.get("last_ordinal")).containsExactly(tuple(false, 0, 1), tuple(true, 1, 12),
+                tuple(true, 15, 15));
+        JobClaims.Claim passagesClaim = claims.claim((UUID) changes.get(0).get("job_id"));
+        claims.report(passagesClaim.jobId(), passagesClaim.claimId(), passagesClaim.grant(), "done", null, null,
+                JSON.readTree("{\"indexRecipe\":\"it-1\"}"));
+        List<String> served = new ArrayList<>();
+        for (Map<String, Object> change : changes.subList(1, 3)) {
+            JobClaims.Claim claim = claims.claim((UUID) change.get("job_id"));
+            ByteArrayOutputStream read = new ByteArrayOutputStream();
+            jobFiles.open(claim.jobId(), claim.claimId(), claim.grant(), "records").input().writeTo(read);
+            read.toString(StandardCharsets.UTF_8).lines().map(JSON::readTree)
+                    .forEach(line -> served.add(line.path("id").asString()));
+            claims.report(claim.jobId(), claim.claimId(), claim.grant(), "done", null, null,
+                    JSON.readTree("{\"indexRecipe\":\"it-1\"}"));
+        }
+        // The records input lines follow "order by first_page, ordinal", across both steps.
+        assertThat(served).containsExactlyElementsOf(byPage.stream().map(UUID::toString).toList());
+        assertThat(versionRecipe(chain)).isEqualTo("it-1");
+
+        // As if the page-15 run had failed for good instead (no recipe, its retries spent, the version none): the next
+        // reconcile under it-1 cuts only the records runs again; the passages row stays, and the version's recipe waits
+        // for the new runs.
+        UUID lastRun = (UUID) changes.get(2).get("job_id");
+        jdbc.sql("update material_version set index_recipe = null where id = ?").param(chain.versionId()).update();
+        jdbc.sql("update index_change set recipe = null, retries = 3 where job_id = ?").param(lastRun).update();
+        Map<String, Object> passagesRow = jdbc.sql("select job_id, first_ordinal, last_ordinal, recipe, retries"
+                + " from index_change where version_id = ? and not records").param(chain.versionId()).query()
+                .singleRow();
+
+        assertThat(reconcile.reconcile("it-1")).isPositive();
+
+        assertThat(jdbc.sql("select job_id, first_ordinal, last_ordinal, recipe, retries from index_change"
+                + " where version_id = ? and not records").param(chain.versionId()).query().singleRow())
+                .isEqualTo(passagesRow);
+        List<Map<String, Object>> recut = jdbc.sql("select job_id, first_ordinal, last_ordinal, recipe, retries"
+                + " from index_change where version_id = ? and records order by first_ordinal")
+                .param(chain.versionId()).query().listOfRows();
+        assertThat(recut).extracting(row -> row.get("first_ordinal"), row -> row.get("last_ordinal"),
+                row -> row.get("recipe"), row -> row.get("retries")).containsExactly(tuple(1, 12, null, 0),
+                tuple(15, 15, null, 0));
+        assertThat(recut).extracting(row -> row.get("job_id")).doesNotContainAnyElementsOf(
+                changes.stream().map(row -> row.get("job_id")).toList());
+        assertThat(versionRecipe(chain)).isNull();
+        freeTheIngestionLane();
+    }
+
+    private static ExtractedRecords.Extracted record(String name, int page, UUID passageId) {
+        return new ExtractedRecords.Extracted("spell", name, List.of(new ExtractedRecords.Field("Nível", "1")),
+                List.of(passageId), page);
+    }
+
+    // --- Story 10.6 part A: the index count on Postgres
+
+    @Autowired
+    private io.github.gmshield.jobs.service.IndexCount indexCount;
+    @Autowired
+    private io.github.gmshield.artifacts.service.ArtifactIndexReconcile artifactReconcile;
+
+    @Test
+    void anIndexCountLocksAndRechecksTheVersionAndIndexesItAgainOnlyOnceNoChangeEndedSinceOnPostgres()
+            throws Exception {
+        Chain chain = reviewed(4, List.of());
+        as(chain.owner(), () -> actions.act(chain.materialId(), "accept"));
+        String recipe = "it-c-" + Ids.newId().toString().substring(0, 8);
+        for (Map<String, Object> change : indexChanges(chain)) {
+            JobClaims.Claim claim = claims.claim((UUID) change.get("job_id"));
+            claims.report(claim.jobId(), claim.claimId(), claim.grant(), "done", null, null,
+                    JSON.readTree("{\"indexRecipe\":\"" + recipe + "\"}"));
+        }
+        assertThat(versionRecipe(chain)).isEqualTo(recipe);
+        // The worker states the recipe (every other owner's ready version is reconciled under it, off the lane here).
+        claims.stateRecipe(recipe);
+        reconcile.settled().get(60, java.util.concurrent.TimeUnit.SECONDS);
+        artifactReconcile.settled().get(60, java.util.concurrent.TimeUnit.SECONDS);
+        freeTheIngestionLane();
+        assertThat(staleIndexes.indexedOwners()).contains(chain.owner());
+        List<Map<String, Object>> before = indexChanges(chain);
+
+        // The run lists the version in one job, as a row of index_count_source.
+        UUID first = countJob(chain);
+        assertThat(jdbc.sql("select kind, source_id from index_count_source where job_id = ? and owner_id = ?")
+                .params(first, chain.owner()).query().listOfRows()).containsExactly(
+                        Map.of("kind", "version", "source_id", chain.versionId()));
+        assertThatThrownBy(() -> jdbc.sql("insert into index_count_source (job_id, owner_id, position, kind,"
+                + " source_id) values (?, ?, 500, 'version', ?)").params(first, chain.owner(), Ids.newId()).update())
+                .isInstanceOf(DataIntegrityViolationException.class);
+        assertThatThrownBy(() -> jdbc.sql("insert into index_count_source (job_id, owner_id, position, kind,"
+                + " source_id) values (?, ?, 1, 'material', ?)").params(first, chain.owner(), Ids.newId()).update())
+                .isInstanceOf(DataIntegrityViolationException.class);
+        // Matrix row "Changed meanwhile": an index change of the version ends after the count was created.
+        UUID changeJob = (UUID) before.getFirst().get("job_id");
+        jdbc.sql("update job set updated_at = (select created_at from job where id = ?) + interval '1 millisecond'"
+                + " where id = ?").params(first, changeJob).update();
+        JobClaims.Claim claim = claims.claim(first);
+        assertThat(claim.input().path("sources").toString()).isEqualTo("[\"" + chain.versionId() + "\"]");
+        claims.report(first, claim.claimId(), claim.grant(), "done", null, null, zeros(chain));
+
+        assertThat(indexChanges(chain)).isEqualTo(before);
+        assertThat(versionRecipe(chain)).isEqualTo(recipe);
+        assertThat(countSources(first)).isZero();
+
+        // Matrix row "Qdrant emptied": the next run's count, with nothing ended since, gives the version a new set
+        // under its lock.
+        UUID second = countJob(chain);
+        JobClaims.Claim again = claims.claim(second);
+        claims.report(second, again.claimId(), again.grant(), "done", null, null, zeros(chain));
+
+        List<Map<String, Object>> after = indexChanges(chain);
+        assertThat(after).hasSameSizeAs(before).allSatisfy(change -> {
+            assertThat(change.get("recipe")).isNull();
+            assertThat(change).containsEntry("kind", "index.change");
+        });
+        assertThat(after).extracting(change -> change.get("job_id"))
+                .doesNotContainAnyElementsOf(before.stream().map(change -> change.get("job_id")).toList());
+        assertThat(versionRecipe(chain)).isNull();
+        assertThat(countSources(second)).isZero();
+        // A job's rows go with it.
+        UUID third = Ids.newId();
+        jdbc.sql("insert into job (id, owner_id, kind, lane, state, attempt, trace_id, created_at, updated_at)"
+                + " values (?, ?, 'index.count', 'ingestion', 'cancelled', 0, '0af7651916cd43dd8448eb211c80319c',"
+                + " now(), now())").params(third, chain.owner()).update();
+        jdbc.sql("insert into index_count_source (job_id, owner_id, position, kind, source_id)"
+                + " values (?, ?, 0, 'version', ?)").params(third, chain.owner(), chain.versionId()).update();
+        jdbc.sql("delete from job where id = ?").param(third).update();
+        assertThat(countSources(third)).isZero();
+        freeTheIngestionLane();
+    }
+
+    @Test
+    void anIndexCountListsASupersededVersionBesideItsReplacementAndNoVersionWithoutARecipeOnPostgres()
+            throws Exception {
+        Chain first = reviewed(4, List.of());
+        as(first.owner(), () -> actions.act(first.materialId(), "accept"));
+        String recipe = "it-s-" + Ids.newId().toString().substring(0, 8);
+        indexUnder(first, recipe);
+        freeTheIngestionLane();
+        Chain second = reviewed(completed(first.owner(), pdf(MIB + 3),
+                Uploads.Details.replacing(first.materialId().toString())), 4, List.of());
+        as(first.owner(), () -> actions.act(first.materialId(), "accept"));
+        indexUnder(second, recipe);
+        assertThat(state(first.versionId())).isEqualTo("superseded");
+        assertThat(versionRecipe(first)).isEqualTo(recipe);
+        assertThat(versionRecipe(second)).isEqualTo(recipe);
+        claims.stateRecipe(recipe);
+        reconcile.settled().get(60, java.util.concurrent.TimeUnit.SECONDS);
+        artifactReconcile.settled().get(60, java.util.concurrent.TimeUnit.SECONDS);
+        freeTheIngestionLane();
+
+        // The owners' read and the versions' read on Postgres: the superseded version is listed beside the ready one.
+        assertThat(staleIndexes.indexedOwners()).contains(first.owner());
+        UUID listed = countJob(first);
+        assertThat(jdbc.sql("select source_id from index_count_source where job_id = ? order by position")
+                .param(listed).query(UUID.class).list()).containsExactlyInAnyOrder(first.versionId(),
+                        second.versionId());
+        jdbc.sql("update job set state = 'cancelled' where id = ?").param(listed).update();
+
+        // A version that records no recipe is not listed.
+        jdbc.sql("update material_version set index_recipe = null where id = ?").param(second.versionId()).update();
+        UUID next = countJob(first);
+        assertThat(jdbc.sql("select source_id from index_count_source where job_id = ?").param(next).query(UUID.class)
+                .list()).containsExactly(first.versionId());
+        jdbc.sql("update job set state = 'cancelled' where id = ?").param(next).update();
+        freeTheIngestionLane();
+    }
+
+    /** Each index change of the chain's version claimed and reported done under {@code recipe}, in order. */
+    private void indexUnder(Chain chain, String recipe) throws Exception {
+        for (Map<String, Object> change : indexChanges(chain)) {
+            JobClaims.Claim claim = claims.claim((UUID) change.get("job_id"));
+            claims.report(claim.jobId(), claim.claimId(), claim.grant(), "done", null, null,
+                    JSON.readTree("{\"indexRecipe\":\"" + recipe + "\"}"));
+        }
+    }
+
+    /** A run of the index count, then the chain's owner's one count job, offered. */
+    private UUID countJob(Chain chain) {
+        indexCount.count();
+        UUID job = jdbc.sql("select id from job where owner_id = ? and kind = 'index.count'"
+                + " and state in ('waiting', 'offered', 'running')").param(chain.owner()).query(UUID.class).single();
+        // The other owners' count jobs would hold the shared ingestion lane.
+        jdbc.sql("update job set state = 'cancelled' where kind = 'index.count' and owner_id <> ?"
+                + " and state in ('waiting', 'offered', 'running')").param(chain.owner()).update();
+        jdbc.sql("update job set state = 'offered', offered_at = now() where id = ?").param(job).update();
+        return job;
+    }
+
+    /** The worker's count of the chain's version: no point at all. */
+    private JsonNode zeros(Chain chain) {
+        return JSON.readTree("{\"counts\":[{\"source\":\"" + chain.versionId() + "\",\"passages\":0,\"records\":0}]}");
+    }
+
+    private long countSources(UUID jobId) {
+        return jdbc.sql("select count(*) from index_count_source where job_id = ?").param(jobId).query(Long.class)
+                .single();
     }
 
     private List<Map<String, Object>> indexChanges(Chain chain) {
@@ -1417,10 +1738,581 @@ class IngestionIntegrationTest {
         return "{\"stage\":\"layout\",\"firstPage\":" + first + ",\"lastPage\":" + last + ",\"input\":\"" + input + "\"}";
     }
 
+    // --- Story 4.2: records
+
+    @Autowired
+    private Library library;
+    @Autowired
+    private Ontology ontology;
+    @Autowired
+    private RecordStore recordStore;
+
+    @Test
+    void recordsAreStoredEncryptedRemovedBeforeTheirPassagesClearedOnReprocessAndCountedOnceAccepted()
+            throws Exception {
+        UUID owner = TestAccounts.ordinary(accounts);
+        write(owner, () -> TestLibraries.starter(library, Language.EN));
+        UUID system = jdbc.sql("select id from system where owner_id = ?").param(owner).query(UUID.class).single();
+        Chain chain = completed(owner, pdf(MIB), new Uploads.Details(null, null, null, List.of(system.toString())));
+        JobClaims.Claim clean = claims.claim(chain.jobId());
+        JobFiles.Stored original = store(chain, clean, pdf(4000));
+        JobFiles.Stored batch = store(chain, clean, pdf(3000));
+        claims.report(chain.jobId(), clean.claimId(), clean.grant(), "done", null, null, JSON.readTree(
+                "{\"pipelineVersion\":\"5\",\"pageTotal\":3,\"original\":{\"fileId\":\"" + original.fileId()
+                        + "\"},\"batches\":[{\"fileId\":\"" + batch.fileId() + "\",\"firstPage\":1,\"lastPage\":3}],"
+                        + "\"next\":[" + layoutStep(1, 3, batch.fileId()) + ",{\"stage\":\"passages\",\"firstPage\":1,"
+                        + "\"lastPage\":3,\"input\":\"texts\"}]}"));
+        JobClaims.Claim layout = claimOffered(chain);
+        layoutReport(chain, layout, 1, 3, List.of(2), List.of(1, 2, 3));
+        recordsOf(chain, "Fireball");
+
+        // Encrypted on PostgreSQL: the name and fields columns hold vault ciphertexts, bound to the record.
+        Map<String, Object> row = jdbc.sql("select id, owner_id, type, first_page, ordinal, name, fields from record"
+                + " where version_id = ?").param(chain.versionId()).query().singleRow();
+        UUID recordId = (UUID) row.get("id");
+        assertThat(row).containsEntry("owner_id", owner).containsEntry("type", "spell").containsEntry("first_page", 3)
+                .containsEntry("ordinal", 0);
+        for (String column : List.of("name", "fields")) {
+            byte[] stored = (byte[]) row.get(column);
+            assertThat(new String(stored, StandardCharsets.ISO_8859_1)).doesNotContain("Fireball")
+                    .doesNotContain("Evocation");
+            assertThat(new String(stored, StandardCharsets.UTF_16BE)).doesNotContain("Fireball");
+        }
+        assertThat(vault.decryptText(new Binding("record", "name", recordId, owner), (byte[]) row.get("name")))
+                .isEqualTo("Fireball");
+        assertThat(new String(vault.decrypt(new Binding("record", "fields", recordId, owner),
+                (byte[]) row.get("fields")), StandardCharsets.UTF_8))
+                .isEqualTo("[{\"name\":\"School\",\"value\":\"Evocation\"}]");
+        UUID passageOnThree = jdbc.sql("select id from passage where version_id = ? and page = 3")
+                .param(chain.versionId()).query(UUID.class).single();
+        assertThat(jdbc.sql("select owner_id, passage_id from record_passage where record_id = ?").param(recordId)
+                .query().singleRow()).containsEntry("owner_id", owner).containsEntry("passage_id", passageOnThree);
+        assertThat(jdbc.sql("select model_provider from job j join ingestion_step s on s.job_id = j.id"
+                + " where s.version_id = ? and s.input_passages").param(chain.versionId()).query(String.class).single())
+                .isEqualTo("azure-openai");
+        assertThat(jdbc.sql("select count(*) from model_call_usage where owner_id = ?").param(owner).query(Long.class)
+                .single()).isEqualTo(1L);
+
+        // Nothing cascades: the passages cannot go while a record links to them, and another owner's record cannot
+        // link to them at all.
+        assertThatThrownBy(() -> write(owner, () -> store.deletePassages(chain.versionId())))
+                .isInstanceOf(RuntimeException.class);
+        assertThat(count("record", chain.versionId())).isEqualTo(1);
+        UUID other = Ids.newId();
+        UUID foreign = Ids.newId();
+        assertThatThrownBy(() -> write(other, () -> recordStore.insert(List.of(new RecordRow(foreign, other,
+                chain.versionId(), 0, 1, "spell", new byte[] {1}, null, new byte[] {1}, List.of(passageOnThree),
+                Instant.now().truncatedTo(ChronoUnit.MICROS)))))).isInstanceOf(RuntimeException.class);
+        assertThat(jdbc.sql("select count(*) from record where id = ?").param(foreign).query(Long.class).single())
+                .isZero();
+
+        // Not accepted: the records tab counts nothing yet.
+        assertThat(spellCount(owner, system)).isZero();
+
+        // Reprocess: the records and their links go before the passages, in the reprocess's transaction.
+        as(owner, () -> actions.act(chain.materialId(), "reprocess"));
+        assertThat(count("record", chain.versionId())).isZero();
+        assertThat(jdbc.sql("select count(*) from record_passage where record_id = ?").param(recordId).query(Long.class)
+                .single()).isZero();
+        assertThat(jdbc.sql("select count(*) from ingestion_step where version_id = ? and records_unread")
+                .param(chain.versionId()).query(Long.class).single()).isZero();
+        JobClaims.Claim reread = claimOffered(chain);
+        layoutReport(chain, reread, 2, 2, List.of(), List.of(2));
+        recordsOf(chain, "Shield");
+        assertThat(count("record", chain.versionId())).isEqualTo(1);
+
+        // Accepted: the records of its ready version count under their core type.
+        as(owner, () -> actions.act(chain.materialId(), "accept"));
+        assertThat(spellCount(owner, system)).isEqualTo(1);
+
+        // A version's removal (a replacement's discard) takes its records with it, before its passages. The accept's
+        // index changes would hold the ingestion lane.
+        freeTheIngestionLane();
+        Chain replacement = completed(owner, pdf(MIB), new Uploads.Details(null, null, null, null,
+                chain.materialId().toString()));
+        reviewedWithRecords(replacement);
+        assertThat(count("record", replacement.versionId())).isEqualTo(1);
+        as(owner, () -> actions.act(replacement.materialId(), "discard"));
+        assertThat(count("record", replacement.versionId())).isZero();
+        assertThat(count("passage", replacement.versionId())).isZero();
+        assertThat(spellCount(owner, system)).isEqualTo(1);
+    }
+
+    @Test
+    void aRestartRemovesTheVersionsRecordsAndTheirLinksBeforeItsPassagesOnPostgres() throws Exception {
+        Chain chain = completed(pdf(MIB));
+        JobClaims.Claim clean = claims.claim(chain.jobId());
+        JobFiles.Stored original = store(chain, clean, pdf(4000));
+        JobFiles.Stored batch = store(chain, clean, pdf(3000));
+        claims.report(chain.jobId(), clean.claimId(), clean.grant(), "done", null, null, JSON.readTree(
+                "{\"pipelineVersion\":\"5\",\"pageTotal\":3,\"original\":{\"fileId\":\"" + original.fileId()
+                        + "\"},\"batches\":[{\"fileId\":\"" + batch.fileId() + "\",\"firstPage\":1,\"lastPage\":3}],"
+                        + "\"next\":[" + layoutStep(1, 3, batch.fileId()) + ",{\"stage\":\"passages\",\"firstPage\":1,"
+                        + "\"lastPage\":3,\"input\":\"texts\"}]}"));
+        layoutReport(chain, claimOffered(chain), 1, 3, List.of(), List.of(1, 2, 3));
+        JobClaims.Claim passages = claimOffered(chain);
+        claims.report(passages.jobId(), passages.claimId(), passages.grant(), "done", null, null,
+                JSON.readTree(passagesReport("Texto", "Capítulo", "Seção").replace("\"pipelineVersion\":\"4\"",
+                        "\"pipelineVersion\":\"5\"").replace("\"next\":[]", "\"next\":[{\"stage\":\"records\","
+                        + "\"firstPage\":1,\"lastPage\":1,\"input\":\"passages\"},{\"stage\":\"records\","
+                        + "\"firstPage\":2,\"lastPage\":3,\"input\":\"passages\"}]")));
+        UUID page1 = jdbc.sql("select id from passage where version_id = ? and page = 1").param(chain.versionId())
+                .query(UUID.class).single();
+        JobClaims.Claim first = claimOfferedWithModel(chain);
+        assertThat(first.input().path("firstPage").asInt()).isEqualTo(1);
+        claims.report(first.jobId(), first.claimId(), first.grant(), "done", null, null, JSON.readTree(
+                "{\"pipelineVersion\":\"5\",\"records\":[{\"type\":\"rule\",\"name\":\"Agarrar\",\"fields\":[],"
+                        + "\"passageIds\":[\"" + page1 + "\"]}],\"next\":[]}"));
+        assertThat(count("record", chain.versionId())).isEqualTo(1);
+        UUID recordId = jdbc.sql("select id from record where version_id = ?").param(chain.versionId())
+                .query(UUID.class).single();
+
+        // The other records step reports under another pipeline: the chain restarts from the stored original.
+        JobClaims.Claim second = claimOfferedWithModel(chain);
+        claims.report(second.jobId(), second.claimId(), second.grant(), "done", null, null, JSON.readTree(
+                "{\"pipelineVersion\":\"6\",\"records\":[],\"next\":[]}"));
+
+        assertThat(count("record", chain.versionId())).isZero();
+        assertThat(jdbc.sql("select count(*) from record_passage where record_id = ?").param(recordId).query(Long.class)
+                .single()).isZero();
+        assertThat(count("passage", chain.versionId())).isZero();
+        assertThat(state(chain.versionId())).isEqualTo("processing");
+        assertThat(jdbc.sql("select s.stage, s.input_file_id, j.state from ingestion_step s join job j on j.id = s.job_id"
+                + " where s.version_id = ? and s.ended_at is null").param(chain.versionId()).query().singleRow())
+                .containsEntry("stage", "clean").containsEntry("input_file_id", original.fileId())
+                .containsEntry("state", "offered");
+    }
+
+    /** The version's step job that is offered, claimed stating the provider a records step's model needs. */
+    private JobClaims.Claim claimOfferedWithModel(Chain chain) {
+        UUID job = jdbc.sql("select s.job_id from ingestion_step s join job j on j.id = s.job_id"
+                + " where s.version_id = ? and j.state = 'offered'").param(chain.versionId()).query(UUID.class).single();
+        return modelClaim(job);
+    }
+
+    /** A replacement read to review with a passage on each of its 3 pages and one spell record from page 3. */
+    private void reviewedWithRecords(Chain chain) throws Exception {
+        JobClaims.Claim clean = claims.claim(chain.jobId());
+        JobFiles.Stored original = store(chain, clean, pdf(4000));
+        JobFiles.Stored batch = store(chain, clean, pdf(3000));
+        claims.report(chain.jobId(), clean.claimId(), clean.grant(), "done", null, null, JSON.readTree(
+                "{\"pipelineVersion\":\"5\",\"pageTotal\":3,\"original\":{\"fileId\":\"" + original.fileId()
+                        + "\"},\"batches\":[{\"fileId\":\"" + batch.fileId() + "\",\"firstPage\":1,\"lastPage\":3}],"
+                        + "\"next\":[" + layoutStep(1, 3, batch.fileId()) + ",{\"stage\":\"passages\",\"firstPage\":1,"
+                        + "\"lastPage\":3,\"input\":\"texts\"}]}"));
+        layoutReport(chain, claimOffered(chain), 1, 3, List.of(), List.of(1, 2, 3));
+        recordsOf(chain, "Bless");
+    }
+
+    /**
+     * The offered passages step reports passages on pages 1 and 3 and a records step over the three pages, which is
+     * claimed stating the provider and reports one spell named {@code name} from page 3, with one call's usage.
+     */
+    private void recordsOf(Chain chain, String name) throws Exception {
+        JobClaims.Claim passages = claimOffered(chain);
+        claims.report(passages.jobId(), passages.claimId(), passages.grant(), "done", null, null,
+                JSON.readTree(passagesReport("Texto", "Capítulo", "Seção").replace("\"pipelineVersion\":\"4\"",
+                        "\"pipelineVersion\":\"5\"").replace("\"next\":[]", "\"next\":[{\"stage\":\"records\","
+                        + "\"firstPage\":1,\"lastPage\":3,\"input\":\"passages\"}]")));
+        UUID job = jdbc.sql("select s.job_id from ingestion_step s join job j on j.id = s.job_id"
+                + " where s.version_id = ? and j.state = 'offered'").param(chain.versionId()).query(UUID.class).single();
+        JobClaims.Claim records = modelClaim(job);
+        assertThat(records.model().provider()).isEqualTo("azure-openai");
+        assertThat(records.input().path("recordTypes").toString()).isEqualTo("[\"rule\",\"spell\",\"item\"]");
+        UUID page3 = jdbc.sql("select id from passage where version_id = ? and page = 3").param(chain.versionId())
+                .query(UUID.class).single();
+        claims.report(job, records.claimId(), records.grant(), "done", null, null, JSON.readTree(
+                "{\"pipelineVersion\":\"5\",\"records\":[{\"type\":\"spell\",\"name\":\"" + name + "\",\"fields\":"
+                        + "[{\"name\":\"School\",\"value\":\"Evocation\"}],\"passageIds\":[\"" + page3 + "\"]}],"
+                        + "\"next\":[]}"), List.of(new CallUsage(Ids.newId(), null, 900, 0, 0, 120, 0, false)));
+        assertThat(state(chain.versionId())).isEqualTo("needs_review");
+    }
+
+    private long count(String table, UUID versionId) {
+        return jdbc.sql("select count(*) from " + table + " where version_id = ?").param(versionId).query(Long.class)
+                .single();
+    }
+
+    /** The records tab's count of the system's spell type. */
+    private long spellCount(UUID owner, UUID system) throws Exception {
+        return as(owner, () -> ontology.recordTypes(system, 0, 8)).orElseThrow().items().stream()
+                .filter(type -> "spell".equals(type.core())).findFirst().orElseThrow().records();
+    }
+
+    // --- Story 4.4 (part A): ontology proposals on Postgres
+
+    @Autowired
+    private io.github.gmshield.knowledge.service.Proposals proposals;
+    @Autowired
+    private io.github.gmshield.knowledge.service.Terms terms;
+    @Autowired
+    private io.github.gmshield.library.service.SystemDeletion systemDeletion;
+
+    @Test
+    void proposalsAreStoredEncryptedShareTheSystemsNameSpaceAndGoWithTheirVersionAndMaterialOnPostgres()
+            throws Exception {
+        UUID owner = TestAccounts.ordinary(accounts);
+        write(owner, () -> TestLibraries.starter(library, Language.EN));
+        UUID system = jdbc.sql("select id from system where owner_id = ?").param(owner).query(UUID.class).single();
+        Chain chain = completed(owner, pdf(MIB), new Uploads.Details(null, null, null, List.of(system.toString())));
+        JobClaims.Claim clean = claims.claim(chain.jobId());
+        JobFiles.Stored original = store(chain, clean, pdf(4000));
+        JobFiles.Stored batch = store(chain, clean, pdf(3000));
+        claims.report(chain.jobId(), clean.claimId(), clean.grant(), "done", null, null, JSON.readTree(
+                "{\"pipelineVersion\":\"5\",\"pageTotal\":3,\"original\":{\"fileId\":\"" + original.fileId()
+                        + "\"},\"batches\":[{\"fileId\":\"" + batch.fileId() + "\",\"firstPage\":1,\"lastPage\":3}],"
+                        + "\"next\":[" + layoutStep(1, 3, batch.fileId()) + ",{\"stage\":\"passages\",\"firstPage\":1,"
+                        + "\"lastPage\":3,\"input\":\"texts\"}]}"));
+        layoutReport(chain, claimOffered(chain), 1, 3, List.of(), List.of(1, 2, 3));
+        JobClaims.Claim passages = claimOffered(chain);
+        claims.report(passages.jobId(), passages.claimId(), passages.grant(), "done", null, null,
+                JSON.readTree(passagesReport("Talentos são habilidades. Pontos de Vida (PV): medem a saúde", "Regras",
+                        "Talentos").replace("\"pipelineVersion\":\"4\"", "\"pipelineVersion\":\"5\"")
+                        .replace("\"next\":[]", "\"next\":[{\"stage\":\"records\",\"firstPage\":1,\"lastPage\":3,"
+                                + "\"input\":\"passages\"}]")));
+        UUID page3 = passageOn(chain, 3);
+        UUID job = jdbc.sql("select s.job_id from ingestion_step s join job j on j.id = s.job_id"
+                + " where s.version_id = ? and j.state = 'offered'").param(chain.versionId()).query(UUID.class).single();
+        JobClaims.Claim records = modelClaim(job);
+        claims.report(job, records.claimId(), records.grant(), "done", null, null, JSON.readTree(
+                "{\"pipelineVersion\":\"5\",\"records\":[],\"proposals\":[" + String.join(",",
+                        pgProposal("record_type", "Talento", "", page3, "Talentos são"),
+                        pgProposal("record_type", "Habilidade", "", page3, "habilidades"),
+                        pgProposal("term", "Pontos de Vida", "Pontos de Vida (PV): medem a saúde", page3, "PV"),
+                        pgProposal("term", "PV", "Pontos de Vida (PV)", page3, "(PV)")) + "],\"next\":[]}"));
+        assertThat(state(chain.versionId())).isEqualTo("needs_review");
+
+        // Encrypted on PostgreSQL: name, definition and examples hold vault ciphertexts, bound to the proposal.
+        List<Map<String, Object>> rows = jdbc.sql("select id, owner_id, system_id, material_id, version_id, kind, name,"
+                + " definition, examples, state from proposal where material_id = ? order by id")
+                .param(chain.materialId()).query().listOfRows();
+        assertThat(rows).hasSize(4).allSatisfy(row -> assertThat(row).containsEntry("owner_id", owner)
+                .containsEntry("system_id", system).containsEntry("version_id", chain.versionId())
+                .containsEntry("state", "pending"));
+        for (Map<String, Object> row : rows) {
+            for (String column : List.of("name", "definition", "examples")) {
+                byte[] stored = (byte[]) row.get(column);
+                if (stored != null) {
+                    assertThat(new String(stored, StandardCharsets.ISO_8859_1)).doesNotContain("Talento")
+                            .doesNotContain("Pontos").doesNotContain("PV").doesNotContain("habilidades");
+                }
+            }
+        }
+        UUID talent = rows.getFirst().get("id") instanceof UUID id ? id : null;
+        assertThat(vault.decryptText(new Binding("proposal", "name", talent, owner), (byte[]) rows.getFirst()
+                .get("name"))).isEqualTo("Talento");
+        // The table refuses a second proposal of the same name for the same system and material.
+        assertThatThrownBy(() -> jdbc.sql("insert into proposal (id, owner_id, system_id, material_id, kind, name,"
+                + " name_fingerprint, examples, state, created_at) select ?, owner_id, system_id, material_id, kind,"
+                + " name, name_fingerprint, examples, 'pending', now() from proposal where id = ?")
+                .params(Ids.newId(), talent).update()).isInstanceOf(DataIntegrityViolationException.class);
+
+        // Approved: a record type with its key and origin, a term; one name space for both.
+        UUID skill = (UUID) rows.get(1).get("id");
+        UUID hp = (UUID) rows.get(2).get("id");
+        UUID pv = (UUID) rows.get(3).get("id");
+        UUID type = as(owner, () -> proposals.approve(talent, 0, "Feat")).orElseThrow().resultId();
+        assertThat(jdbc.sql("select key, proposal_id, core from record_type where id = ?").param(type).query()
+                .singleRow()).containsEntry("key", "feat").containsEntry("proposal_id", talent)
+                .containsEntry("core", null);
+        UUID term = as(owner, () -> proposals.approve(hp, 0, null)).orElseThrow().resultId();
+        Map<String, Object> termRow = jdbc.sql("select name, definition, proposal_id from term where id = ?").param(term)
+                .query().singleRow();
+        assertThat(termRow).containsEntry("proposal_id", hp);
+        assertThat(new String((byte[]) termRow.get("name"), StandardCharsets.ISO_8859_1)
+                + new String((byte[]) termRow.get("definition"), StandardCharsets.ISO_8859_1))
+                .doesNotContain("Pontos").doesNotContain("saúde");
+        for (String taken : List.of("FEAT", "pontos de vida", "Spell", "Magia")) {
+            assertThat(messages(org.assertj.core.api.Assertions.catchThrowable(() -> as(owner,
+                    () -> proposals.approve(skill, 0, taken))))).as(taken).contains("ontology.name_taken");
+        }
+        as(owner, () -> proposals.merge(pv, 0, term));
+        assertThat(jdbc.sql("select count(*) from term_alias where term_id = ? and proposal_id = ?").params(term, pv)
+                .query(Long.class).single()).isOne();
+        assertThat(as(owner, () -> terms.terms(system, 0, 50)).orElseThrow().items().getFirst().aliases())
+                .containsExactly("PV");
+        // Another owner reads and decides nothing.
+        UUID other = Ids.newId();
+        assertThat(as(other, () -> proposals.ofSystem(system, 0, 50))).isEmpty();
+        assertThat(as(other, () -> proposals.reject(skill, 0))).isEmpty();
+
+        // A discard: the pending proposal goes, the decided ones stay without their version.
+        as(owner, () -> actions.act(chain.materialId(), "discard"));
+        assertThat(jdbc.sql("select count(*) from proposal where id = ?").param(skill).query(Long.class).single())
+                .isZero();
+        assertThat(jdbc.sql("select count(*) from proposal where material_id = ? and version_id is null")
+                .param(chain.materialId()).query(Long.class).single()).isEqualTo(3);
+
+        // The material's deletion: only the approved ones stay, without it; the alias stays, without its proposal.
+        freeTheIngestionLane();
+        assertThat(as(owner, () -> systemDeletion.deleteMaterial(chain.materialId()))).isTrue();
+        UUID deletionId = jdbc.sql("select id from deletion where target_id = ?").param(chain.materialId())
+                .query(UUID.class).single();
+        assertThat(systemDeletion.run(owner, deletionId)).isTrue();
+        assertThat(jdbc.sql("select count(*) from material where id = ?").param(chain.materialId()).query(Long.class)
+                .single()).isZero();
+        assertThat(jdbc.sql("select id from proposal where system_id = ? and material_id is null order by id")
+                .param(system).query(UUID.class).list()).containsExactly(talent, hp);
+        assertThat(jdbc.sql("select proposal_id from term_alias where term_id = ?").param(term).query()
+                .singleRow()).containsEntry("proposal_id", null);
+        assertThat(as(owner, () -> ontology.recordType(type)).orElseThrow().origin())
+                .isEqualTo(new Ontology.Origin(talent, null, null));
+    }
+
+    private static String pgProposal(String kind, String name, String definition, UUID passage, String quote) {
+        return "{\"kind\":\"" + kind + "\",\"name\":\"" + name + "\",\"definition\":\"" + definition
+                + "\",\"examples\":[{\"passageId\":\"" + passage + "\",\"quote\":\"" + quote + "\"}]}";
+    }
+
+    // --- Story 4.3: a system's records on Postgres
+
+    @Autowired
+    private Records systemRecords;
+
+    @Test
+    void aSystemsRecordsAreListedByNameFromItsReadyVersionsOnlyAndOneOpensWithItsReferencesGroupedOnPostgres()
+            throws Exception {
+        UUID owner = TestAccounts.ordinary(accounts);
+        write(owner, () -> TestLibraries.starter(library, Language.EN));
+        UUID system = jdbc.sql("select id from system where owner_id = ?").param(owner).query(UUID.class).single();
+        UUID campaign = jdbc.sql("select id from campaign where owner_id = ?").param(owner).query(UUID.class).single();
+        Uploads.Details toSystem = new Uploads.Details(null, null, null, List.of(system.toString()));
+
+        // A material of the system, with two more passages on page 2 under one section path.
+        Chain book = reviewed(completed(owner, pdf(MIB), toSystem), 4, List.of());
+        UUID p1 = passageOn(book, 1);
+        UUID p3 = passageOn(book, 3);
+        UUID twoA = Ids.newId();
+        UUID twoB = Ids.newId();
+        Instant now = Instant.now().truncatedTo(ChronoUnit.MICROS);
+        write(owner, () -> store.insertPassages(List.of(passageRow(book, twoA, 2, 2, now),
+                passageRow(book, twoB, 3, 2, now))));
+        write(owner, () -> extracted.replaceRange(book.versionId(), 1, 4, List.of(
+                new ExtractedRecords.Extracted("spell", "bola de fogo", List.of(new ExtractedRecords.Field("Nível",
+                        "3"), new ExtractedRecords.Field("Alcance", "45 m")), List.of(p3, twoA, p1, twoB), 1),
+                new ExtractedRecords.Extracted("spell", "Ácido", List.of(), List.of(p1), 1),
+                new ExtractedRecords.Extracted("spell", "Bola de Fogo", List.of(), List.of(p3), 3),
+                new ExtractedRecords.Extracted("item", "Corda", List.of(), List.of(p1), 1))));
+        accepted(book);
+        // A material of the system's campaign: the type filter spans both versions.
+        Chain campaignBook = reviewed(completed(owner, pdf(MIB), new Uploads.Details(null, null, campaign.toString(),
+                (List<String>) null)), 4, List.of());
+        write(owner, () -> extracted.replaceRange(campaignBook.versionId(), 1, 4, List.of(
+                new ExtractedRecords.Extracted("spell", "Zarabatana", List.of(), List.of(passageOn(campaignBook, 3)),
+                        3),
+                new ExtractedRecords.Extracted("spell", "abelha", List.of(), List.of(passageOn(campaignBook, 1)),
+                        1))));
+        accepted(campaignBook);
+        // A material accepted, then replaced by a version accepted too: the first is superseded.
+        Chain old = reviewed(completed(owner, pdf(MIB), toSystem), 4, List.of());
+        write(owner, () -> extracted.replaceRange(old.versionId(), 1, 4, List.of(new ExtractedRecords.Extracted(
+                "spell", "Antiga", List.of(), List.of(passageOn(old, 1)), 1))));
+        accepted(old);
+        Chain renewed = reviewed(completed(owner, pdf(MIB), new Uploads.Details(null, null, null, null,
+                old.materialId().toString())), 4, List.of());
+        write(owner, () -> extracted.replaceRange(renewed.versionId(), 1, 4, List.of(new ExtractedRecords.Extracted(
+                "spell", "Renovada", List.of(), List.of(passageOn(renewed, 1)), 1))));
+        accepted(renewed);
+        assertThat(state(old.versionId())).isEqualTo("superseded");
+        // A version that still needs review.
+        Chain pending = reviewed(completed(owner, pdf(MIB), toSystem), 4, List.of());
+        write(owner, () -> extracted.replaceRange(pending.versionId(), 1, 4, List.of(new ExtractedRecords.Extracted(
+                "spell", "Pendente", List.of(), List.of(passageOn(pending, 1)), 1))));
+        UUID spell = as(owner, () -> ontology.recordTypes(system, 0, 8)).orElseThrow().items().stream()
+                .filter(type -> "spell".equals(type.core())).findFirst().orElseThrow().id();
+
+        Records.SummaryPage all = as(owner, () -> systemRecords.records(spell, 0, 50)).orElseThrow();
+
+        assertThat(all.total()).isEqualTo(6);
+        assertThat(all.items()).extracting(Records.Summary::name).containsExactly("abelha", "Ácido",
+                all.items().get(2).name(), all.items().get(3).name(), "Renovada", "Zarabatana");
+        assertThat(all.items().subList(2, 4)).extracting(Records.Summary::name)
+                .containsExactlyInAnyOrder("bola de fogo", "Bola de Fogo");
+        assertThat(all.items().subList(2, 4)).extracting(Records.Summary::id).isSorted();
+        assertThat(all.items()).allSatisfy(item -> assertThat(item.materialName()).isEqualTo("Livro.pdf"));
+        assertThat(all.items()).extracting(Records.Summary::page).containsExactly(1, 1,
+                all.items().get(2).page(), all.items().get(3).page(), 1, 3);
+        Records.SummaryPage paged = as(owner, () -> systemRecords.records(spell, 2, 2)).orElseThrow();
+        assertThat(paged.total()).isEqualTo(6);
+        assertThat(paged.items()).isEqualTo(all.items().subList(2, 4));
+        assertThat(as(owner, () -> systemRecords.records(spell, 5, 2)).orElseThrow().items())
+                .extracting(Records.Summary::name).containsExactly("Zarabatana");
+        // Another owner reads none of it.
+        assertThat(as(Ids.newId(), () -> systemRecords.records(spell, 0, 50))).isEmpty();
+
+        // One record: its fields in stored order, one reference per (version, section path, page), in page order.
+        UUID bola = jdbc.sql("select id from record where version_id = ? and ordinal = 0").param(book.versionId())
+                .query(UUID.class).single();
+        Records.Detail detail = as(owner, () -> systemRecords.record(system, bola)).orElseThrow();
+        assertThat(detail.name()).isEqualTo("bola de fogo");
+        assertThat(detail.recordType().id()).isEqualTo(spell);
+        assertThat(detail.recordType().core()).isEqualTo("spell");
+        assertThat(detail.fields()).extracting(Records.Field::name, Records.Field::value)
+                .containsExactly(tuple("Nível", "3"), tuple("Alcance", "45 m"));
+        assertThat(detail.references()).extracting(Records.Reference::page, Records.Reference::sectionPath)
+                .containsExactly(tuple(1, List.of("Capítulo")), tuple(2, List.of("A")),
+                        tuple(3, List.of("Capítulo", "Seção")));
+        // Each carries the record's passages at its place: both of page 2's under one reference, ordered by id.
+        assertThat(detail.references()).extracting(Records.Reference::passageIds).containsExactly(List.of(p1),
+                Stream.of(twoA, twoB).sorted().toList(), List.of(p3));
+        assertThat(detail.references()).allSatisfy(reference -> {
+            assertThat(reference.versionId()).isEqualTo(book.versionId());
+            assertThat(reference.materialName()).isEqualTo("Livro.pdf");
+        });
+        // Its version's pages, every one of them, with their pictures.
+        assertThat(as(owner, () -> systemRecords.page(system, bola, 4)).orElseThrow().pageTotal()).isEqualTo(4);
+        assertThat(as(owner, () -> systemRecords.picture(system, bola, 2))).isPresent();
+        assertThat(as(owner, () -> systemRecords.page(system, bola, 5))).isEmpty();
+
+        // Hidden: a superseded version's record, a pending one's, another system's view, another owner.
+        UUID antiga = jdbc.sql("select id from record where version_id = ?").param(old.versionId()).query(UUID.class)
+                .single();
+        UUID pendente = jdbc.sql("select id from record where version_id = ?").param(pending.versionId())
+                .query(UUID.class).single();
+        UUID otherSystem = as(owner, () -> library.createSystem(new Library.SystemFields("Outro", null, null))).id();
+        assertThat(as(owner, () -> systemRecords.record(system, antiga))).isEmpty();
+        assertThat(as(owner, () -> systemRecords.page(system, antiga, 1))).isEmpty();
+        assertThat(as(owner, () -> systemRecords.record(system, pendente))).isEmpty();
+        assertThat(as(owner, () -> systemRecords.record(otherSystem, bola))).isEmpty();
+        assertThat(as(Ids.newId(), () -> systemRecords.record(system, bola))).isEmpty();
+        assertThat(as(owner, () -> systemRecords.record(system, Ids.newId()))).isEmpty();
+        freeTheIngestionLane();
+    }
+
+    // --- Story 4.3 part B: records in a campaign's search on Postgres
+
+    @Autowired
+    private Scopes scopes;
+    @Autowired
+    private CampaignScopes campaignScopes;
+    @Autowired
+    private Searches searches;
+    @Autowired
+    private SearchStore searchStore;
+
+    @Test
+    void aRecordsNameFingerprintFindsItsExactNameWithinTheScopeAndASearchStoresAndReadsRecordResultsOnPostgres()
+            throws Exception {
+        UUID owner = TestAccounts.ordinary(accounts);
+        write(owner, () -> TestLibraries.starter(library, Language.EN));
+        UUID system = jdbc.sql("select id from system where owner_id = ?").param(owner).query(UUID.class).single();
+        UUID campaign = jdbc.sql("select id from campaign where owner_id = ?").param(owner).query(UUID.class).single();
+        Uploads.Details toSystem = new Uploads.Details(null, null, null, List.of(system.toString()));
+        Chain book = reviewed(completed(owner, pdf(MIB), toSystem), 4, List.of());
+        write(owner, () -> extracted.replaceRange(book.versionId(), 1, 4, List.of(
+                new ExtractedRecords.Extracted("item", "Vorpal Sword", List.of(), List.of(passageOn(book, 3)), 3),
+                new ExtractedRecords.Extracted("spell", "  VORPAL sword", List.of(), List.of(passageOn(book, 1)), 1),
+                new ExtractedRecords.Extracted("item", "Espada Curta", List.of(), List.of(passageOn(book, 1)), 1))));
+        accepted(book);
+        Chain off = reviewed(completed(owner, pdf(MIB), toSystem), 4, List.of());
+        write(owner, () -> extracted.replaceRange(off.versionId(), 1, 4, List.of(new ExtractedRecords.Extracted(
+                "item", "Vorpal Sword", List.of(), List.of(passageOn(off, 1)), 1))));
+        accepted(off);
+        Chain review = reviewed(completed(owner, pdf(MIB), toSystem), 4, List.of());
+        write(owner, () -> extracted.replaceRange(review.versionId(), 1, 4, List.of(new ExtractedRecords.Extracted(
+                "item", "Vorpal Sword", List.of(), List.of(passageOn(review, 1)), 1))));
+        UUID item = jdbc.sql("select id from record where version_id = ? and ordinal = 0").param(book.versionId())
+                .query(UUID.class).single();
+        UUID spell = jdbc.sql("select id from record where version_id = ? and ordinal = 1").param(book.versionId())
+                .query(UUID.class).single();
+        UUID sword = jdbc.sql("select id from record where version_id = ? and ordinal = 2").param(book.versionId())
+                .query(UUID.class).single();
+
+        // V37: the fingerprint is the vault's of the name's unique form, never the name, and is set on every record.
+        byte[] stored = jdbc.sql("select name_fingerprint from record where id = ?").param(item).query(byte[].class)
+                .single();
+        assertThat(stored).isEqualTo(vault.fingerprint("record", "name", Library.uniqueForm("Vorpal Sword")))
+                .isEqualTo(jdbc.sql("select name_fingerprint from record where id = ?").param(spell)
+                        .query(byte[].class).single());
+        assertThat(new String(stored, StandardCharsets.ISO_8859_1)).doesNotContainIgnoringCase("vorpal");
+        assertThat(jdbc.sql("select count(*) from record where name_fingerprint is null and owner_id = ?")
+                .param(owner).query(Long.class).single()).isZero();
+
+        // The exact name: case and surrounding space aside, of the scope's ready versions only, by type when asked.
+        ScopeSettings withoutOff = new ScopeSettings(true, true, false, false, java.util.Set.of(off.materialId()));
+        ResolvedScope scope = as(owner, () -> scopes.resolveSources(campaign, withoutOff));
+        assertThat(as(owner, () -> scopes.namedRecords(scope, " vorpal SWORD ", null, List.of())))
+                .extracting(ScopedRecord::recordId).containsExactlyInAnyOrder(item, spell);
+        List<ScopedRecord> items = as(owner, () -> scopes.namedRecords(scope, "Vorpal Sword", "item", List.of()));
+        assertThat(items).extracting(ScopedRecord::recordId).containsExactly(item);
+        assertThat(items.getFirst().page()).isEqualTo(3);
+        assertThat(items.getFirst().passageIds()).containsExactly(passageOn(book, 3));
+        assertThat(items.getFirst().name()).isEqualTo("Vorpal Sword");
+        assertThat(items.getFirst().tier()).isEqualTo(Tier.SYSTEM);
+        // With the material switched on, its record joins; a version that needs review never does.
+        ResolvedScope everything = as(owner, () -> scopes.resolveSources(campaign, ScopeSettings.STARTING));
+        assertThat(as(owner, () -> scopes.namedRecords(everything, "Vorpal Sword", "item", List.of())))
+                .extracting(ScopedRecord::versionId).containsExactlyInAnyOrder(book.versionId(), off.versionId());
+        assertThat(as(owner, () -> scopes.records(everything, List.of(item, sword, Ids.newId()))))
+                .extracting(ScopedRecord::recordId).containsExactly(item, sword);
+        UUID reviewing = jdbc.sql("select id from record where version_id = ?").param(review.versionId())
+                .query(UUID.class).single();
+        assertThat(as(owner, () -> scopes.records(everything, List.of(reviewing)))).isEmpty();
+
+        // A search with a record-type filter stores it; its record results are stored by id and read back named.
+        UUID searchId = as(owner, () -> searches.create(campaign, "Vorpal Sword", null, null, "item"));
+        assertThat(jdbc.sql("select record_type from search where id = ?").param(searchId).query(String.class)
+                .single()).isEqualTo("item");
+        write(owner, () -> {
+            searchStore.insertResults(List.of(
+                    new SearchResultRow(Ids.newId(), owner, searchId, 1, null, item, book.versionId(), "system"),
+                    new SearchResultRow(Ids.newId(), owner, searchId, 2, null, sword, book.versionId(), "system")));
+            searchStore.endSearch(searchId, "done", null);
+        });
+        Searches.Found found = as(owner, () -> searches.find(searchId)).orElseThrow();
+        assertThat(found.recordType()).isEqualTo("item");
+        assertThat(found.results()).extracting(Searches.Result::kind, Searches.Result::recordId,
+                Searches.Result::name, Searches.Result::recordType)
+                .containsExactly(tuple("record", item, "Vorpal Sword", "item"),
+                        tuple("record", sword, "Espada Curta", "item"));
+        // V37's checks: a result is a passage or a record, never both or neither, and a record once per search; a
+        // record type is a core key.
+        assertThatThrownBy(() -> jdbc.sql("insert into search_result (id, owner_id, search_id, rank, passage_id,"
+                + " record_id, version_id, tier) values (?, ?, ?, 3, null, null, ?, 'system')")
+                .params(Ids.newId(), owner, searchId, book.versionId()).update()).isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> jdbc.sql("insert into search_result (id, owner_id, search_id, rank, passage_id,"
+                + " record_id, version_id, tier) values (?, ?, ?, 3, ?, ?, ?, 'system')")
+                .params(Ids.newId(), owner, searchId, passageOn(book, 1), item, book.versionId()).update())
+                .isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> jdbc.sql("insert into search_result (id, owner_id, search_id, rank, passage_id,"
+                + " record_id, version_id, tier) values (?, ?, ?, 3, null, ?, ?, 'system')")
+                .params(Ids.newId(), owner, searchId, item, book.versionId()).update())
+                .isInstanceOf(RuntimeException.class);
+        assertThatThrownBy(() -> jdbc.sql("update search set record_type = 'Dragon' where id = ?").param(searchId)
+                .update()).isInstanceOf(RuntimeException.class);
+
+        // The record as the campaign shows it: in the scope, with the campaign's system's type; switched off, not.
+        Records.Detail detail = as(owner, () -> systemRecords.inCampaign(campaign, item)).orElseThrow();
+        assertThat(detail.name()).isEqualTo("Vorpal Sword");
+        assertThat(detail.recordType().core()).isEqualTo("item");
+        assertThat(detail.references()).extracting(Records.Reference::page).containsExactly(3);
+        assertThat(as(owner, () -> systemRecords.inCampaign(campaign, reviewing))).isEmpty();
+        assertThat(as(Ids.newId(), () -> systemRecords.inCampaign(campaign, item))).isEmpty();
+        UUID offRecord = jdbc.sql("select id from record where version_id = ?").param(off.versionId())
+                .query(UUID.class).single();
+        assertThat(as(owner, () -> systemRecords.inCampaign(campaign, offRecord))).isPresent();
+        as(owner, () -> campaignScopes.change(campaign, new CampaignScopes.Change(0, true, true, false, false,
+                List.of(off.materialId())))).orElseThrow();
+        assertThat(as(owner, () -> systemRecords.inCampaign(campaign, offRecord))).isEmpty();
+        freeTheIngestionLane();
+    }
+
+    /** The chain's version accepted; its index changes would hold the ingestion lane. */
+    private void accepted(Chain chain) throws Exception {
+        as(chain.owner(), () -> actions.act(chain.materialId(), "accept"));
+        assertThat(state(chain.versionId())).isEqualTo("ready");
+        freeTheIngestionLane();
+    }
+
+    private UUID passageOn(Chain chain, int page) {
+        return jdbc.sql("select id from passage where version_id = ? and page = ? order by ordinal limit 1")
+                .params(chain.versionId(), page).query(UUID.class).single();
+    }
+
     // --- helpers
 
     private Chain completed(byte[] content) throws Exception {
-        return completed(Ids.newId(), content, Uploads.Details.NONE);
+        return completed(TestAccounts.ordinary(accounts), content, Uploads.Details.NONE);
     }
 
     /** A completed PDF of {@code owner}, with these details (Story 3.4: a replacement names its material). */
@@ -1499,5 +2391,12 @@ class IngestionIntegrationTest {
             content[i] = (byte) (i * 7 + (i >>> 9));
         }
         return content;
+    }
+
+    /** A claim of a job that calls a model: its owner needs an account, whose tier picks the model (Story 9.2). */
+    private JobClaims.Claim modelClaim(UUID jobId) {
+        TestAccounts.ordinary(accounts, jdbc.sql("select owner_id from job where id = ?").param(jobId)
+                .query(UUID.class).single());
+        return claims.claim(jobId, null, List.of("azure-openai"));
     }
 }

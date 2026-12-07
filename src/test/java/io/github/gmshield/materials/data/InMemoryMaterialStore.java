@@ -24,6 +24,8 @@ public class InMemoryMaterialStore implements MaterialStore {
 
     public final Map<UUID, MaterialRow> materials = new ConcurrentHashMap<>();
     public final Map<UUID, VersionRow> versions = new ConcurrentHashMap<>();
+    /** {@code material_version.reprocessed_from} (Story 4.5), by version. */
+    public final Map<UUID, UUID> reprocessedLinks = new ConcurrentHashMap<>();
     public final Map<UUID, MaterialSystemRow> systems = new ConcurrentHashMap<>();
     /** {@code ingestion_step} (Story 1.15). */
     public final Map<UUID, StepRow> steps = new ConcurrentHashMap<>();
@@ -58,6 +60,21 @@ public class InMemoryMaterialStore implements MaterialStore {
         }
         versions.put(row.id(), row);
         RollbackUndo.onRollback(() -> versions.remove(row.id()));
+    }
+
+    @Override
+    public synchronized void insertVersion(VersionRow row, UUID reprocessedFrom) {
+        insertVersion(row);
+        if (reprocessedFrom != null) {
+            reprocessedLinks.put(row.id(), reprocessedFrom);
+            RollbackUndo.onRollback(() -> reprocessedLinks.remove(row.id()));
+        }
+    }
+
+    @Override
+    public Optional<UUID> reprocessedFrom(UUID id) {
+        // As the table's key clears it: a link to a version deleted since reads as none.
+        return findVersion(id).map(row -> reprocessedLinks.get(row.id())).filter(versions::containsKey);
     }
 
     @Override
@@ -297,9 +314,12 @@ public class InMemoryMaterialStore implements MaterialStore {
         VersionRow version = versions.get(row.versionId());
         boolean jobTaken = row.jobId() != null && steps.values().stream().anyMatch(other -> other.ownerId().equals(owner)
                 && row.jobId().equals(other.jobId()));
-        // The table's checks: an input file or every text file, never both; only a step over every text file waits
-        // for its job.
-        boolean checked = (row.inputTexts() == (row.inputFileId() == null)) && (row.jobId() != null || row.inputTexts());
+        // The table's checks: an input file, every text file or (Story 4.2) the passages of a page range, exactly one;
+        // only a step over every text file waits for its job.
+        boolean input = row.inputPassages() ? !row.inputTexts() && row.inputFileId() == null && row.firstPage() != null
+                : row.inputTexts() == (row.inputFileId() == null);
+        boolean checked = input && (row.jobId() != null || row.inputTexts())
+                && (row.inputPassages() || !row.recordsUnread());
         if (steps.containsKey(row.id()) || jobTaken || !checked || version == null || !version.ownerId().equals(owner)) {
             throw new IllegalStateException("key or reference refused");
         }
@@ -675,6 +695,11 @@ public class InMemoryMaterialStore implements MaterialStore {
     }
 
     @Override
+    public List<PassageRow> passagesOnPages(UUID versionId, int firstPage, int lastPage) {
+        return passages(versionId).stream().filter(row -> row.page() >= firstPage && row.page() <= lastPage).toList();
+    }
+
+    @Override
     public List<PassageRow> passagesOnPage(UUID versionId, int page) {
         return passages(versionId).stream().filter(row -> row.page() == page).toList();
     }
@@ -744,6 +769,17 @@ public class InMemoryMaterialStore implements MaterialStore {
     }
 
     @Override
+    public List<VersionRow> indexedVersions() {
+        UUID owner = OwnerContext.require();
+        return versions.values().stream().filter(row -> row.ownerId().equals(owner) && indexed(row))
+                .sorted(Comparator.comparing(VersionRow::createdAt).thenComparing(VersionRow::id)).toList();
+    }
+
+    private static boolean indexed(VersionRow row) {
+        return (row.state().equals("ready") || row.state().equals("superseded")) && row.indexRecipe() != null;
+    }
+
+    @Override
     public List<VersionRow> readyOfCampaign(UUID campaignId) {
         UUID owner = OwnerContext.require();
         return readyOf(material -> material.ownerId().equals(owner) && campaignId != null
@@ -791,6 +827,12 @@ public class InMemoryMaterialStore implements MaterialStore {
     public List<UUID> staleOwners(String recipe) {
         return versions.values().stream().filter(row -> row.state().equals("ready")
                 && !recipe.equals(row.indexRecipe())).map(VersionRow::ownerId).distinct().sorted().toList();
+    }
+
+    /** The owners of every owner with a {@code ready} or {@code superseded} version that records a recipe (Story 10.6). */
+    public List<UUID> indexedOwners() {
+        return versions.values().stream().filter(InMemoryMaterialStore::indexed).map(VersionRow::ownerId).distinct()
+                .sorted().toList();
     }
 
     /** The versions of every owner whose removal is pending, by last change (Story 1.20: the removal sweep's list). */
@@ -890,6 +932,26 @@ public class InMemoryMaterialStore implements MaterialStore {
     }
 
     @Override
+    public synchronized boolean markRecordsUnread(UUID jobId) {
+        Optional<StepRow> found = findStepByJob(jobId).filter(StepRow::inputPassages);
+        found.ifPresent(before -> {
+            steps.put(before.id(), before.unread(true));
+            RollbackUndo.onRollback(() -> steps.put(before.id(), before));
+        });
+        return found.isPresent();
+    }
+
+    @Override
+    public synchronized int clearRecordsUnread(UUID versionId) {
+        List<StepRow> found = steps(versionId).stream().filter(StepRow::recordsUnread).toList();
+        for (StepRow before : found) {
+            steps.put(before.id(), before.unread(false));
+            RollbackUndo.onRollback(() -> steps.put(before.id(), before));
+        }
+        return found.size();
+    }
+
+    @Override
     public synchronized int deleteSteps(UUID versionId) {
         UUID owner = OwnerContext.require();
         List<StepRow> found = steps.values().stream().filter(step -> step.ownerId().equals(owner)
@@ -900,5 +962,20 @@ public class InMemoryMaterialStore implements MaterialStore {
             RollbackUndo.onRollback(() -> steps.put(step.id(), step));
         }
         return found.size();
+    }
+
+    @Override
+    public long storedBytes() {
+        UUID owner = OwnerContext.require();
+        return versions.values().stream().filter(row -> row.ownerId().equals(owner)
+                && !row.state().equals("uploading") && !row.state().equals("discarded") && row.sizeBytes() != null
+                && !"ingestion.password_required".equals(row.failureCode())).mapToLong(VersionRow::sizeBytes).sum();
+    }
+
+    @Override
+    public List<UUID> uploadingVersions() {
+        UUID owner = OwnerContext.require();
+        return versions.values().stream().filter(row -> row.ownerId().equals(owner) && row.state().equals("uploading"))
+                .map(VersionRow::id).toList();
     }
 }

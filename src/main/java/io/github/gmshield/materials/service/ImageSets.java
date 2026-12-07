@@ -1,5 +1,6 @@
 package io.github.gmshield.materials.service;
 
+import io.github.gmshield.limits.service.UsageLimits;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.UploadRow;
 import io.github.gmshield.materials.data.UploadStorage;
@@ -51,8 +52,11 @@ public class ImageSets {
     private final UploadStorage uploads;
     private final Vault vault;
     private final Uploads service;
+    private final UsageLimits limits;
 
-    ImageSets(MaterialStore materials, UploadStorage uploads, Vault vault, Uploads service) {
+    ImageSets(MaterialStore materials, UploadStorage uploads, Vault vault, Uploads service,
+              UsageLimits limits) {
+        this.limits = limits;
         this.materials = materials;
         this.uploads = uploads;
         this.vault = vault;
@@ -117,6 +121,8 @@ public class ImageSets {
             } else {
                 service.insertReplacement(owner, materialId, versionId, now);
             }
+            // Story 9.3: after the material's lock; the version holds nothing yet. Each photo is a file.
+            limits.checkUpload(owner, images.stream().map(Image::length).toList());
             for (int index = 0; index < images.size(); index++) {
                 UUID uploadId = Ids.newId();
                 uploads.joined().insert(member(uploadId, owner, versionId, images.get(index).length(), index + 1,
@@ -149,6 +155,8 @@ public class ImageSets {
             if (others + image.length() > Uploads.MAX_LENGTH) {
                 throw UploadProblems.setTooLarge();
             }
+            // Story 9.3: the failed image it replaces holds nothing.
+            limits.checkUpload(owner, List.of(image.length()), setId);
             if (!uploads.joined().removeFailed(at.id(), now)) {
                 throw UploadProblems.notFound();
             }

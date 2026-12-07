@@ -18,6 +18,14 @@ import java.util.UUID;
  * ready systems only; a deleting campaign is reached through its deletion's methods ({@link #markCampaignDeleting},
  * {@link #campaignDeleting}, {@link #deleteDeletingCampaign}), and through a system's deletion, which takes every
  * campaign of the system, deleting ones included.
+ *
+ * <p>From Story 6.1 a campaign has Shields ({@code shield}, V53): the methods below take a campaign id that the caller has
+ * found ready in the same transaction; they never check the campaign's state themselves. {@link #deleteShieldsOf} alone
+ * reaches the Shields of any campaign of the owner, for the deletions.
+ *
+ * <p>From Story 6.2 part B (V55) a Shield is live or deleting: every Shield read and count here sees live Shields only; a
+ * deleting one is reached through its deletion's methods ({@link #shieldDeleting}, {@link #deleteDeletingShield}) and
+ * through {@link #deleteShieldsOf}.
  */
 public interface LibraryStore {
 
@@ -89,6 +97,14 @@ public interface LibraryStore {
      * transaction, which must exist.
      */
     Optional<CampaignRow> updateCampaign(CampaignChange change);
+
+    /**
+     * Writes a change of the current owner's campaign's party (Story 7.1) and answers the row as stored, its version
+     * raised by one; empty for an unknown id, another owner's or a deleting campaign. Throws {@link LibraryConflict}
+     * ({@code STALE_VERSION}) when the row is not at {@code change.version()}; nothing is written then. Joins the
+     * caller's transaction, which must exist.
+     */
+    Optional<CampaignRow> updateCampaignParty(CampaignPartyChange change);
 
     /**
      * The current owner's campaign {@code id}, of a ready system and not archived, was chosen at {@code at} (Story 3.2):
@@ -177,4 +193,135 @@ public interface LibraryStore {
      * such campaign (a system's deletion may have taken it). Joins the caller's transaction, which must exist.
      */
     boolean deleteDeletingCampaign(UUID id);
+
+    // --- Shields (Story 6.1)
+
+    /**
+     * Stores a new Shield of the current owner's campaign; joins the caller's transaction, which must exist. Throws
+     * {@link LibraryConflict}: {@code SHIELD_NAME_TAKEN} when another Shield of the campaign has its name fingerprint,
+     * {@code UNNAMED_SHIELD_TAKEN} when it is unnamed and the campaign has an unnamed Shield already.
+     */
+    void insertShield(ShieldRow row);
+
+    /** The current owner's Shield {@code id} of the campaign {@code campaignId}; empty for any other id. */
+    Optional<ShieldRow> findShield(UUID campaignId, UUID id);
+
+    /**
+     * The current owner's Shields of the campaign {@code campaignId}, oldest first (ascending id, a UUID v7), only those
+     * whose id is above {@code after} when it is given, at most {@code limit}.
+     */
+    List<ShieldRow> shields(UUID campaignId, UUID after, int limit);
+
+    /** As {@link #shields}, by position instead of by cursor: the Shields after the {@code offset} oldest, at most {@code limit}. */
+    List<ShieldRow> shieldsFrom(UUID campaignId, int offset, int limit);
+
+    /** How many Shields the current owner's campaign {@code campaignId} has. */
+    long shieldCount(UUID campaignId);
+
+    /** Whether a Shield of the campaign {@code campaignId} other than {@code except} has this name fingerprint. */
+    boolean shieldNameTaken(UUID campaignId, byte[] nameFingerprint, UUID except);
+
+    /**
+     * Renames the current owner's Shield {@code id} of the campaign {@code campaignId} and answers the row as stored, its
+     * version raised by one; empty for any other id. Throws {@link LibraryConflict}: {@code STALE_VERSION} when the row
+     * is not at {@code version} (nothing is written), {@code SHIELD_NAME_TAKEN} when another Shield of the campaign has
+     * the new name fingerprint. Joins the caller's transaction, which must exist.
+     */
+    Optional<ShieldRow> renameShield(UUID campaignId, UUID id, long version, byte[] name, byte[] nameFingerprint);
+
+    /**
+     * Deletes every Shield of the current owner's campaigns {@code campaignIds}, whatever their state (a campaign's or a
+     * system's deletion, before the campaign rows go), their stored rolls first (Story 6.4); answers how many Shields
+     * went. Joins the caller's transaction, which must
+     * exist.
+     */
+    int deleteShieldsOf(Collection<UUID> campaignIds);
+
+    // --- Shield deletion (Story 6.1 part B)
+
+    /**
+     * The current owner's ready campaign {@code id} of a ready system, its row locked until the caller's transaction ends
+     * (which must exist), so that two deletions of its Shields run one after the other; empty for any other id. A
+     * campaign that became deleting while this waited for the lock is empty too.
+     */
+    Optional<CampaignRow> lockCampaign(UUID id);
+
+    // --- Shield deletion as a recorded process (Story 6.2 part B, V55)
+
+    /**
+     * The current owner's live Shield {@code id} of the campaign {@code campaignId} becomes deleting at {@code at}: from
+     * the commit every Shield read and count above leaves it out, and a named Shield's name fingerprint becomes its own
+     * id (16 bytes), so its name is free in its campaign at once. False for any other id, a deleting one included.
+     * Joins the caller's transaction, which must exist (and in which the caller locked the campaign).
+     */
+    boolean markShieldDeleting(UUID campaignId, UUID id, Instant at);
+
+    /** Whether the current owner's Shield {@code id} is deleting, whatever its campaign's state (false once it is gone). */
+    boolean shieldDeleting(UUID id);
+
+    /**
+     * Deletes the current owner's deleting Shield {@code id}, which no note may name any more, its stored rolls first
+     * (Story 6.4); false when there is no such Shield (a campaign's or a system's deletion may have taken it). Joins the
+     * caller's transaction, which must exist.
+     */
+    boolean deleteDeletingShield(UUID id);
+
+    // --- stored rolls (Story 6.4, V56)
+
+    /**
+     * Stores a roll of the current owner's Shield unless the owner already holds a roll with its key, in any Shield:
+     * true when it was stored, false when the key was held (nothing is written; a roll with that key committed by a
+     * concurrent request counts as held, never as a failure). Joins the caller's transaction, which must exist.
+     */
+    boolean insertRoll(RollRow row);
+
+    /** The current owner's roll with the key {@code rollKey}, whatever its Shield; empty for any other key. */
+    Optional<RollRow> findRollByKey(UUID rollKey);
+
+    /**
+     * The current owner's rolls of the Shield {@code shieldId}, newest first (by {@code rolledAt}, then by id), only
+     * those after the roll {@code before} of that Shield in that order when it is given (none when that roll is not
+     * there any more), at most {@code limit}.
+     */
+    List<RollRow> rolls(UUID shieldId, UUID before, int limit);
+
+    /** How many rolls the current owner's Shield {@code shieldId} holds. */
+    long rollCount(UUID shieldId);
+
+    /**
+     * Deletes every roll of the current owner's Shield {@code shieldId}; answers how many went. Joins the caller's
+     * transaction, which must exist.
+     */
+    int deleteRollsOf(UUID shieldId);
+
+    /**
+     * The current owner's rolls of every Shield (Story 8.6 part B: the data export), oldest stored first (ascending id,
+     * a UUID v7), only those after the roll {@code after} in that order when it is given, at most {@code limit}.
+     */
+    List<RollRow> ownerRolls(UUID after, int limit);
+
+    /** The sample library's reserved owner and system (Story 10.4), whoever the owner of the work is. */
+    record SampleLibraryRow(UUID ownerId, UUID systemId) {
+    }
+
+    /**
+     * The one row of {@code sample_library} (Story 10.4): not an owner's library, so every owner reads it; empty until
+     * the setup ran.
+     */
+    Optional<SampleLibraryRow> sampleLibrary();
+
+    /** Stores the one row of {@code sample_library} unless it exists; answers the row as stored. */
+    SampleLibraryRow saveSampleLibrary(SampleLibraryRow row);
+
+    /** The material the setup took in for this file fingerprint (Story 10.4), if any. */
+    Optional<UUID> sampleFile(byte[] fingerprint);
+
+    /** Whether the setup took this material in (its mark: accept it and approve its proposals on review). */
+    boolean sampleFileMaterial(UUID materialId);
+
+    /** Stores the mark of a file the setup took in; false when its fingerprint or material has one already. */
+    boolean saveSampleFile(byte[] fingerprint, UUID materialId);
+
+    /** The current owner's ready sample campaign (Story 10.4), archived or not, of a ready system; empty if none. */
+    Optional<CampaignRow> sampleCampaign();
 }

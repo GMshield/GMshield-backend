@@ -5,6 +5,7 @@ import io.github.gmshield.library.service.SystemDeletion;
 import io.github.gmshield.library.service.SystemDeletionHandler;
 import io.github.gmshield.materials.data.IndexChangeRow;
 import io.github.gmshield.materials.data.IndexStore;
+import io.github.gmshield.materials.data.MaterialOwnerRows;
 import io.github.gmshield.materials.data.MaterialRow;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.StepRow;
@@ -28,6 +29,7 @@ import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -69,18 +71,35 @@ import org.springframework.transaction.support.TransactionTemplate;
  * owner's, or one already gone is nothing to do. Neither counts anything here: the dialog's counts are
  * {@link MaterialDeletions#count}.
  *
- * <p>Story 3.10 part B: a conversation's deletion ({@code Going.ofConversation}) takes nothing here.
+ * <p>Story 3.10 part B: a conversation's deletion ({@code Going.ofConversation}) takes nothing here, nor (Story 5.2
+ * part B) an artifact's ({@code Going.ofArtifact}): no artifact row, version or reference is a material's.
+ *
+ * <p>Story 8.7: an account's deletion ({@code Going.ofAccount}) counts the owner's materials that show (their current
+ * version is not {@code discarded}); its prepare does nothing here ({@code jobs} cancels every job of the owner); its
+ * removal deletes every row of the module of the owner in one transaction ({@link MaterialOwnerRows}), whatever
+ * campaign, system or earlier deletion it belonged to, and starts no {@code index.removal}: the files go with the
+ * owner's folder, and the points with the one {@code index.owner_removal} job its {@link #finish} runs
+ * ({@link OwnerIndexRemovals}): it answers a time to look again until a job of that kind is done, then deletes those
+ * jobs.
  */
 @Service
+@Order(SystemDeletionHandler.ORDER_MATERIALS)
 class SystemMaterialsDeletion implements SystemDeletionHandler {
 
     private static final Logger log = LoggerFactory.getLogger(SystemMaterialsDeletion.class);
     private static final String VERSION_NOT_DISCARDED = "material.version_not_discarded";
+    /** Story 8.7: the materials an account's dialog counts, those whose current version is not discarded. */
+    private static final java.util.Set<String> SHOWN = Materials.STATES.stream()
+            .filter(state -> !Uploads.DISCARDED.equals(state)).collect(java.util.stream.Collectors.toUnmodifiableSet());
+    /** Story 8.7: how long an account's deletion waits before it looks at its index removal again. */
+    private static final java.time.Duration INDEX_WAIT = java.time.Duration.ofSeconds(30);
 
     private final MaterialStore materials;
     private final IndexStore index;
     private final UploadStorage uploads;
     private final IngestionSteps ingestion;
+    private final ExtractedRecords records;
+    private final OntologyProposals proposals;
     private final IndexChanges indexChanges;
     private final IndexRemovals indexRemovals;
     private final VersionRemoval removal;
@@ -88,12 +107,20 @@ class SystemMaterialsDeletion implements SystemDeletionHandler {
     private final Jobs jobs;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final ObjectProvider<Clock> clock;
+    private final MaterialOwnerRows ownerRows;
+    private final OwnerIndexRemovals ownerRemovals;
 
+    @SuppressWarnings("java:S107") // the collaborators of one process, each used by it
     SystemMaterialsDeletion(MaterialStore materials, IndexStore index, UploadStorage uploads, IngestionSteps ingestion,
                             IndexChanges indexChanges, IndexRemovals indexRemovals, VersionRemoval removal,
-                            FileStore files, Jobs jobs, ObjectProvider<PlatformTransactionManager> transactions,
-                            ObjectProvider<Clock> clock) {
+                            FileStore files, Jobs jobs, ExtractedRecords records, OntologyProposals proposals,
+                            ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock,
+                            MaterialOwnerRows ownerRows, OwnerIndexRemovals ownerRemovals) {
+        this.ownerRows = ownerRows;
+        this.ownerRemovals = ownerRemovals;
         this.materials = materials;
+        this.records = records;
+        this.proposals = proposals;
         this.index = index;
         this.uploads = uploads;
         this.ingestion = ingestion;
@@ -113,7 +140,10 @@ class SystemMaterialsDeletion implements SystemDeletionHandler {
 
     @Override
     public long count(Going going) {
-        if (going.ofOneItem()) {
+        if (going.ofAccount()) {
+            return materials.currentCount(SHOWN);
+        }
+        if (going.ofOneItem() || going.ofOneShield()) {
             return 0;
         }
         return going(going).stream()
@@ -124,7 +154,7 @@ class SystemMaterialsDeletion implements SystemDeletionHandler {
 
     @Override
     public Optional<Instant> prepare(Going going) {
-        if (going.ofOneConversation()) {
+        if (going.ofOneConversation() || going.ofOneArtifact() || going.ofOneShield() || going.ofAccount()) {
             return Optional.empty();
         }
         Instant now = now();
@@ -159,7 +189,13 @@ class SystemMaterialsDeletion implements SystemDeletionHandler {
     @Override
     public void remove(Going going) {
         UUID owner = OwnerContext.require();
-        if (going.ofOneConversation()) {
+        if (going.ofOneConversation() || going.ofOneArtifact() || going.ofOneShield()) {
+            return;
+        }
+        if (going.ofAccount()) {
+            Integer removed = writing(() -> ownerRows.deleteAll(owner));
+            going.about(log.atInfo().addKeyValue("ownerId", owner)).addKeyValue("rows", removed)
+                    .log("material.account_deletion_removed");
             return;
         }
         if (going.versionId() != null) {
@@ -179,8 +215,14 @@ class SystemMaterialsDeletion implements SystemDeletionHandler {
             for (VersionRow version : reading(() -> materials.versionsOf(material.id()))) {
                 left += removeVersion(owner, version.id()) ? 0 : 1;
             }
-            removed += Boolean.TRUE.equals(writing(() -> materials.versionsOf(material.id()).isEmpty()
-                    && materials.deleteMaterial(material.id()))) ? 1 : 0;
+            // Story 4.4: its proposals that were not approved go first; the approved ones keep their origin.
+            removed += Boolean.TRUE.equals(writing(() -> {
+                if (!materials.versionsOf(material.id()).isEmpty()) {
+                    return false;
+                }
+                proposals.removeMaterial(material.id());
+                return materials.deleteMaterial(material.id());
+            })) ? 1 : 0;
         }
         List<UUID> goneIds = gone.stream().map(MaterialRow::id).toList();
         int detached = 0;
@@ -198,6 +240,29 @@ class SystemMaterialsDeletion implements SystemDeletionHandler {
         if (left > 0) {
             throw new IllegalStateException(VERSION_NOT_DISCARDED);
         }
+    }
+
+    /**
+     * Story 8.7: an account's index points go through one {@code index.owner_removal} job, once every other job of the
+     * owner was cancelled and removed. Answers when to look again until a job of that kind is done; then deletes those
+     * jobs and answers empty.
+     */
+    @Override
+    public Optional<Instant> finish(Going going) {
+        if (!going.ofAccount()) {
+            return Optional.empty();
+        }
+        UUID owner = OwnerContext.require();
+        OwnerIndexRemovals.State state = writing(() -> {
+            OwnerIndexRemovals.State now = ownerRemovals.state();
+            if (now == OwnerIndexRemovals.State.DONE) {
+                ownerRemovals.deleteJobs();
+            }
+            return now;
+        });
+        going.about(log.atInfo().addKeyValue("ownerId", owner)).addKeyValue("indexRemoval", state)
+                .log("material.account_deletion_finish");
+        return state == OwnerIndexRemovals.State.DONE ? Optional.empty() : Optional.of(now().plus(INDEX_WAIT));
     }
 
     /**
@@ -253,6 +318,10 @@ class SystemMaterialsDeletion implements SystemDeletionHandler {
             List<UUID> named = new ArrayList<>();
             // Page views first: each names its picture file.
             materials.deletePageViews(versionId);
+            // Story 4.2: the records first, since they link to the passages.
+            records.removeVersion(versionId);
+            // Story 4.4: the version's proposals no longer name it before it goes.
+            proposals.clearPending(versionId);
             materials.deletePassages(versionId);
             materials.deleteOutline(versionId);
             materials.deletePageRanges(versionId);

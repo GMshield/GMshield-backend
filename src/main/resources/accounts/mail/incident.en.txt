@@ -1,0 +1,11 @@
+GMshield security notice
+
+Hello, {username}!
+
+The GMshield team published this security notice for every account:
+
+{notice}
+
+The notice also appears at the top of every GMshield page while it is published. If you have questions, reply to this email.
+
+GMshield

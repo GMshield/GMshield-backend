@@ -142,6 +142,13 @@ public class InMemoryJobStorage implements JobStorage {
         }
 
         @Override
+        public boolean endedSince(Collection<UUID> ids, UUID owner, Instant since) {
+            return ids.stream().map(rows::get).filter(Objects::nonNull).anyMatch(row -> row.ownerId().equals(owner)
+                    && (row.state().equals("done") || row.state().equals("failed")
+                    || row.state().equals("cancelled")) && row.updatedAt().isAfter(since));
+        }
+
+        @Override
         public List<UUID> failed(Collection<UUID> ids, UUID owner) {
             return ids.stream().map(rows::get).filter(Objects::nonNull).filter(row -> row.ownerId().equals(owner)
                     && row.state().equals("failed")).map(JobRow::id).toList();
@@ -154,9 +161,62 @@ public class InMemoryJobStorage implements JobStorage {
         }
 
         @Override
+        public List<UUID> unendedOfOwner(UUID owner, String exceptKind) {
+            return rows.values().stream().filter(row -> row.ownerId().equals(owner) && !row.kind().equals(exceptKind)
+                    && (row.state().equals("waiting") || row.state().equals("offered")
+                    || row.state().equals("running"))).map(JobRow::id).sorted().toList();
+        }
+
+        @Override
+        public List<JobRow> ofKind(UUID owner, String kind) {
+            return rows.values().stream().filter(row -> row.ownerId().equals(owner) && row.kind().equals(kind))
+                    .sorted(Comparator.comparing(JobRow::createdAt).thenComparing(JobRow::id)).toList();
+        }
+
+        @Override
+        public int deleteOfOwner(UUID owner, String exceptKind) {
+            return deleteWhere(row -> row.ownerId().equals(owner) && !row.kind().equals(exceptKind));
+        }
+
+        @Override
+        public int deleteOfKind(UUID owner, String kind) {
+            return deleteWhere(row -> row.ownerId().equals(owner) && row.kind().equals(kind));
+        }
+
+        private int deleteWhere(java.util.function.Predicate<JobRow> which) {
+            List<JobRow> gone;
+            List<JobOutputRow> goneOutputs;
+            synchronized (InMemoryJobStorage.this) {
+                gone = rows.values().stream().filter(which).toList();
+                java.util.Set<UUID> ids = gone.stream().map(JobRow::id).collect(Collectors.toSet());
+                goneOutputs = outputs.values().stream().filter(output -> ids.contains(output.jobId())).toList();
+                goneOutputs.forEach(output -> outputs.remove(output.id()));
+                gone.forEach(row -> rows.remove(row.id()));
+            }
+            if (undoOnRollback) {
+                RollbackUndo.onRollback(() -> {
+                    gone.forEach(row -> rows.put(row.id(), row));
+                    goneOutputs.forEach(output -> outputs.put(output.id(), output));
+                });
+            }
+            return gone.size();
+        }
+
+        @Override
         public List<UUID> ownersWithFailed(String kind) {
             return rows.values().stream().filter(row -> row.kind().equals(kind) && row.state().equals("failed"))
                     .map(JobRow::ownerId).distinct().sorted().toList();
+        }
+
+        @Override
+        public long count(String lane, Collection<String> states) {
+            return rows.values().stream().filter(row -> row.lane().equals(lane) && states.contains(row.state())).count();
+        }
+
+        @Override
+        public long failedSince(String lane, Instant since) {
+            return rows.values().stream().filter(row -> row.lane().equals(lane) && row.state().equals("failed")
+                    && !row.updatedAt().isBefore(since)).count();
         }
 
         @Override

@@ -42,6 +42,10 @@ gmshield:
   vault:
     master-key: ${GMSHIELD_VAULT_MASTER_KEY}
     index-key: ${GMSHIELD_VAULT_INDEX_KEY}
+    # F6: the master key being replaced, optional (empty: none). A data key wrapped under it is still read, and every
+    # start wraps it again under master-key (vault.service.MasterKeyRewrap, the line vault.master_rewrapped). Remove it
+    # once a start reports left=0 and unreadable=0.
+    previous-master-key: ${GMSHIELD_VAULT_PREVIOUS_MASTER_KEY:}
   files:
     # The encrypted file store; the pipeline contract mounts the named volume gmshield-backend-files here.
     dir: ${GMSHIELD_FILES_DIR:/var/lib/gmshield/files}
@@ -52,6 +56,43 @@ gmshield:
     client-id: ${GMSHIELD_GOOGLE_CLIENT_ID}
     client-secret: ${GMSHIELD_GOOGLE_CLIENT_SECRET}
   public-url: ${GMSHIELD_PUBLIC_URL}
+  # Password sign-up (accounts module, Story 8.1): off unless GMSHIELD_PASSWORD_SIGN_UP=true, which StartupSettings
+  # accepts only beside the Gmail app password of the sender address (entered by hand in the server's backend.env).
+  # When off, the sign-up and confirmation routes answer request.sign_up_closed (404). Test mode turns it on.
+  sign-up:
+    password: ${GMSHIELD_PASSWORD_SIGN_UP:false}
+  # The mails of accounts (Story 8.1): Gmail's SMTP with STARTTLS, from the one sender address shown under from-name,
+  # sent after the answer by one background sender (accounts.service.QueuedMailer), which gets 20 s on shutdown to
+  # empty its in-memory queue. Test mode replaces them with an in-memory outbox (accounts.service.MailStandIn), filled
+  # before the answer, and reads none of these.
+  mail:
+    host: smtp.gmail.com
+    port: 587
+    from: resenhasecretarpg@gmail.com
+    from-name: GMshield
+    app-password: ${GMSHIELD_MAIL_APP_PASSWORD:}
+  # The guard (accounts module, Story 8.5): after failures-before-wait counted sign-ins with one typed login or from one
+  # client address (or current passwords for one account on the Account page), or as many sign-ups or recovery requests
+  # from one address, the next try waits first-wait, doubled with each further one; a counter is forgotten forget-after
+  # its last count. Each address gets at most mails-per-address-per-hour mails (the notices of a change made are exempt),
+  # and once mails-per-day mails went out in 24 h the requests that mail are refused (429) and other mails held; notices
+  # still go out and are added past the total. GuardSettings refuses a start with a value out of range (waits 1 ms to
+  # 30 days).
+  guard:
+    failures-before-wait: ${GMSHIELD_GUARD_FAILURES_BEFORE_WAIT:5}
+    first-wait: ${GMSHIELD_GUARD_FIRST_WAIT:1m}
+    forget-after: ${GMSHIELD_GUARD_FORGET_AFTER:24h}
+    mails-per-address-per-hour: ${GMSHIELD_GUARD_MAILS_PER_ADDRESS_PER_HOUR:3}
+    mails-per-day: ${GMSHIELD_GUARD_MAILS_PER_DAY:400}
+    # Of the day total, how many mails the incident notices may use (Story 10.3): they wait while the last 24 h hold this
+    # many mails of any kind, so the rest stays free for the mails of accounts. From 1 to mails-per-day.
+    incident-mails-per-day: ${GMSHIELD_GUARD_INCIDENT_MAILS_PER_DAY:300}
+  # The HTTPS listener (shared.web.HttpsListener, L9 part A): beside the HTTP one of server.port, TLS 1.3 with the leaf
+  # tls.crt and tls.key of /run/gmshield/certs (the private authority's; the pipeline mounts the folder). The port is
+  # set by .gmshield/pipeline.toml; empty means no HTTPS listener. StartupSettings refuses a start with a port that is
+  # not 1024 to 65535 or is 8080, or without the leaf.
+  https:
+    port: ${GMSHIELD_HTTPS_PORT:}
   # The frontend's service credential (Story 1.10): every /api/v1 call carries Authorization: Bearer <it>
   # (shared.web.ServiceCredentialFilter). A secret, written by GMshield-pipeline deploy/data-credentials.sh into
   # backend.env and frontend.env. Test mode uses the fixed value in application-test-mode.yaml.
@@ -67,6 +108,22 @@ gmshield:
     overlap: ${GMSHIELD_SESSION_OVERLAP:60s}
     idle-timeout: ${GMSHIELD_SESSION_IDLE_TIMEOUT:24h}
     absolute-timeout: ${GMSHIELD_SESSION_ABSOLUTE_TIMEOUT:7d}
+  # Deleting one's account (accounts module, Story 8.7). reauthentication-within, a Spring duration: the session must
+  # have been signed in at most this long ago (a fresh sign-in, by password or Google); the controller refuses a start
+  # unless it is positive. ledger-dir: the folder of the list of deleted accounts kept outside the backups
+  # (accounts.service.DeletionLedger, replayed at each start), the named volume gmshield-backend-ledger that the
+  # pipeline contract mounts here; outside test mode the backend refuses to start when it cannot write there.
+  accounts:
+    reauthentication-within: ${GMSHIELD_REAUTHENTICATION_WITHIN:10m}
+    ledger-dir: ${GMSHIELD_LEDGER_DIR:/var/lib/gmshield/ledger}
+    # How often the automatic blocks whose 24 hours are over end (Story 9.8); a sign-in ends its own account's at once.
+    block-sweep-every: ${GMSHIELD_BLOCK_SWEEP_EVERY:1m}
+    # How often a round of an incident notice's mails runs (Story 10.3): at most 20 mails each, within the guard's
+    # incident share of the day total (guard.incident-mails-per-day, above).
+    incident-mail-every: ${GMSHIELD_INCIDENT_MAIL_EVERY:1m}
+  # The first administrator (accounts.service.FirstAdministrator, Story 9.1): the email address of the account that becomes
+  # an administrator while nobody is one; empty means none. Checked by StartupSettings, in both modes; never logged.
+  first-administrator: ${GMSHIELD_FIRST_ADMINISTRATOR:}
   # Jobs (jobs module, Story 1.12), Spring durations: a claim lapses 90 s after its last renewal, the worker renews
   # every 30 s, a job has 3 attempts, an offer nobody claimed is made again after 2 min, the sweep runs every 10 s.
   # JobSettings refuses a start unless renew-every < claim-lapse, reoffer-after < 1 h and 1 <= max-attempts <= 100.
@@ -84,15 +141,25 @@ gmshield:
   # discarded, and removals that stopped half way are finished. From Story 1.20, how often the removals of discarded
   # versions that stopped half way (a restart, a failure) are finished. From indexing at worker start (2026-11-19), how
   # often the index changes whose job failed get a new job (each run at most 3 times); from Story 3.4 part B, also how
-  # often (and once right after the start) the index removals whose job failed get a new job.
+  # often (and once right after the start) the index removals whose job failed get a new job. From Story 10.6 part A,
+  # how often the worker counts each complete source's index points and a source short of points is indexed again
+  # (jobs.service.IndexCount; the first run one minute after the start).
   materials:
     upload-sweep-every: ${GMSHIELD_UPLOAD_SWEEP_EVERY:10m}
     version-removal-sweep-every: ${GMSHIELD_VERSION_REMOVAL_SWEEP_EVERY:10m}
     index-retry-every: ${GMSHIELD_INDEX_RETRY_EVERY:10m}
+    index-count-every: ${GMSHIELD_INDEX_COUNT_EVERY:24h}
   # Library (library module, Story 3.1 part B), a Spring duration: how often the deletions of systems that are due are
   # run again (a restart, a failure, or a one-shot pass that did not run); the first time right after the start.
   library:
     deletion-sweep-every: ${GMSHIELD_SYSTEM_DELETION_SWEEP_EVERY:10m}
+  # The data export (exports module, Story 8.6 part B), Spring durations: how often the exports still preparing are
+  # passed again (a restart, a failure, or a one-shot pass that did not run) and those past their time removed, the
+  # first time right after the start; and how long an export is kept after it was asked for (one complete download
+  # removes it before). DataExports refuses a start unless keep-for is positive.
+  exports:
+    sweep-every: ${GMSHIELD_EXPORT_SWEEP_EVERY:1m}
+    keep-for: ${GMSHIELD_EXPORT_KEEP_FOR:24h}
   # Ingestion (materials module, Story 1.15): a version may have at most steps-per-page x its pages + 1 steps; a report
   # whose next steps would pass that fails the version with ingestion.too_many_steps. IngestionSettings refuses a
   # start unless 1 <= steps-per-page <= 100.
@@ -101,7 +168,8 @@ gmshield:
   # Models (limits module, Story 2.10, AD-18): the active provider (azure-openai, anthropic or openai) and each
   # provider's model id per tier. Azure OpenAI's ids are deployment names. OpenAI has no ids, so it cannot be selected
   # until both are set. ModelSettings refuses a start with an unknown provider, or a missing or invalid id of the active
-  # one. Every job uses the full tier until Epic 9. The keys are the worker's, never the backend's.
+  # one. An ordinary account's jobs use the lightweight model, an allowlisted one's the full (Story 9.2); a model without
+  # a price (model_price) refuses the start. The keys are the worker's, never the backend's.
   models:
     provider: ${GMSHIELD_MODEL_PROVIDER:azure-openai}
     azure-openai:
@@ -113,6 +181,31 @@ gmshield:
     openai:
       full: ${GMSHIELD_MODEL_OPENAI_FULL:}
       lightweight: ${GMSHIELD_MODEL_OPENAI_LIGHTWEIGHT:}
+  # Limits (limits module, Story 9.3). For ordinary accounts: the largest file, the materials stored in all, the pages
+  # processed per month and the questions per day (Brasília time); Spring data sizes, 1MB being 1024 x 1024 bytes. For
+  # every account: from server-disk-percent of the file store's disk used on, new uploads are refused. LimitSettings
+  # refuses a start with a value under 1, or a percent over 100.
+  limits:
+    file-size: ${GMSHIELD_LIMIT_FILE_SIZE:100MB}
+    storage: ${GMSHIELD_LIMIT_STORAGE:500MB}
+    pages-per-month: ${GMSHIELD_LIMIT_PAGES_PER_MONTH:500}
+    questions-per-day: ${GMSHIELD_LIMIT_QUESTIONS_PER_DAY:50}
+    server-disk-percent: ${GMSHIELD_LIMIT_SERVER_DISK_PERCENT:85}
+  # Automatic blocks (limits module, Story 9.8): how many events of an ordinary account, in which window, block it for 24
+  # hours: actions a limit refused, rejected files, and different minutes with requests over its rate. AbuseSettings
+  # refuses a start with a count under 1 or a window outside 1 minute to 30 days.
+  automatic-blocks:
+    limit-count: ${GMSHIELD_BLOCK_LIMIT_COUNT:20}
+    limit-window: ${GMSHIELD_BLOCK_LIMIT_WINDOW:24h}
+    upload-count: ${GMSHIELD_BLOCK_UPLOAD_COUNT:10}
+    upload-window: ${GMSHIELD_BLOCK_UPLOAD_WINDOW:24h}
+    rate-count: ${GMSHIELD_BLOCK_RATE_COUNT:10}
+    rate-window: ${GMSHIELD_BLOCK_RATE_WINDOW:1h}
+  # Request rates (limits module, Story 9.4), for every account and every visitor address: requests to /api/v1 per minute.
+  # A sixth of them comes back every 10 seconds. RequestRateSettings refuses a start with a value under 6.
+  request-rates:
+    account-per-minute: ${GMSHIELD_RATE_ACCOUNT_PER_MINUTE:600}
+    address-per-minute: ${GMSHIELD_RATE_ADDRESS_PER_MINUTE:1200}
 
 server:
   port: 8080
@@ -132,6 +225,10 @@ management:
         include: health
       discovery:
         enabled: false
+  # The backend builds its own mail sender (accounts.service.MailConfiguration); its health never depends on Gmail.
+  health:
+    mail:
+      enabled: false
   endpoint:
     health:
       access: read-only

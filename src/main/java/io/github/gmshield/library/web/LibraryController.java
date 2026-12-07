@@ -30,6 +30,7 @@ import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.ResponseStatus;
 import org.springframework.web.bind.annotation.RestController;
+import tools.jackson.databind.JsonNode;
 
 /**
  * The owner's systems and campaigns (Story 1.11). The owner is the session's account, set by the request edge
@@ -57,6 +58,11 @@ import org.springframework.web.bind.annotation.RestController;
  * <p>Story 3.2 part B: what goes with a campaign ({@code GET .../deletion}), and its deletion ({@code DELETE}, 202 with
  * no body; {@link SystemDeletion#deleteCampaign}). A campaign being deleted is {@code request.not_found} on every
  * route, as another owner's is.
+ *
+ * <p>Story 7.1: a campaign carries its party size and level (each null while not set), and
+ * {@code PUT .../party} replaces both on the campaign's version (null clears). A value that is not a whole number in its
+ * range is {@code request.party_size_invalid} or {@code request.party_level_invalid} (400, params {@code min} and
+ * {@code max}).
  */
 @RestController
 @Tag(name = "library")
@@ -69,6 +75,7 @@ class LibraryController {
     static final String SYSTEM = "/api/v1/systems/{id}";
     static final String SYSTEM_DELETION = "/api/v1/systems/{id}/deletion";
     static final String CAMPAIGN_DELETION = "/api/v1/campaigns/{id}/deletion";
+    static final String CAMPAIGN_PARTY = "/api/v1/campaigns/{id}/party";
     /** A UUID in its canonical text form; anything else is an id that exists nowhere. */
     private static final Pattern UUID_TEXT = Pattern.compile("[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}");
     private static final Pattern LIMIT = Pattern.compile("[1-9][0-9]?");
@@ -89,7 +96,7 @@ class LibraryController {
         this.deletion = deletion;
     }
 
-    @Schema(name = "System", requiredProperties = {"id", "name", "edition", "description", "version"})
+    @Schema(name = "System", requiredProperties = {"id", "name", "edition", "description", "version", "sample"})
     record SystemView(
             @Schema(description = "The system's id", format = "uuid", example = "0190a0b0-0000-7000-8000-000000000001")
             String id,
@@ -99,11 +106,14 @@ class LibraryController {
             @Schema(description = "The system's description, null when it has none", types = {"string", "null"},
                     example = "As regras básicas, sem suplementos.") String description,
             @Schema(description = "The system's version: an edit names it, and each edit raises it by one",
-                    format = "int64", example = "0") long version) {
+                    format = "int64", example = "0") long version,
+            @Schema(description = "Whether it is the account's stand-in system of the sample library (contract 1.89.0):"
+                    + " read-only, with no campaign but its sample one")
+            boolean sample) {
 
         static SystemView of(Library.GameSystem system) {
             return new SystemView(system.id().toString(), system.name(), system.edition(), system.description(),
-                    system.version());
+                    system.version(), system.sample());
         }
 
         @Override
@@ -112,16 +122,19 @@ class LibraryController {
         }
     }
 
-    @Schema(name = "SystemSummary", requiredProperties = {"id", "name", "edition"})
+    @Schema(name = "SystemSummary", requiredProperties = {"id", "name", "edition", "sample"})
     record SystemSummaryView(
             @Schema(description = "The system's id", format = "uuid", example = "0190a0b0-0000-7000-8000-000000000001")
             String id,
             @Schema(description = "The system's name", example = "Sistema sem nome") String name,
             @Schema(description = "The system's edition, null when it has none", types = {"string", "null"},
-                    example = "5.2.1") String edition) {
+                    example = "5.2.1") String edition,
+            @Schema(description = "Whether it is the account's stand-in system of the sample library (contract 1.89.0):"
+                    + " read-only, with no campaign but its sample one")
+            boolean sample) {
 
         static SystemSummaryView of(Library.GameSystem system) {
-            return new SystemSummaryView(system.id().toString(), system.name(), system.edition());
+            return new SystemSummaryView(system.id().toString(), system.name(), system.edition(), system.sample());
         }
 
         @Override
@@ -130,20 +143,32 @@ class LibraryController {
         }
     }
 
-    @Schema(name = "Campaign", requiredProperties = {"id", "name", "system", "archived", "version"})
+    @Schema(name = "Campaign", requiredProperties = {"id", "name", "system", "archived", "version", "partySize",
+        "partyLevel", "sample"})
     record CampaignView(
             @Schema(description = "The campaign's id", format = "uuid", example = "0190a0b0-0000-7000-8000-000000000002")
             String id,
             @Schema(description = "The campaign's name", example = "Primeira campanha") String name,
             @Schema(description = "The campaign's system") SystemView system,
             @Schema(description = "Whether the GM archived it (contract 1.19.0)") boolean archived,
-            @Schema(description = "The campaign's version: a rename, an archive or a restore names it and raises it by"
-                    + " one; choosing the campaign does not (contract 1.19.0)", format = "int64", example = "0")
-            long version) {
+            @Schema(description = "The campaign's version: a rename, an archive, a restore or a change of its party"
+                    + " (contract 1.61.0) names it and raises it by one; choosing the campaign does not (contract"
+                    + " 1.19.0)", format = "int64", example = "0")
+            long version,
+            @Schema(description = "How many players the GM's party has, 1 to 20; null while not set (contract 1.61.0)",
+                    types = {"integer", "null"}, format = "int32", minimum = "1", maximum = "20", example = "4")
+            Integer partySize,
+            @Schema(description = "The party's level, 1 to 999; null while not set (contract 1.61.0)",
+                    types = {"integer", "null"}, format = "int32", minimum = "1", maximum = "999", example = "5")
+            Integer partyLevel,
+            @Schema(description = "Whether it is the account's campaign of the sample library (contract 1.89.0): its"
+                    + " system tier is the sample library's SRD, read-only, and nothing is uploaded into it")
+            boolean sample) {
 
         static CampaignView of(Library.Campaign campaign) {
             return new CampaignView(campaign.id().toString(), campaign.name(), SystemView.of(campaign.system()),
-                    campaign.archived(), campaign.version());
+                    campaign.archived(), campaign.version(), campaign.partySize(), campaign.partyLevel(),
+                    campaign.sample());
         }
 
         @Override
@@ -152,17 +177,20 @@ class LibraryController {
         }
     }
 
-    @Schema(name = "CampaignSummary", requiredProperties = {"id", "name", "system", "archived"})
+    @Schema(name = "CampaignSummary", requiredProperties = {"id", "name", "system", "archived", "sample"})
     record CampaignSummaryView(
             @Schema(description = "The campaign's id", format = "uuid", example = "0190a0b0-0000-7000-8000-000000000002")
             String id,
             @Schema(description = "The campaign's name", example = "Primeira campanha") String name,
             @Schema(description = "The campaign's system (contract 1.19.0)") SystemSummaryView system,
-            @Schema(description = "Whether the GM archived it (contract 1.19.0)") boolean archived) {
+            @Schema(description = "Whether the GM archived it (contract 1.19.0)") boolean archived,
+            @Schema(description = "Whether it is the account's campaign of the sample library (contract 1.89.0): its"
+                    + " system tier is the sample library's SRD, read-only, and nothing is uploaded into it")
+            boolean sample) {
 
         static CampaignSummaryView of(Library.Campaign campaign) {
             return new CampaignSummaryView(campaign.id().toString(), campaign.name(),
-                    SystemSummaryView.of(campaign.system()), campaign.archived());
+                    SystemSummaryView.of(campaign.system()), campaign.archived(), campaign.sample());
         }
 
         @Override
@@ -189,29 +217,34 @@ class LibraryController {
             @Schema(description = TOTAL, format = "int64", example = "4") long total) {
     }
 
-    @Schema(name = "SystemDeletion", requiredProperties = {"campaigns", "conversations", "materials"})
+    @Schema(name = "SystemDeletion", requiredProperties = {"campaigns", "conversations", "materials", "artifacts"})
     record SystemDeletionView(
             @Schema(description = "How many campaigns of the system go with it", format = "int64", minimum = "0",
                     example = "2") long campaigns,
             @Schema(description = "How many conversations of those campaigns go with it", format = "int64",
                     minimum = "0", example = "3") long conversations,
             @Schema(description = "How many materials go with it: those of its campaigns, and those attached to it and"
-                    + " to no other system", format = "int64", minimum = "0", example = "1") long materials) {
+                    + " to no other system", format = "int64", minimum = "0", example = "1") long materials,
+            @Schema(description = "How many artifacts of those campaigns go with it (contract 1.42.0)", format = "int64",
+                    minimum = "0", example = "4") long artifacts) {
 
         static SystemDeletionView of(SystemDeletion.Counts counts) {
-            return new SystemDeletionView(counts.campaigns(), counts.conversations(), counts.materials());
+            return new SystemDeletionView(counts.campaigns(), counts.conversations(), counts.materials(),
+                    counts.artifacts());
         }
     }
 
-    @Schema(name = "CampaignDeletion", requiredProperties = {"conversations", "materials"})
+    @Schema(name = "CampaignDeletion", requiredProperties = {"conversations", "materials", "artifacts"})
     record CampaignDeletionView(
             @Schema(description = "How many conversations of the campaign go with it", format = "int64", minimum = "0",
                     example = "1") long conversations,
             @Schema(description = "How many materials attached to the campaign go with it (those with a version that"
-                    + " is not discarded)", format = "int64", minimum = "0", example = "2") long materials) {
+                    + " is not discarded)", format = "int64", minimum = "0", example = "2") long materials,
+            @Schema(description = "How many artifacts of the campaign go with it (contract 1.42.0)", format = "int64",
+                    minimum = "0", example = "3") long artifacts) {
 
         static CampaignDeletionView of(SystemDeletion.CampaignCounts counts) {
-            return new CampaignDeletionView(counts.conversations(), counts.materials());
+            return new CampaignDeletionView(counts.conversations(), counts.materials(), counts.artifacts());
         }
     }
 
@@ -272,6 +305,24 @@ class LibraryController {
         @Override
         public String toString() {
             return "CampaignChangeBody[version=" + version + ", archived=" + archived + "]";
+        }
+    }
+
+    @Schema(name = "CampaignPartyChange", requiredProperties = {"version"})
+    record CampaignPartyBody(
+            @Schema(description = "The version the change was made on, as the campaign was read", format = "int64",
+                    minimum = "0", example = "3") Long version,
+            @Schema(description = "How many players, a whole number from 1 to 20; absent or null: not set",
+                    implementation = Integer.class, types = {"integer", "null"}, format = "int32", minimum = "1",
+                    maximum = "20", example = "4") JsonNode size,
+            @Schema(description = "The party's level, a whole number from 1 to 999 (most systems go from 1 to 20;"
+                    + " supplements may go beyond); absent or null: not set", implementation = Integer.class,
+                    types = {"integer", "null"}, format = "int32", minimum = "1", maximum = "999", example = "5")
+            JsonNode level) {
+
+        @Override
+        public String toString() {
+            return "CampaignPartyBody[version=" + version + "]";
         }
     }
 
@@ -387,6 +438,42 @@ class LibraryController {
         }
         return found(library.changeCampaign(campaignId, body.version(), body.name(), body.archived())
                 .map(CampaignView::of));
+    }
+
+    @PutMapping(path = CAMPAIGN_PARTY, consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "changeCampaignParty", summary = "Replaces the party size and level of one of the"
+            + " account's campaigns on the version it names (null or absent clears a value): the campaign as stored,"
+            + " its version raised by one. A question asked before keeps the values it was asked with; the change"
+            + " applies from the next question. request.party_size_invalid (400) for a size that is not a whole number"
+            + " from 1 to 20, request.party_level_invalid (400) for a level that is not a whole number from 1 to 999"
+            + " (params min and max), request.stale_version (409) when the campaign has left that version,"
+            + " request.invalid (400) without a version or for a malformed body, request.not_found (404) for any other"
+            + " id; nothing changes then;" + SESSION_SUMMARY,
+            parameters = @Parameter(name = SESSION, in = ParameterIn.HEADER, description = "The session token",
+                    schema = @Schema(type = "string")))
+    ResponseEntity<CampaignView> changeCampaignParty(
+            @Parameter(description = "The campaign's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("id") String id,
+            @RequestBody CampaignPartyBody body) {
+        UUID campaignId = parse(id).orElseThrow(LibraryController::notFound);
+        if (body == null || body.version() == null || body.version() < 0) {
+            throw invalid();
+        }
+        return found(library.changeParty(campaignId, body.version(), partyNumber(body.size()), partyNumber(body.level()))
+                .map(CampaignView::of));
+    }
+
+    /**
+     * A party value as sent (Story 7.1): absent or null is null; a JSON number is its number, whole or not; anything
+     * else (a string, a boolean...) is {@link Double#NaN}, a number that is never whole, so the library refuses it with
+     * the field's own problem.
+     */
+    private static Number partyNumber(JsonNode value) {
+        if (value == null || value.isNull() || value.isMissingNode()) {
+            return null;
+        }
+        return value.isNumber() ? value.numberValue() : Double.valueOf(Double.NaN);
     }
 
     @GetMapping(path = CAMPAIGN, produces = MediaType.APPLICATION_JSON_VALUE)
@@ -539,7 +626,7 @@ class LibraryController {
     }
 
     /** A malformed id is no different from an unknown one. */
-    private static Optional<UUID> parse(String id) {
+    static Optional<UUID> parse(String id) {
         return id != null && UUID_TEXT.matcher(id).matches() ? Optional.of(UUID.fromString(id)) : Optional.empty();
     }
 
@@ -555,7 +642,7 @@ class LibraryController {
     }
 
     /** A page's size: the default without one, else 1 to 50, or {@code request.invalid}. */
-    private static int limit(String limit) {
+    static int limit(String limit) {
         if (limit == null) {
             return Library.DEFAULT_LIMIT;
         }
@@ -566,7 +653,7 @@ class LibraryController {
     }
 
     /** The cursor of a page: none, or an id, else {@code request.invalid}. */
-    private static UUID cursor(String cursor) {
+    static UUID cursor(String cursor) {
         return cursor == null ? null : parse(cursor).orElseThrow(LibraryController::invalid);
     }
 
@@ -574,7 +661,7 @@ class LibraryController {
      * The position a page starts at: 0 without one, else 0 to {@value Library#MAX_OFFSET}; {@code request.invalid} for
      * anything else, and for a position above 0 together with a cursor (a page starts at one or the other).
      */
-    private static int offset(String offset, UUID cursor) {
+    static int offset(String offset, UUID cursor) {
         if (offset == null) {
             return 0;
         }
@@ -585,19 +672,19 @@ class LibraryController {
         return Integer.parseInt(offset);
     }
 
-    private static String text(UUID id) {
+    static String text(UUID id) {
         return id == null ? null : id.toString();
     }
 
-    private static ApiException invalid() {
+    static ApiException invalid() {
         return new ApiException(ApiProblem.forStatus(400));
     }
 
-    private static ApiException notFound() {
+    static ApiException notFound() {
         return new ApiException(ApiProblem.forStatus(404));
     }
 
-    private static <T> ResponseEntity<T> found(Optional<T> body) {
+    static <T> ResponseEntity<T> found(Optional<T> body) {
         return body.map(value -> ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(value))
                 .orElseThrow(LibraryController::notFound);
     }

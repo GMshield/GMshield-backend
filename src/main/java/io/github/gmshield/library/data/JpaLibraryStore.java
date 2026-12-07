@@ -27,6 +27,20 @@ import org.springframework.stereotype.Repository;
  * the campaigns of ready systems, only; the deletion's methods alone reach a deleting one. Story 3.2 part B: likewise
  * every read takes ready campaigns only; a deleting campaign is reached by its deletion's methods, and by a system's
  * deletion, which takes all the system's campaigns.
+ *
+ * <p>Story 6.1: a campaign's Shields ({@code shield}, V53), read by campaign and id, oldest first; a write that the key on
+ * {@code (campaign_id, name_fingerprint)} or the one unnamed Shield's partial index refuses is a {@link LibraryConflict}.
+ * Part B: a Shield's deletion first locks its campaign's row ({@code PESSIMISTIC_WRITE}), so two deletions cannot both
+ * count two Shields and leave none.
+ *
+ * <p>Story 6.2 part B: every Shield read and count takes live Shields only ({@code deleting_at} null, V55); a deleting
+ * Shield is reached by its deletion's methods and by the campaigns' deletions ({@link #deleteShieldsOf}).
+ *
+ * <p>Story 6.4: a Shield's stored rolls ({@code roll}, V56), read by Shield newest first and by key. A roll's insert is
+ * the one native statement here ({@code on conflict do nothing} on the owner's key, as
+ * {@code JdbcDeletionStore.insertIfAbsent}), so a concurrent repeat of a key waits for the other insert and then finds
+ * its row instead of failing the transaction; it names the owner of the row, which the service set from the owner of the
+ * work. Every roll read is JPQL. The Shields' deletions remove their rolls first, which {@code roll_shield_fkey} needs.
  */
 @Repository
 class JpaLibraryStore implements LibraryStore {
@@ -79,6 +93,42 @@ class JpaLibraryStore implements LibraryStore {
             + " and" + READY_CAMPAIGN + " order by c.id";
     private static final String WITHOUT_FINGERPRINT_OF = "select c from LibraryCampaign c where c.systemId = :system"
             + " and c.nameFingerprint is null and" + READY_CAMPAIGN + " order by c.id";
+
+    /** Story 6.1: the unique key on a Shield's name fingerprint within its campaign, and the one unnamed Shield (V53). */
+    static final String SHIELD_NAME_KEY = "shield_campaign_name_fingerprint_key";
+    static final String UNNAMED_SHIELD_KEY = "shield_campaign_unnamed_key";
+    /** Story 6.2 part B: only a live Shield is read and counted; the deletion's methods alone reach a deleting one. */
+    private static final String LIVE_SHIELD = " and s.deletingAt is null";
+    private static final String SHIELD_BY_ID = "select s from LibraryShield s where s.id = :id and s.campaignId = :campaign"
+            + LIVE_SHIELD;
+    private static final String SHIELDS = "select s from LibraryShield s where s.campaignId = :campaign" + LIVE_SHIELD
+            + " order by s.id";
+    private static final String SHIELDS_AFTER = "select s from LibraryShield s where s.campaignId = :campaign"
+            + " and s.id > :after" + LIVE_SHIELD + " order by s.id";
+    private static final String SHIELD_COUNT = "select count(s) from LibraryShield s where s.campaignId = :campaign"
+            + LIVE_SHIELD;
+    private static final String SHIELD_NAME_TAKEN = "select s.id from LibraryShield s where s.campaignId = :campaign"
+            + " and s.nameFingerprint = :fingerprint and s.id <> :except";
+    /** Every Shield of the campaigns, deleting ones too (a campaign's or a system's deletion). */
+    private static final String SHIELDS_OF = "select s from LibraryShield s where s.campaignId in :campaigns";
+    private static final String DELETING_SHIELD = "select s from LibraryShield s where s.id = :id"
+            + " and s.deletingAt is not null";
+
+    /** Story 6.4: a roll is stored once per owner and key (V56's roll_owner_key_key); a held key writes nothing. */
+    private static final String INSERT_ROLL = "insert into roll (id, owner_id, shield_id, roll_key, content, rolled_at,"
+            + " created_at) values (:id, :owner, :shield, :rollKey, :content, :rolledAt, :createdAt)"
+            + " on conflict (owner_id, roll_key) do nothing";
+    private static final String ROLL_BY_KEY = "select r from LibraryRoll r where r.rollKey = :rollKey";
+    private static final String ROLLS = "select r from LibraryRoll r where r.shieldId = :shield"
+            + " order by r.rolledAt desc, r.id desc";
+    private static final String ROLLS_BEFORE = "select r from LibraryRoll r where r.shieldId = :shield"
+            + " and (r.rolledAt < :at or (r.rolledAt = :at and r.id < :before)) order by r.rolledAt desc, r.id desc";
+    private static final String ROLL_TIME = "select r.rolledAt from LibraryRoll r where r.id = :id"
+            + " and r.shieldId = :shield";
+    private static final String ROLL_COUNT = "select count(r) from LibraryRoll r where r.shieldId = :shield";
+    private static final String ROLLS_OF = "select r from LibraryRoll r where r.shieldId in :shields";
+    private static final String OWNER_ROLLS = "select r from LibraryRoll r order by r.id";
+    private static final String OWNER_ROLLS_AFTER = "select r from LibraryRoll r where r.id > :after order by r.id";
 
     private final ObjectProvider<EntityManagerFactory> factory;
     private volatile EntityManager shared;
@@ -225,6 +275,21 @@ class JpaLibraryStore implements LibraryStore {
     }
 
     @Override
+    public Optional<CampaignRow> updateCampaignParty(CampaignPartyChange change) {
+        Optional<CampaignEntity> found = campaign(change.id());
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        CampaignEntity entity = found.get();
+        if (entity.version() != change.version()) {
+            throw new LibraryConflict(LibraryConflict.Reason.STALE_VERSION);
+        }
+        entity.changeParty(change);
+        flushChecked(em());
+        return Optional.of(entity.row());
+    }
+
+    @Override
     public boolean chooseCampaign(UUID id, Instant at) {
         Optional<CampaignEntity> found = campaign(id).filter(entity -> !entity.archived());
         found.ifPresent(entity -> {
@@ -366,6 +431,199 @@ class JpaLibraryStore implements LibraryStore {
         return campaign.isPresent();
     }
 
+    @Override
+    public void insertShield(ShieldRow row) {
+        EntityManager em = em();
+        em.persist(new ShieldEntity(row));
+        flushChecked(em);
+    }
+
+    @Override
+    public Optional<ShieldRow> findShield(UUID campaignId, UUID id) {
+        return shield(campaignId, id).map(ShieldEntity::row);
+    }
+
+    @Override
+    public List<ShieldRow> shields(UUID campaignId, UUID after, int limit) {
+        if (limit < 1) {
+            return List.of();
+        }
+        TypedQuery<ShieldEntity> query = em().createQuery(after == null ? SHIELDS : SHIELDS_AFTER, ShieldEntity.class)
+                .setParameter("campaign", campaignId).setMaxResults(limit);
+        if (after != null) {
+            query.setParameter("after", after);
+        }
+        return query.getResultList().stream().map(ShieldEntity::row).toList();
+    }
+
+    @Override
+    public List<ShieldRow> shieldsFrom(UUID campaignId, int offset, int limit) {
+        if (limit < 1 || offset < 0) {
+            return List.of();
+        }
+        return em().createQuery(SHIELDS, ShieldEntity.class).setParameter("campaign", campaignId).setFirstResult(offset)
+                .setMaxResults(limit).getResultList().stream().map(ShieldEntity::row).toList();
+    }
+
+    @Override
+    public long shieldCount(UUID campaignId) {
+        return em().createQuery(SHIELD_COUNT, Long.class).setParameter("campaign", campaignId).getSingleResult();
+    }
+
+    @Override
+    public boolean shieldNameTaken(UUID campaignId, byte[] nameFingerprint, UUID except) {
+        return !em().createQuery(SHIELD_NAME_TAKEN, UUID.class).setParameter("campaign", campaignId)
+                .setParameter("fingerprint", nameFingerprint).setParameter("except", except)
+                .setMaxResults(1).getResultList().isEmpty();
+    }
+
+    @Override
+    public Optional<ShieldRow> renameShield(UUID campaignId, UUID id, long version, byte[] name, byte[] nameFingerprint) {
+        Optional<ShieldEntity> found = shield(campaignId, id);
+        if (found.isEmpty()) {
+            return Optional.empty();
+        }
+        ShieldEntity entity = found.get();
+        if (entity.version() != version) {
+            throw new LibraryConflict(LibraryConflict.Reason.STALE_VERSION);
+        }
+        entity.rename(name, nameFingerprint);
+        flushChecked(em());
+        return Optional.of(entity.row());
+    }
+
+    @Override
+    public int deleteShieldsOf(Collection<UUID> campaignIds) {
+        if (campaignIds.isEmpty()) {
+            return 0;
+        }
+        EntityManager em = em();
+        List<ShieldEntity> going = em.createQuery(SHIELDS_OF, ShieldEntity.class).setParameter("campaigns", campaignIds)
+                .getResultList();
+        if (going.isEmpty()) {
+            return 0;
+        }
+        // Story 6.4: their rolls first, which roll_shield_fkey would otherwise refuse.
+        removeRollsOf(going.stream().map(ShieldEntity::id).toList());
+        going.forEach(em::remove);
+        em.flush();
+        return going.size();
+    }
+
+    @Override
+    public Optional<CampaignRow> lockCampaign(UUID id) {
+        return em().createQuery(CAMPAIGN_BY_ID, CampaignEntity.class).setParameter("id", id)
+                .setLockMode(LockModeType.PESSIMISTIC_WRITE).getResultList().stream().findFirst()
+                .map(CampaignEntity::row);
+    }
+
+    @Override
+    public boolean markShieldDeleting(UUID campaignId, UUID id, Instant at) {
+        Optional<ShieldEntity> found = shield(campaignId, id);
+        found.ifPresent(entity -> {
+            entity.markDeleting(at);
+            flushChecked(em());
+        });
+        return found.isPresent();
+    }
+
+    @Override
+    public boolean shieldDeleting(UUID id) {
+        return deletingShield(id).isPresent();
+    }
+
+    @Override
+    public boolean deleteDeletingShield(UUID id) {
+        Optional<ShieldEntity> found = deletingShield(id);
+        found.ifPresent(entity -> {
+            EntityManager em = em();
+            // Story 6.4: its rolls first, which roll_shield_fkey would otherwise refuse.
+            removeRollsOf(List.of(id));
+            em.remove(entity);
+            em.flush();
+        });
+        return found.isPresent();
+    }
+
+    @Override
+    public boolean insertRoll(RollRow row) {
+        return em().createNativeQuery(INSERT_ROLL).setParameter("id", row.id()).setParameter("owner", row.ownerId())
+                .setParameter("shield", row.shieldId()).setParameter("rollKey", row.rollKey())
+                .setParameter("content", row.content()).setParameter("rolledAt", row.rolledAt())
+                .setParameter("createdAt", row.createdAt()).executeUpdate() == 1;
+    }
+
+    @Override
+    public Optional<RollRow> findRollByKey(UUID rollKey) {
+        return em().createQuery(ROLL_BY_KEY, RollEntity.class).setParameter("rollKey", rollKey).getResultList().stream()
+                .findFirst().map(RollEntity::row);
+    }
+
+    @Override
+    public List<RollRow> rolls(UUID shieldId, UUID before, int limit) {
+        if (limit < 1) {
+            return List.of();
+        }
+        EntityManager em = em();
+        TypedQuery<RollEntity> query;
+        if (before == null) {
+            query = em.createQuery(ROLLS, RollEntity.class);
+        } else {
+            Optional<Instant> at = em.createQuery(ROLL_TIME, Instant.class).setParameter("id", before)
+                    .setParameter("shield", shieldId).getResultList().stream().findFirst();
+            if (at.isEmpty()) {
+                return List.of();
+            }
+            query = em.createQuery(ROLLS_BEFORE, RollEntity.class).setParameter("at", at.get())
+                    .setParameter("before", before);
+        }
+        return query.setParameter("shield", shieldId).setMaxResults(limit).getResultList().stream()
+                .map(RollEntity::row).toList();
+    }
+
+    @Override
+    public List<RollRow> ownerRolls(UUID after, int limit) {
+        if (limit < 1) {
+            return List.of();
+        }
+        TypedQuery<RollEntity> query = em().createQuery(after == null ? OWNER_ROLLS : OWNER_ROLLS_AFTER,
+                RollEntity.class).setMaxResults(limit);
+        if (after != null) {
+            query.setParameter("after", after);
+        }
+        return query.getResultList().stream().map(RollEntity::row).toList();
+    }
+
+    @Override
+    public long rollCount(UUID shieldId) {
+        return em().createQuery(ROLL_COUNT, Long.class).setParameter("shield", shieldId).getSingleResult();
+    }
+
+    @Override
+    public int deleteRollsOf(UUID shieldId) {
+        return removeRollsOf(List.of(shieldId));
+    }
+
+    /** Removes the owner's rolls of these Shields (each read first, so only the owner's rows are reached). */
+    private int removeRollsOf(Collection<UUID> shieldIds) {
+        EntityManager em = em();
+        List<RollEntity> going = em.createQuery(ROLLS_OF, RollEntity.class).setParameter("shields", shieldIds)
+                .getResultList();
+        going.forEach(em::remove);
+        em.flush();
+        return going.size();
+    }
+
+    private Optional<ShieldEntity> deletingShield(UUID id) {
+        return em().createQuery(DELETING_SHIELD, ShieldEntity.class).setParameter("id", id).getResultList().stream()
+                .findFirst();
+    }
+
+    private Optional<ShieldEntity> shield(UUID campaignId, UUID id) {
+        return em().createQuery(SHIELD_BY_ID, ShieldEntity.class).setParameter("id", id)
+                .setParameter("campaign", campaignId).getResultList().stream().findFirst();
+    }
+
     private Optional<CampaignEntity> deletingCampaign(UUID id) {
         return em().createQuery("select c from LibraryCampaign c where c.id = :id and c.state = :state",
                         CampaignEntity.class)
@@ -390,7 +648,7 @@ class JpaLibraryStore implements LibraryStore {
                 .getResultList().stream().findFirst();
     }
 
-    /** Writes a system or a campaign now, so that its key or its version refuses it here, as a {@link LibraryConflict}. */
+    /** Writes a system, a campaign or a Shield now, so that its key or its version refuses it here, as a {@link LibraryConflict}. */
     private static void flushChecked(EntityManager em) {
         try {
             em.flush();
@@ -416,6 +674,14 @@ class JpaLibraryStore implements LibraryStore {
                     && CAMPAIGN_NAME_KEY.equalsIgnoreCase(violation.getConstraintName())) {
                 return Optional.of(new LibraryConflict(LibraryConflict.Reason.CAMPAIGN_NAME_TAKEN));
             }
+            if (cause instanceof ConstraintViolationException violation
+                    && SHIELD_NAME_KEY.equalsIgnoreCase(violation.getConstraintName())) {
+                return Optional.of(new LibraryConflict(LibraryConflict.Reason.SHIELD_NAME_TAKEN));
+            }
+            if (cause instanceof ConstraintViolationException violation
+                    && UNNAMED_SHIELD_KEY.equalsIgnoreCase(violation.getConstraintName())) {
+                return Optional.of(new LibraryConflict(LibraryConflict.Reason.UNNAMED_SHIELD_TAKEN));
+            }
         }
         return Optional.empty();
     }
@@ -433,5 +699,50 @@ class JpaLibraryStore implements LibraryStore {
             }
         }
         return current;
+    }
+
+    @Override
+    public Optional<SampleLibraryRow> sampleLibrary() {
+        List<?> found = em().createNativeQuery("select owner_id, system_id from sample_library where id = 1")
+                .getResultList();
+        return found.stream().findFirst().map(row -> {
+            Object[] values = (Object[]) row;
+            return new SampleLibraryRow((UUID) values[0], (UUID) values[1]);
+        });
+    }
+
+    @Override
+    public SampleLibraryRow saveSampleLibrary(SampleLibraryRow row) {
+        em().createNativeQuery("insert into sample_library (id, owner_id, system_id) values (1, :owner, :system)"
+                        + " on conflict do nothing")
+                .setParameter("owner", row.ownerId()).setParameter("system", row.systemId()).executeUpdate();
+        return sampleLibrary().orElseThrow(() -> new IllegalStateException("library.sample_library_missing"));
+    }
+
+    @Override
+    public Optional<UUID> sampleFile(byte[] fingerprint) {
+        List<?> found = em().createNativeQuery("select material_id from sample_library_file"
+                + " where fingerprint = :fingerprint", UUID.class).setParameter("fingerprint", fingerprint).getResultList();
+        return found.stream().findFirst().map(UUID.class::cast);
+    }
+
+    @Override
+    public boolean sampleFileMaterial(UUID materialId) {
+        return !em().createNativeQuery("select material_id from sample_library_file where material_id = :material",
+                UUID.class).setParameter("material", materialId).getResultList().isEmpty();
+    }
+
+    @Override
+    public boolean saveSampleFile(byte[] fingerprint, UUID materialId) {
+        return em().createNativeQuery("insert into sample_library_file (fingerprint, material_id)"
+                        + " values (:fingerprint, :material) on conflict do nothing")
+                .setParameter("fingerprint", fingerprint).setParameter("material", materialId).executeUpdate() == 1;
+    }
+
+    @Override
+    public Optional<CampaignRow> sampleCampaign() {
+        return em().createQuery("select c from LibraryCampaign c where c.sample = true and" + READY_CAMPAIGN
+                        + " order by c.id", CampaignEntity.class)
+                .setMaxResults(1).getResultList().stream().findFirst().map(CampaignEntity::row);
     }
 }

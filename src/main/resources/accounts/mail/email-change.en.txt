@@ -1,0 +1,11 @@
+Confirm your new email address on GMshield
+
+Hello, {username}!
+
+Someone, perhaps you, asked to move the email address of your GMshield account to this address. To confirm it, open this link within the next 24 hours:
+
+{link}
+
+The link works once. Until it is opened, the account keeps its previous address. If this was not you, ignore this email: nothing changes.
+
+GMshield

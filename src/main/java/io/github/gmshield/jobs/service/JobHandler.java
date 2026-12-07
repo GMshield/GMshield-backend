@@ -23,12 +23,12 @@ public interface JobHandler {
     Lane lane();
 
     /**
-     * Whether a job of this kind calls a model (Story 2.10). Each claim of such a kind resolves the provider, model and
-     * tier through {@link ModelChoices}, records them on the job row and sends them with the claim; a worker that did
-     * not state that provider is refused the job ({@code job.provider_unavailable}). No production kind calls a model
-     * yet.
+     * Whether this job calls a model (Story 2.10; from Story 4.2 per job, since only some steps of a kind may). Each
+     * claim of such a job resolves the provider, model and tier through {@link ModelChoices}, records them on the job
+     * row and sends them with the claim; a worker that did not state that provider is refused the job
+     * ({@code job.provider_unavailable}). Asked at each claim as the owner, in the claim's transaction.
      */
-    default boolean callsModel() {
+    default boolean callsModel(JobRef job) {
         return false;
     }
 
@@ -52,6 +52,26 @@ public interface JobHandler {
      */
     default List<JobPassage> passages(JobRef job, List<UUID> ids) {
         throw JobProblems.passagesRefused();
+    }
+
+    /**
+     * The records with these ids (1 to 100, none null), for the job's live claim (Story 4.3 part C), served to the
+     * worker by {@code POST .../records}: as {@link #passages}, the handler checks every id against what its job may
+     * read before anything is decrypted, and answers them in the order asked, each once. Runs as the owner, in a read
+     * transaction of its own. A kind whose jobs read no record keeps this default: {@code job.records_refused} (403).
+     */
+    default List<JobRecord> records(JobRef job, List<UUID> ids) {
+        throw JobProblems.recordsRefused();
+    }
+
+    /**
+     * The terms of the job's question resolved within its scope (Story 4.6, internal contract 1.23.0), for the job's
+     * live claim, served to the worker by {@code POST .../terms}, which sends no body: the handler reads the question
+     * itself. Runs as the owner, in a read transaction of its own. A kind whose jobs resolve no term keeps this default:
+     * {@code job.terms_refused} (403).
+     */
+    default JobTerms terms(JobRef job) {
+        throw JobProblems.termsRefused();
     }
 
     /**

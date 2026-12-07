@@ -91,6 +91,39 @@ public class FileStore {
         }
     }
 
+    /**
+     * Removes every file of the owner, its whole folder (Story 8.7: an account's deletion). Idempotent: an owner without
+     * a folder is fine. Afterwards the owner's folder is gone.
+     */
+    public void deleteOwner(UUID ownerId) {
+        Path folder = root.resolve(ownerId.toString());
+        if (!Files.isDirectory(folder, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            return;
+        }
+        try (java.util.stream.Stream<Path> files = Files.list(folder)) {
+            for (Path file : (Iterable<Path>) files::iterator) {
+                String name = file.getFileName().toString();
+                if (Files.isDirectory(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    deleteFile(ownerId, UUID.fromString(name));
+                } else {
+                    Files.deleteIfExists(file);
+                }
+            }
+        } catch (NoSuchFileException gone) {
+            return;
+        } catch (IOException e) {
+            throw new UncheckedIOException("owner's files not removed", e);
+        } catch (IllegalArgumentException notAFile) {
+            throw new UncheckedIOException("owner's files not removed", new IOException("unexpected folder"));
+        }
+        try {
+            Files.deleteIfExists(folder);
+            syncDirectory(root);
+        } catch (IOException e) {
+            throw new UncheckedIOException("owner's files not removed", e);
+        }
+    }
+
     /** Whether the file has a folder, that is, at least one piece was written and it is not removed. */
     public boolean fileExists(UUID ownerId, UUID fileId) {
         return Files.isDirectory(root.resolve(ownerId.toString()).resolve(fileId.toString()));

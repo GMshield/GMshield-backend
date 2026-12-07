@@ -8,6 +8,8 @@ import io.github.gmshield.materials.service.Materials;
 import io.github.gmshield.materials.service.PageProblems;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.ApiProblem;
+import io.github.gmshield.shared.service.ContentDispositions;
+import io.github.gmshield.shared.service.OwnerContext;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
@@ -23,6 +25,8 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.regex.Pattern;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
@@ -72,6 +76,7 @@ class MaterialController {
     static final String DISCARD = "/api/v1/materials/{id}/discard";
     static final String DELETION = "/api/v1/materials/{id}/deletion";
     static final String VERSION = "/api/v1/materials/{id}/versions/{versionId}";
+    static final String ORIGINAL = "/api/v1/materials/{id}/original";
     static final String WEBP = "image/webp";
     /** A page number as text: 1 to 9,999,999, never a sign or a leading zero; anything else is a page nowhere. */
     private static final Pattern PAGE_NUMBER = Pattern.compile("[1-9][0-9]{0,6}");
@@ -81,6 +86,7 @@ class MaterialController {
     /** A page's position: 0, or up to six digits with no leading zero. */
     private static final Pattern OFFSET = Pattern.compile("0|[1-9][0-9]{0,5}");
     private static final String SESSION_SUMMARY = " session.required (401) without a session.";
+    private static final Logger log = LoggerFactory.getLogger(MaterialController.class);
 
     private final Materials materials;
     private final MaterialActions actions;
@@ -266,9 +272,22 @@ class MaterialController {
         }
     }
 
+    @Schema(name = "MaterialOriginal", requiredProperties = {"format", "sizeBytes"}, description = "The cleaned"
+            + " original GET /api/v1/materials/{id}/original serves (contract 1.75.0)")
+    record OriginalView(
+            @Schema(description = "Its format: pdf (a PDF with active content removed, or the PDF assembled from an"
+                    + " image set), txt or markdown (unchanged)", example = "pdf",
+                    allowableValues = {"pdf", "txt", "markdown"}) String format,
+            @Schema(description = "Its size in bytes", format = "int64", example = "134217728") long sizeBytes) {
+
+        static OriginalView of(Materials.OriginalFile original) {
+            return original == null ? null : new OriginalView(original.format(), original.sizeBytes());
+        }
+    }
+
     @JsonInclude(JsonInclude.Include.NON_NULL)
     @Schema(name = "Material", requiredProperties = {"id", "name", "state", "actions", "version", "belonging",
-        "serving", "superseded"})
+        "serving", "superseded", "original"})
     record MaterialView(
             @Schema(description = "The material's id", format = "uuid", example = "0190a0b0-0000-7000-8000-000000000003")
             String id,
@@ -304,7 +323,12 @@ class MaterialController {
                     types = {"object", "null"}, implementation = ServingView.class) ServingView serving,
             @ArraySchema(arraySchema = @Schema(description = "The material's superseded versions, newest first; a"
                     + " version whose removal is recorded is left out; empty when there is none (contract 1.24.0)"),
-                    schema = @Schema(implementation = SupersededView.class)) List<SupersededView> superseded) {
+                    schema = @Schema(implementation = SupersededView.class)) List<SupersededView> superseded,
+            @JsonInclude(JsonInclude.Include.ALWAYS)
+            @Schema(description = "The cleaned original GET /api/v1/materials/{id}/original serves: the current"
+                    + " version's, else the ready version's; null when there is none. Only the answer for one material"
+                    + " carries it: a list row always has null (contract 1.75.0)",
+                    types = {"object", "null"}, implementation = OriginalView.class) OriginalView original) {
 
         static MaterialView of(Materials.Material material) {
             return new MaterialView(material.id().toString(), material.name(), material.state(), material.kind(),
@@ -313,7 +337,8 @@ class MaterialController {
                     material.failure(), material.actions(),
                     material.imageSet() == null ? null : ImageSetView.of(material.imageSet()), material.version(),
                     material.size(), BelongingView.of(material.belonging()), ServingView.of(material.serving()),
-                    material.superseded().stream().map(SupersededView::of).toList());
+                    material.superseded().stream().map(SupersededView::of).toList(),
+                    OriginalView.of(material.original()));
         }
 
         @Override
@@ -590,6 +615,52 @@ class MaterialController {
         }
     }
 
+    // No `produces`: a refusal is problem JSON, which a file's Accept would otherwise turn into a 406.
+    @GetMapping(path = ORIGINAL)
+    @Operation(operationId = "getMaterialOriginal", summary = "The cleaned original of one of the account's materials"
+            + " (contract 1.75.0), streamed and decrypted one piece at a time, as an attachment named after the"
+            + " material with its format's extension (filename*), no-store and nosniff: a PDF with active content"
+            + " removed (also the PDF assembled from an image set), or a text or Markdown file unchanged. It is the"
+            + " current version's when that version has one, else the ready version's; never a superseded or"
+            + " discarded version's. No Range. request.not_found (404) for any other id, and for a material with no"
+            + " original (its first version not cleaned yet, or failed before);" + SESSION_SUMMARY,
+            parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER,
+                    description = "The session token", schema = @Schema(type = "string")),
+            responses = @ApiResponse(responseCode = "200", description = "The cleaned original, as an attachment",
+                    content = {
+                        @Content(mediaType = MediaType.APPLICATION_PDF_VALUE,
+                                schema = @Schema(type = "string", format = "binary")),
+                        @Content(mediaType = "text/plain;charset=utf-8",
+                                schema = @Schema(type = "string", format = "binary")),
+                        @Content(mediaType = "text/markdown;charset=utf-8",
+                                schema = @Schema(type = "string", format = "binary"))}))
+    void original(@Parameter(description = "The material's id", schema = @Schema(type = "string", format = "uuid"))
+                  @PathVariable("id") String id,
+                  @Parameter(hidden = true) HttpServletResponse response) throws IOException {
+        Materials.Original original = parse(id).flatMap(materials::original)
+                .orElseThrow(() -> new ApiException(ApiProblem.forStatus(404)));
+        response.setStatus(HttpStatus.OK.value());
+        response.setContentType(original.mediaType());
+        response.setContentLengthLong(original.size());
+        response.setHeader(HttpHeaders.CONTENT_DISPOSITION, ContentDispositions.attachment(original.fileName()));
+        response.setHeader(HttpHeaders.CACHE_CONTROL, CacheControl.noStore().getHeaderValue());
+        response.setHeader("X-Content-Type-Options", "nosniff");
+        UUID owner = OwnerContext.require();
+        try (OutputStream out = response.getOutputStream()) {
+            original.writeTo(out);
+        } catch (IOException | RuntimeException aborted) {
+            // The client went away mid-stream (a cancelled download), or a piece could not be read after the headers
+            // went (a deletion meanwhile): the answer is committed, so no problem is written into it.
+            log.atInfo().addKeyValue("ownerId", owner).addKeyValue("materialId", id)
+                    .addKeyValue("fileId", original.fileId()).log("material.original_aborted");
+            return;
+        }
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("materialId", id)
+                .addKeyValue("fileId", original.fileId())
+                .addKeyValue("format", original.format()).addKeyValue("sizeBytes", original.size())
+                .log("material.original_served");
+    }
+
     @Schema(name = "ReportSection", requiredProperties = {"level", "title", "page"})
     record SectionView(
             @Schema(description = "The heading's level, from 0 (the outermost)", format = "int32", example = "1")
@@ -612,40 +683,57 @@ class MaterialController {
     @Schema(name = "ReportWarning", requiredProperties = {"code", "count"})
     record WarningView(
             @Schema(description = "What the backend found: report.pages_unreadable (pages that could not be read),"
-                    + " report.pages_unopened (of those, pages whose reading crashed, with no view) or"
-                    + " report.outline_empty (no section was found; count 0)", example = "report.pages_unreadable",
-                    allowableValues = {"report.pages_unreadable", "report.pages_unopened", "report.outline_empty"})
+                    + " report.pages_unopened (of those, pages whose reading crashed, with no view),"
+                    + " report.outline_empty (no section was found; count 0) or, from contract 1.34.0,"
+                    + " report.records_unread (pages whose records could not be read; their passages were kept)",
+                    example = "report.pages_unreadable", allowableValues = {"report.pages_unreadable",
+                    "report.pages_unopened", "report.outline_empty", "report.records_unread"})
             String code,
             @Schema(description = "How many", format = "int32", example = "12") int count) {
     }
 
-    @Schema(name = "MaterialReport", requiredProperties = {"outline", "unreadable", "warnings"})
+    @Schema(name = "ReportRecordCount", requiredProperties = {"type", "count"}, description = "How many records of one"
+            + " record type the version has (contract 1.34.0)")
+    record RecordCountView(
+            @Schema(description = "The record type's key: a core key, or from contract 1.39.0 the key of a type the GM"
+                    + " approved (a client names it from its system's record types, and shows the key when none"
+                    + " matches)", example = "spell", pattern = "^[a-z][a-z0-9_]{0,31}$") String type,
+            @Schema(description = "How many, at least 1", format = "int64", minimum = "1", example = "30") long count) {
+    }
+
+    @Schema(name = "MaterialReport", requiredProperties = {"outline", "unreadable", "warnings", "records"})
     record ReportView(
             @ArraySchema(arraySchema = @Schema(description = "The sections in reading order"),
                     schema = @Schema(implementation = SectionView.class)) List<SectionView> outline,
             @ArraySchema(arraySchema = @Schema(description = "The unreadable pages, as runs of consecutive pages in"
                     + " page order"), schema = @Schema(implementation = RunView.class)) List<RunView> unreadable,
             @ArraySchema(arraySchema = @Schema(description = "Facts about the version, each with a count"),
-                    schema = @Schema(implementation = WarningView.class)) List<WarningView> warnings) {
+                    schema = @Schema(implementation = WarningView.class)) List<WarningView> warnings,
+            @ArraySchema(arraySchema = @Schema(description = "The version's records by type (contract 1.34.0), the core"
+                    + " types in their order, then from contract 1.39.0 the other keys alphabetically, each type with"
+                    + " at least one; empty when it has none"),
+                    schema = @Schema(implementation = RecordCountView.class)) List<RecordCountView> records) {
 
         static ReportView of(Materials.Report report) {
             return new ReportView(report.outline().stream()
                     .map(section -> new SectionView(section.level(), section.title(), section.page())).toList(),
                     report.unreadable().stream().map(run -> new RunView(run.firstPage(), run.lastPage())).toList(),
                     report.warnings().stream().map(warning -> new WarningView(warning.code(), warning.count()))
-                            .toList());
+                            .toList(),
+                    report.records().stream().map(count -> new RecordCountView(count.type(), count.count())).toList());
         }
 
         @Override
         public String toString() {
-            return "ReportView[sections=" + outline.size() + ", unreadable=" + unreadable.size() + "]";
+            return "ReportView[sections=" + outline.size() + ", unreadable=" + unreadable.size() + ", records="
+                    + records.size() + "]";
         }
     }
 
     @GetMapping(path = REPORT, produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "getMaterialReport", summary = "The quality report of one of the account's materials:"
-            + " its current version's outline, unreadable pages and warnings, while that version needs review or is"
-            + " ready (the counts are the material's pages). request.not_found (404) for another owner's material,"
+            + " its current version's outline, unreadable pages, warnings and (contract 1.34.0) records by type, while"
+            + " that version needs review or is ready (the counts are the material's pages). request.not_found (404) for another owner's material,"
             + " an unknown or malformed id, or a version in any other state;" + SESSION_SUMMARY,
             parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER,
                     description = "The session token", schema = @Schema(type = "string")))
@@ -681,7 +769,11 @@ class MaterialController {
             + " cap. From contract 1.23.0, on a ready material: a new version, waiting, read from a copy of the ready"
             + " version's cleaned original, which keeps serving unchanged until the new one is accepted;"
             + " material.version_in_progress (409) while another version is on its way; request.not_found (404) also"
-            + " for a material whose every place is being deleted." + ACTION_SUMMARY,
+            + " for a material whose every place is being deleted."
+            + " From contract 1.79.0: limit.pages (403, params limit, value, used and resetsAt) when a ready material's pages"
+            + " do not fit an ordinary account's month; limit.storage (403) when the copy"
+            + " of its file passes an ordinary account's storage, and limit.server_storage (403) for any account while"
+            + " the server's disk is too full (params limit, value and used)." + ACTION_SUMMARY,
             parameters = @Parameter(name = SESSION_HEADER, in = ParameterIn.HEADER,
                     description = "The session token", schema = @Schema(type = "string")))
     ResponseEntity<MaterialView> reprocess(
@@ -693,7 +785,9 @@ class MaterialController {
     @PostMapping(path = RETRY, produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "retryMaterial", summary = "Starts again the failed current version of one of the account's"
             + " materials, from its cleaned original or its uploaded file: it becomes processing."
-            + " ingestion.too_many_steps (409) when a new step would pass the version's step cap." + ACTION_SUMMARY,
+            + " ingestion.too_many_steps (409) when a new step would pass the version's step cap."
+            + " From contract 1.79.0: limit.pages (403, params limit, value, used and resetsAt) when the version's pages"
+            + " do not fit an ordinary account's month." + ACTION_SUMMARY,
             parameters = @Parameter(name = SESSION_HEADER, in = ParameterIn.HEADER,
                     description = "The session token", schema = @Schema(type = "string")))
     ResponseEntity<MaterialView> retry(

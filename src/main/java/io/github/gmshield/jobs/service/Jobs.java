@@ -140,6 +140,18 @@ public class Jobs {
     }
 
     /**
+     * Whether one of {@code jobIds} is a job of the bound owner that ended ({@code done}, {@code failed} or
+     * {@code cancelled}) after {@code since} (Story 10.6 part A: an index change that ended after an index count was
+     * created), in one read joined to the caller's transaction: another owner's job, an unknown one or one that has not
+     * ended counts as none.
+     */
+    public boolean endedSince(Collection<UUID> jobIds, Instant since) {
+        Objects.requireNonNull(since, "since");
+        UUID owner = OwnerContext.require();
+        return !jobIds.isEmpty() && storage.joined().endedSince(Set.copyOf(jobIds), owner, since);
+    }
+
+    /**
      * Those of {@code jobIds} that are jobs of the bound owner that ended {@code failed} (indexing at worker start), in
      * one read joined to the caller's transaction: another owner's job, an unknown one or one in any other state is
      * left out.
@@ -205,6 +217,56 @@ public class Jobs {
             }
         }
         return Optional.ofNullable(latest);
+    }
+
+    /**
+     * Story 8.7 (an account's deletion): locks and cancels every unended job of the bound owner but those of
+     * {@code exceptKind}, in the caller's transaction, as {@link #claimLapse} and {@link #cancel} do each; answers the
+     * latest claim lapse of those that were running, empty when none was.
+     */
+    public Optional<Instant> cancelAllOfOwner(String exceptKind) {
+        Objects.requireNonNull(exceptKind, "exceptKind");
+        UUID owner = OwnerContext.require();
+        List<UUID> unended = storage.joined().unendedOfOwner(owner, exceptKind);
+        Optional<Instant> lapse = claimLapse(unended);
+        int cancelled = 0;
+        for (UUID jobId : unended) {
+            cancelled += cancel(jobId) ? 1 : 0;
+        }
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("cancelled", cancelled).log("job.owner_cancelled");
+        return lapse;
+    }
+
+    /**
+     * The states of the bound owner's jobs of {@code kind}, oldest first (Story 8.7: whether an account's index removal
+     * is done), in one read joined to the caller's transaction.
+     */
+    public List<String> statesOfKind(String kind) {
+        Objects.requireNonNull(kind, "kind");
+        UUID owner = OwnerContext.require();
+        return storage.joined().ofKind(owner, kind).stream().map(JobRow::state).toList();
+    }
+
+    /**
+     * Story 8.7 (an account's deletion): deletes every job of the bound owner but those of {@code exceptKind}, with
+     * their outputs' rows, in the caller's transaction; answers how many jobs went. Their files go with the owner's
+     * folder of the file store.
+     */
+    public int deleteAllOfOwner(String exceptKind) {
+        Objects.requireNonNull(exceptKind, "exceptKind");
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("jobs.transaction_required");
+        }
+        return storage.joined().deleteOfOwner(OwnerContext.require(), exceptKind);
+    }
+
+    /** Story 8.7: deletes every job of the bound owner of {@code kind}, as {@link #deleteAllOfOwner} does the others. */
+    public int deleteOfKind(String kind) {
+        Objects.requireNonNull(kind, "kind");
+        if (!TransactionSynchronizationManager.isActualTransactionActive()) {
+            throw new IllegalStateException("jobs.transaction_required");
+        }
+        return storage.joined().deleteOfKind(OwnerContext.require(), kind);
     }
 
     /**

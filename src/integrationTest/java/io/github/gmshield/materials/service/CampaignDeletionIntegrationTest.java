@@ -2,11 +2,14 @@ package io.github.gmshield.materials.service;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import io.github.gmshield.accounts.service.Accounts;
+import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.conversations.service.Conversations;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.library.service.Library;
 import io.github.gmshield.library.service.SystemDeletion;
 import io.github.gmshield.library.service.SystemDeletionHandler;
+import io.github.gmshield.library.service.TestLibraries;
 import io.github.gmshield.materials.data.MaterialStore;
 import io.github.gmshield.materials.data.PassageRow;
 import io.github.gmshield.materials.data.VersionFileRow;
@@ -48,14 +51,17 @@ import org.springframework.transaction.support.TransactionTemplate;
 @SpringBootTest(properties = {"GMSHIELD_MODE=test", "gmshield.jobs.sweep.enabled=false",
     "gmshield.materials.upload-sweep.enabled=false",
     "gmshield.materials.version-removal-sweep.enabled=false",
-    "gmshield.library.deletion-sweep.enabled=false",
+    "gmshield.library.deletion-sweep.enabled=false", "gmshield.exports.sweep.enabled=false",
     "gmshield.materials.index-retry-sweep.enabled=false",
+    "gmshield.materials.index-count.enabled=false",
     "gmshield.files.dir=${java.io.tmpdir}/gmshield-campaign-deletion-it"})
 @ActiveProfiles("test-mode")
 class CampaignDeletionIntegrationTest {
 
     private static final int KIB = 1024;
 
+    @Autowired
+    private Accounts accounts;
     @Autowired
     private Uploads uploads;
     @Autowired
@@ -174,10 +180,14 @@ class CampaignDeletionIntegrationTest {
         assertThat(count("turn", "id in (?, ?)", turn, again)).isZero();
         assertThat(count("turn", "id = ?", siblingTurn)).isOne();
         assertThat(count("campaign", "id = ?", target)).isOne();
+        assertThat(count("shield", "campaign_id = ?", target)).isOne();
 
         assertThat(deletion.run(a.id(), deletionId)).isTrue();
 
         assertThat(count("campaign", "id = ?", target)).isZero();
+        // Story 6.1: its Shield went before its row, which shield_campaign_fkey names; the sibling's stays.
+        assertThat(count("shield", "campaign_id = ?", target)).isZero();
+        assertThat(count("shield", "campaign_id = ?", sibling)).isOne();
         assertThat(count("conversation", "campaign_id = ?", target)).isZero();
         assertThat(count("turn_event_batch", "turn_id = ?", turn)).isZero();
         assertThat(count("turn_reference", "turn_id = ?", turn)).isZero();
@@ -338,9 +348,9 @@ class CampaignDeletionIntegrationTest {
     // --- helpers
 
     private Owner owner() throws Exception {
-        UUID id = Ids.newId();
+        UUID id = TestAccounts.ordinary(accounts);
         return as(id, () -> {
-            new TransactionTemplate(transactions).executeWithoutResult(status -> library.createStarter(Language.PT_BR));
+            new TransactionTemplate(transactions).executeWithoutResult(status -> TestLibraries.starter(library, Language.PT_BR));
             Library.Campaign campaign = library.currentCampaign().orElseThrow();
             return new Owner(id, campaign.id(), campaign.system().id());
         });
