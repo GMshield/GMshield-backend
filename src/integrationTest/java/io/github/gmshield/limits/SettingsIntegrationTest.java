@@ -172,7 +172,9 @@ class SettingsIntegrationTest {
 
     @Test
     void anActorBeingRemovedFromTheAllowlistSavesNothing() throws Exception {
-        UUID other = account();
+        // F15: the administrator left after the removal has Google linked, else the removal is refused at once.
+        UUID other = TestAccounts.google(accounts);
+        created.add(other);
         TestAccounts.allowlist(accounts, other);
         // The removal stops at its audit entry, its transaction open and the tier changed in it.
         jdbc.sql("create function refuse_it() returns trigger language plpgsql as $$ begin"

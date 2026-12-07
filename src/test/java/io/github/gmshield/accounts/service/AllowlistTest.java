@@ -88,6 +88,20 @@ class AllowlistTest {
     }
 
     @Test
+    void anAdministratorWithoutGoogleDoesNotCountAsAnotherAdministrator() {
+        UUID actor = administrator();
+        UUID withoutGoogle = TestAccounts.ordinary(accounts);
+        TestAccounts.allowlist(accounts, withoutGoogle);
+
+        // F15: it cannot administer, so the last one who can stays.
+        assertUnchanged(LAST, actor, () -> allowlist.remove(actor, actor));
+        UUID withGoogle = administrator();
+        allowlist.remove(actor, actor);
+        assertThat(accounts.byId(actor).orElseThrow().administrator()).isFalse();
+        assertThat(accounts.byId(withGoogle).orElseThrow().administrator()).isTrue();
+    }
+
+    @Test
     void blockedUnconfirmedDeletingAndUnreadableAccountsDoNotCountAsAdministrators() {
         UUID actor = administrator();
         sealedAs(administrator(), "blocked", true);
@@ -261,7 +275,7 @@ class AllowlistTest {
     }
 
     private UUID administrator() {
-        UUID id = TestAccounts.ordinary(accounts);
+        UUID id = TestAccounts.google(accounts);
         TestAccounts.allowlist(accounts, id);
         return id;
     }

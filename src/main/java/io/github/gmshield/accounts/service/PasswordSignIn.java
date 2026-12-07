@@ -1,5 +1,6 @@
 package io.github.gmshield.accounts.service;
 
+import io.github.gmshield.accounts.data.SignInMethod;
 import io.github.gmshield.shared.service.ApiException;
 import io.github.gmshield.shared.service.ApiProblem;
 import java.util.Optional;
@@ -88,7 +89,7 @@ public class PasswordSignIn {
         return switch (account.state()) {
             case Account.STATE_ACTIVE -> {
                 log.atInfo().addKeyValue("accountId", account.id()).log("sign_in.password");
-                yield new Outcome(Optional.of(sessions.start(account)), Optional.empty());
+                yield new Outcome(Optional.of(sessions.start(account, SignInMethod.PASSWORD)), Optional.empty());
             }
             case Account.STATE_UNCONFIRMED -> {
                 log.atInfo().addKeyValue("accountId", account.id()).addKeyValue("outcome", "unconfirmed")

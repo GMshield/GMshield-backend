@@ -1,5 +1,6 @@
 package io.github.gmshield.accounts.service;
 
+import io.github.gmshield.accounts.data.SignInMethod;
 import io.github.gmshield.audit.service.AuditLog;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
@@ -114,8 +115,11 @@ public class AccountSettings {
         }));
     }
 
-    /** Changes the password of the signed-in account (see the class) and answers the new session. */
-    public Sessions.Grant changePassword(Account account, String currentPassword, String newPassword,
+    /**
+     * Changes the password of the signed-in account (see the class) and answers the new session, signed in as the session
+     * that asked for the change was ({@code method}, F15).
+     */
+    public Sessions.Grant changePassword(Account account, SignInMethod method, String currentPassword, String newPassword,
                                          Language requestLanguage) {
         UUID accountId = account.id();
         if (!account.hasPassword()) {
@@ -156,7 +160,7 @@ public class AccountSettings {
         int ended = sessions.endAll(accountId, SESSION_END_REASON);
         log.atInfo().addKeyValue("accountId", accountId).addKeyValue("sealVersion", after.sealVersion())
                 .addKeyValue("sessionsEnded", ended).log("account_settings.password_changed");
-        Sessions.Grant grant = sessions.start(after);
+        Sessions.Grant grant = sessions.start(after, method);
         Language language = after.language() == null ? requestLanguage
                 : Language.fromTag(after.language()).orElse(requestLanguage);
         mailer.send(mails.passwordChanged(after.email(), after.username(), language));

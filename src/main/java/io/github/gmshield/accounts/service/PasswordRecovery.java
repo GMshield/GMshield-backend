@@ -2,6 +2,7 @@ package io.github.gmshield.accounts.service;
 
 import io.github.gmshield.accounts.data.AccountConfirmationStore;
 import io.github.gmshield.accounts.data.RecoveryStore;
+import io.github.gmshield.accounts.data.SignInMethod;
 import io.github.gmshield.audit.service.AuditLog;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
@@ -202,7 +203,7 @@ public class PasswordRecovery {
         guard.accountReset(reset.get());
         log.atInfo().addKeyValue("accountId", accountId).addKeyValue("sealVersion", reset.get().sealVersion())
                 .addKeyValue("sessionsEnded", ended).log("password_recovery.reset");
-        return sessions.start(firstAdministrator.considered(reset.get()));
+        return sessions.start(firstAdministrator.considered(reset.get()), SignInMethod.PASSWORD);
     }
 
     /** The link of a token, when it can still be used: present, and its account recoverable at the same seal version. */

@@ -15,10 +15,12 @@ import java.util.regex.Pattern;
  *       token has served a call since it was issued.</li>
  *   <li>{@code previousHash}, {@code overlapUntil}: the token the last renewal replaced, still served for
  *       ordinary calls until {@code overlapUntil}; both absent before the first renewal.</li>
+ *   <li>{@code signInMethod}: how the session was signed in (F15), kept for its whole life.</li>
  * </ul>
  */
 public record Session(UUID id, UUID accountId, int sealVersion, Instant createdAt, Instant lastSeenAt, long version,
-                      String currentHash, boolean currentUsed, String previousHash, Instant overlapUntil) {
+                      String currentHash, boolean currentUsed, String previousHash, Instant overlapUntil,
+                      SignInMethod signInMethod) {
 
     private static final Pattern HASH = Pattern.compile("[0-9a-f]{64}");
 
@@ -27,6 +29,7 @@ public record Session(UUID id, UUID accountId, int sealVersion, Instant createdA
         Objects.requireNonNull(accountId, "accountId");
         Objects.requireNonNull(createdAt, "createdAt");
         Objects.requireNonNull(lastSeenAt, "lastSeenAt");
+        Objects.requireNonNull(signInMethod, "signInMethod");
         if (currentHash == null || !HASH.matcher(currentHash).matches()) {
             throw new IllegalArgumentException("currentHash is the hex of a 32-byte hash");
         }
@@ -36,9 +39,10 @@ public record Session(UUID id, UUID accountId, int sealVersion, Instant createdA
         }
     }
 
-    /** A new session: version 1, its first token unused, no previous token. */
-    public static Session started(UUID id, UUID accountId, int sealVersion, Instant now, byte[] tokenHash) {
-        return new Session(id, accountId, sealVersion, now, now, 1, hex(tokenHash), false, null, null);
+    /** A new session signed in by {@code signInMethod}: version 1, its first token unused, no previous token. */
+    public static Session started(UUID id, UUID accountId, int sealVersion, Instant now, byte[] tokenHash,
+                                  SignInMethod signInMethod) {
+        return new Session(id, accountId, sealVersion, now, now, 1, hex(tokenHash), false, null, null, signInMethod);
     }
 
     /** The hex form of a token hash, as keys and records hold it. */
@@ -52,22 +56,24 @@ public record Session(UUID id, UUID accountId, int sealVersion, Instant createdA
      */
     public Session seen(Instant now, boolean byCurrentToken) {
         return new Session(id, accountId, sealVersion, createdAt, now, version + 1, currentHash,
-                currentUsed || byCurrentToken, previousHash, overlapUntil);
+                currentUsed || byCurrentToken, previousHash, overlapUntil, signInMethod);
     }
 
     /**
      * The same session after a renewal: the next version, a new unused current token issued under
-     * {@code newSealVersion}, and the token it replaces as the previous one until {@code overlapUntil}.
+     * {@code newSealVersion}, and the token it replaces as the previous one until {@code overlapUntil}; the sign-in method
+     * stays.
      */
     public Session renewed(byte[] newTokenHash, int newSealVersion, Instant now, Instant newOverlapUntil) {
         return new Session(id, accountId, newSealVersion, createdAt, now, version + 1, hex(newTokenHash), false,
-                currentHash, newOverlapUntil);
+                currentHash, newOverlapUntil, signInMethod);
     }
 
     @Override
     public String toString() {
         // Hashes are not secrets, but nothing reads them in a log line either.
         return "Session[id=" + id + ", accountId=" + accountId + ", sealVersion=" + sealVersion + ", version=" + version
-                + ", currentUsed=" + currentUsed + ", renewed=" + (previousHash != null) + "]";
+                + ", currentUsed=" + currentUsed + ", renewed=" + (previousHash != null) + ", signInMethod="
+                + signInMethod.stored() + "]";
     }
 }

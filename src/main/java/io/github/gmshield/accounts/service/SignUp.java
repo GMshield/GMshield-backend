@@ -2,6 +2,7 @@ package io.github.gmshield.accounts.service;
 
 import io.github.gmshield.accounts.data.AccountConfirmation;
 import io.github.gmshield.accounts.data.AccountConfirmationStore;
+import io.github.gmshield.accounts.data.SignInMethod;
 import io.github.gmshield.accounts.data.SignUpPendingStore;
 import io.github.gmshield.audit.service.AuditLog;
 import io.github.gmshield.library.service.Language;
@@ -319,7 +320,7 @@ public class SignUp {
         if (confirmed.isEmpty()) {
             throw new ApiException(AccountProblems.CONFIRMATION_INVALID);
         }
-        return sessions.start(firstAdministrator.considered(confirmed.get()));
+        return sessions.start(firstAdministrator.considered(confirmed.get()), SignInMethod.PASSWORD);
     }
 
     /**

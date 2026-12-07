@@ -25,7 +25,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * address is confirmed.
  *
  * <p>A request, in this order: an account with a Google id keeps the address Google gives it
- * ({@code request.email_managed_by_google}); the 8.1 address check ({@code request.email_invalid}); the address the
+ * ({@code request.email_managed_by_google}); an administrator keeps its address too ({@code request.account_allowlisted},
+ * F15: with its password alone it could otherwise move to a Google address and administer through Google there); the
+ * 8.1 address check ({@code request.email_invalid}); the address the
  * account has now, compared without case ({@code request.email_unchanged}); the current password, one Argon2 verify
  * whatever the case ({@code request.current_password_wrong}). Then the same answer whatever happens next: a free
  * address gets a link; an address another account holds gets a mail that says someone asked to move an account to it
@@ -85,6 +87,11 @@ public class EmailChange {
         UUID accountId = account.id();
         if (account.googleId() != null) {
             throw refused(accountId, "google", AccountProblems.EMAIL_MANAGED_BY_GOOGLE);
+        }
+        if (account.administrator()) {
+            // F15: an administrator without Google keeps its address, else its password alone could move it to a Google
+            // address and Google sign-in there would link that identity and administer.
+            throw refused(accountId, "administrator", AccountProblems.ACCOUNT_ALLOWLISTED);
         }
         String address = email == null ? "" : email.strip();
         if (!SignUp.validAddress(address)) {

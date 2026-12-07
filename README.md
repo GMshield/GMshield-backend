@@ -3019,7 +3019,8 @@ and nothing else).
     of the actor), `limit` (1 to 50, default 20) and `offset`. `AdministratorFilter` answers every
     `/api/v1/administration/**` with `session.required` (401) without a session, and to a user who is not an
     administrator with the same `request.not_found` (404) as an unknown address. Usernames are looked up when read, so
-    a deleted account has none. `GET /api/v1/me` says `administrator`.
+    a deleted account has none. `GET /api/v1/me` says `administrator`. From F15 only in a session signed in with
+    Google (below).
   - Rolling back the backend needs nothing (V64 only adds a nullable column). Deploy the backend before the frontend.
 - **The administration dashboard (`administration`, Story 9.5, public contract 1.81.0, V67).** Two read-only routes for
   administrators, behind `AdministratorFilter`, never cached. They answer ids, usernames, words and numbers only.
@@ -3284,6 +3285,46 @@ and nothing else).
     integration tests do.
   - Deploy order: the worker (it answers `index.count`), then the backend. Rolling back: the backend first, with V73's
     header (cancel the unended `index.count` jobs, drop the table), then the worker.
+- **Administration only in a session signed in with Google (`accounts`, `administration`, security report F15, public
+  contract 1.91.0).** Password sign-in is one factor. Google sign-in can carry a second, Google's two-step sign-in on
+  the administrator's Google account: a setting of that Google account, which the backend cannot see or check. So an
+  account on the allowlist administers only in a session started with Google; in a session started with a password it
+  is an ordinary account. This is the cheapest step: passkeys or TOTP, checked by the backend itself, remain the proper
+  fix. Who can be put on the allowlist, and how, is unchanged.
+  - **The method.** Every session records how it was signed in (`accounts.data.SignInMethod`), in its Redis record as
+    `signInMethod`: `google` for a Google sign-in (a returning account, a first sign-in's username step, a link to the
+    password account at the address), `password` for a password sign-in, a password recovery and a sign-up
+    confirmation. A password change starts its new session with the method of the session that asked for it; a renewal
+    keeps it. A session stored before this release has none and counts as `password` (as does any value this version
+    does not write): it fails closed. `session.started` logs the method.
+  - **The routes.** `AdministratorFilter` reads the account and the method together (`Sessions.signedIn`): an
+    administrator in a `password` session gets the same `request.not_found` (404) as any other account, and the refusal
+    is logged as `administration.refused` with the reason `sign_in_method` and the account id only.
+    `AdministratorChecks.actorUnderLock` is unchanged: the filter has already checked the method.
+  - **`GET /api/v1/me`.** `administrator` is true only for an administrator in a `google` session; the required
+    `administrationNeedsGoogle` is true for an administrator in any other session, so the frontend can say "Para
+    administrar, entre com o Google." where the link would be.
+  - **The address of an administrator stays.** `POST /api/v1/account/email` answers an administrator
+    `request.account_allowlisted` (409), logged as `email_change.request_refused` with the reason `administrator`.
+    Otherwise its password alone could move it to a Google address, where a Google sign-in would link that identity
+    and administer. To change it, take the account off the allowlist first.
+  - **The last administrator.** The allowlist's and a deletion's "last administrator" check
+    (`AdministratorChecks.anotherAdministrator`) counts only administrators with a Google identity linked: an
+    administrator never leaves only ones who cannot administer.
+  - **The first administrator.** When the account at `GMSHIELD_FIRST_ADMINISTRATOR` has no Google identity linked,
+    `first_administrator.no_google` is logged as a warning (account id only) at each try: the grant, every later start,
+    and every sign-up confirmation, recovery, Google link and address change at that address. It joins the allowlist
+    all the same, and administers once Google is linked: a Google sign-in at the account's address links it only when
+    Google hosts that address. So the first administrator's address must be one Google hosts (Gmail, or a Google
+    Workspace domain), or that account can never administer.
+  - **Dalton's steps.** Turn on two-step sign-in on the Google account of the administrator; make sure the
+    administrator account has Google linked (sign in once with Google at its address: no `first_administrator.no_google`
+    line at the next start); after the release, sign in again with Google: every session from before counts as
+    `password`.
+  - Deploy order: the backend, then the frontend (it requires contract 1.91.0). Rolling back: the frontend first (an
+    earlier frontend works with 1.91.0), then the backend, which ignores `signInMethod` in the sessions it reads and gives
+    administration back to password sessions. A session the earlier backend renews loses its method, so after rolling
+    forward again administrators sign in again with Google.
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.

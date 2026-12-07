@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.AccountStore;
+import io.github.gmshield.accounts.data.SignInMethod;
 import io.github.gmshield.accounts.service.Account;
 import io.github.gmshield.accounts.service.AccountSettings;
 import io.github.gmshield.accounts.service.MailStandIn;
@@ -182,9 +183,16 @@ class AccountSettingsIntegrationTest {
         String setKey = "gmshield:session:account:" + answered.id();
         assertThat(redis.opsForSet().members(setKey)).hasSize(2);
 
-        Sessions.Grant grant = settings.changePassword(sessions.account(confirmed.token()), PHRASE, NEW_PHRASE,
+        Sessions.SignedIn asking = sessions.signedIn(confirmed.token());
+        assertThat(asking.method()).isEqualTo(SignInMethod.PASSWORD);
+        Sessions.Grant grant = settings.changePassword(asking.account(), asking.method(), PHRASE, NEW_PHRASE,
                 Language.EN);
 
+        // F15: the new session is signed in as the asking one was, and Redis holds the method with it.
+        assertThat(sessions.signedIn(grant.token()).method()).isEqualTo(SignInMethod.PASSWORD);
+        assertThat(redis.opsForSet().members(setKey)).singleElement().satisfies(sessionId ->
+                assertThat(redis.opsForValue().get("gmshield:session:" + sessionId))
+                        .contains("\"signInMethod\":\"password\""));
         assertThat(grant.theme()).isEqualTo("dark");
         assertThat(grant.language()).isNull();
         assertThat(sessions.account(grant.token()).id()).isEqualTo(answered.id());

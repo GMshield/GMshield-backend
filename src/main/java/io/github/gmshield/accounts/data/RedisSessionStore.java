@@ -174,6 +174,7 @@ class RedisSessionStore implements SessionStore {
         value.put("version", session.version());
         value.put("currentHash", session.currentHash());
         value.put("currentUsed", session.currentUsed());
+        value.put("signInMethod", session.signInMethod().stored());
         if (session.previousHash() != null) {
             value.put("previousHash", session.previousHash());
             value.put("overlapUntil", session.overlapUntil().toEpochMilli());
@@ -183,7 +184,8 @@ class RedisSessionStore implements SessionStore {
 
     /**
      * The session of a stored string; empty for nothing, or for anything this version does not write
-     * (a Story 1.9 record, a damaged value): such a session counts as absent, never as an error.
+     * (a Story 1.9 record, a damaged value): such a session counts as absent, never as an error. A session stored
+     * before F15 has no {@code signInMethod}: it is read as {@code password}.
      */
     static Optional<Session> read(String stored) {
         if (stored == null) {
@@ -204,7 +206,9 @@ class RedisSessionStore implements SessionStore {
                     Instant.ofEpochMilli(value.path("lastSeenAt").asLong()), value.path("version").asLong(),
                     value.path("currentHash").asString(), value.path("currentUsed").asBoolean(),
                     renewed ? value.path("previousHash").asString() : null,
-                    renewed ? Instant.ofEpochMilli(value.path("overlapUntil").asLong()) : null));
+                    renewed ? Instant.ofEpochMilli(value.path("overlapUntil").asLong()) : null,
+                    SignInMethod.ofStored(value.path("signInMethod").isString()
+                            ? value.path("signInMethod").asString() : null)));
         } catch (RuntimeException unreadable) {
             return Optional.empty();
         }

@@ -2686,8 +2686,12 @@
       },
       "Me" : {
         "properties" : {
+          "administrationNeedsGoogle" : {
+            "description" : "Whether the account is an administrator that does not administer in this session because it was not signed in with Google; it administers once signed in with Google (contract 1.91.0)",
+            "type" : "boolean"
+          },
           "administrator" : {
-            "description" : "Whether the account is an administrator (Story 9.1)",
+            "description" : "Whether the account administers in this session (Story 9.1): an administrator in a session signed in with Google (contract 1.91.0)",
             "type" : "boolean"
           },
           "firstRun" : {
@@ -2712,7 +2716,7 @@
             "type" : "string"
           }
         },
-        "required" : [ "administrator", "firstRun", "id", "termsAccepted", "username" ],
+        "required" : [ "administrationNeedsGoogle", "administrator", "firstRun", "id", "termsAccepted", "username" ],
         "type" : "object"
       },
       "NewArtifact" : {
@@ -5673,7 +5677,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.90.0"
+    "version" : "1.91.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
@@ -5900,7 +5904,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "Ask to move the account to a new address: it takes effect only when the link mailed to that address is confirmed, within 24 hours; a newer request replaces the link. request.email_managed_by_google (400) for an account linked to Google, first; then request.email_invalid, request.email_unchanged (the address it has now, ignoring case) and request.current_password_wrong (400). Then the same 202 whatever the address: one another account holds gets a mail that says so and no link",
+        "summary" : "Ask to move the account to a new address: it takes effect only when the link mailed to that address is confirmed, within 24 hours; a newer request replaces the link. request.email_managed_by_google (400) for an account linked to Google, first; then request.account_allowlisted (409) for an administrator (contract 1.91.0: its address stays); then request.email_invalid, request.email_unchanged (the address it has now, ignoring case) and request.current_password_wrong (400). Then the same 202 whatever the address: one another account holds gets a mail that says so and no link",
         "tags" : [ "account" ]
       }
     },

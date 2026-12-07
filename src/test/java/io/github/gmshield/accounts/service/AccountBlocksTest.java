@@ -560,7 +560,7 @@ class AccountBlocksTest {
     }
 
     private UUID administrator() {
-        UUID id = TestAccounts.ordinary(accounts);
+        UUID id = TestAccounts.google(accounts);
         TestAccounts.allowlist(accounts, id);
         return id;
     }

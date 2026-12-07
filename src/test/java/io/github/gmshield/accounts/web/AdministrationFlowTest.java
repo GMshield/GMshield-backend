@@ -4,6 +4,9 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import io.github.gmshield.accounts.data.AccountRow;
 import io.github.gmshield.accounts.data.InMemoryAccountStore;
 import io.github.gmshield.accounts.service.AccountBlocks;
@@ -13,9 +16,9 @@ import io.github.gmshield.audit.data.AuditRow;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.library.service.SystemDeletion;
 import io.github.gmshield.limits.data.InMemorySettingStore;
+import io.github.gmshield.shared.service.JsonLineLogFormatter;
 import io.github.gmshield.vault.service.Vault;
 import java.net.URI;
-import java.net.URLDecoder;
 import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -28,8 +31,11 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.CopyOnWriteArrayList;
+import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.SpringApplication;
@@ -87,9 +93,20 @@ class AdministrationFlowTest {
     private SystemDeletion deletion;
 
     private final HttpClient client = HttpClient.newHttpClient();
+    private final ListAppender<ILoggingEvent> logged = new ListAppender<>();
+    private final Logger root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
+
+    @AfterEach
+    void stopListening() {
+        root.detachAppender(logged);
+        logged.stop();
+    }
 
     @BeforeEach
     void nobody() {
+        logged.list = new CopyOnWriteArrayList<>();
+        logged.start();
+        root.addAppender(logged);
         accounts.rows.clear();
         audit.rows.clear();
         changedSettings.rows.clear();
@@ -104,19 +121,89 @@ class AdministrationFlowTest {
 
         JsonNode me = json(call("GET", SessionController.ME, session, null), 200);
         assertThat(me.path("administrator").asBoolean()).isTrue();
+        assertThat(me.path("administrationNeedsGoogle").asBoolean()).isFalse();
         assertThat(json(call("GET", AccountController.ACCOUNT, session, null), 200).path("tier").asString())
                 .isEqualTo("allowlisted");
         assertGrantedOnce();
     }
 
     @Test
-    void aConfirmedAddressIsTheAdministratorAndAnotherAccountIsNot() throws Exception {
+    void aConfirmedAddressIsTheAdministratorWhoAdministersOnlyInASessionSignedInWithGoogle() throws Exception {
         String session = confirmed("dona", ADDRESS);
         String other = confirmed("outra", "outra@example.test");
+        UUID donaId = onlyAdministrator();
+        UUID outraId = other(donaId);
 
-        assertThat(json(call("GET", SessionController.ME, session, null), 200).path("administrator").asBoolean()).isTrue();
-        assertThat(json(call("GET", SessionController.ME, other, null), 200).path("administrator").asBoolean()).isFalse();
+        // F15: the sign-up confirmation's session is a password session, so the administrator is an ordinary account in it.
+        assertSignedIn(session, false, true);
+        assertSignedIn(other, false, false);
         assertGrantedOnce();
+        long routes = assertNoAdministration(session, outraId);
+        assertThat(refusalsForTheSignInMethod()).isEqualTo(routes);
+        // An ordinary account is refused as before, and no such line is written for it.
+        assertNoAdministration(other, donaId);
+        assertThat(refusalsForTheSignInMethod()).isEqualTo(routes);
+
+        // Google at its address links Google to it: in that session it administers.
+        String google = callback("sub-c", ADDRESS).path("session").path("sessionToken").asString();
+        assertSignedIn(google, true, false);
+        assertThat(call("GET", AUDIT, google, null).statusCode()).isEqualTo(200);
+        assertThat(call("GET", SETTINGS, google, null).statusCode()).isEqualTo(200);
+        // The same account signed in again with its password: still not.
+        String password = passwordSession("dona", PHRASE);
+        assertSignedIn(password, false, true);
+        assertNoAdministration(password, outraId);
+        assertThat(accounts.findById(outraId).orElseThrow().state()).isEqualTo("active");
+        assertThat(logged.list.stream().map(this::formatted).filter(line -> line.contains("administration.refused")))
+                .allSatisfy(line -> assertThat(line).contains("\"accountId\":\"" + donaId + "\"")
+                        .doesNotContain(ADDRESS).doesNotContain("dona\""));
+    }
+
+    @Test
+    void anAdministratorWithoutGoogleCannotMoveToAGoogleAddressToAdministerThroughGoogle() throws Exception {
+        String dona = google("sub-f", ADDRESS, "dona");
+        UUID donaId = onlyAccount();
+        String outra = confirmed("outra", "outra@example.test");
+        UUID outraId = other(donaId);
+        assertThat(call("PUT", ALLOWLIST + outraId, dona, null).statusCode()).isEqualTo(204);
+        String stolen = renewed(outra);
+        String attacker = "atacante@gmail.com";
+
+        // F15: with the password alone, the address of an administrator does not move.
+        assertThat(json(call("POST", AccountController.EMAIL, stolen, Map.of("email", attacker, "currentPassword", PHRASE)),
+                409).path("code").asString()).isEqualTo("request.account_allowlisted");
+        assertThat(call("GET", TestModeMailController.LATEST + "?to=" + URLEncoder.encode(attacker, StandardCharsets.UTF_8),
+                null, null).statusCode()).isNotEqualTo(200);
+        assertThat(logged.list).anyMatch(event -> "email_change.request_refused".equals(event.getFormattedMessage())
+                && event.getKeyValuePairs().stream().anyMatch(pair -> "reason".equals(pair.key)
+                        && "administrator".equals(pair.value)));
+        // Google at that address finds no account to link: a new one would start there, an ordinary one.
+        assertThat(callback("sub-attacker", attacker).path("outcome").asString()).isEqualTo("username_required");
+        assertSignedIn(stolen, false, true);
+        assertThat(json(call("GET", AUDIT, stolen, null), 404).path("code").asString()).isEqualTo("request.not_found");
+        assertThat(json(call("GET", AccountController.ACCOUNT, stolen, null), 200).path("email").asString())
+                .isEqualTo("outra@example.test");
+    }
+
+    @Test
+    void aRenewalAndAPasswordChangeKeepTheSignInMethod() throws Exception {
+        confirmed("dona", ADDRESS);
+        String google = callback("sub-d", ADDRESS).path("session").path("sessionToken").asString();
+
+        String renewed = renewed(google);
+        assertSignedIn(renewed, true, false);
+        assertThat(call("GET", AUDIT, renewed, null).statusCode()).isEqualTo(200);
+
+        // A change asked from the Google session: the new session is a Google session.
+        String changed = changePassword(renewed, PHRASE, "aaaa bbbb eeee");
+        assertSignedIn(changed, true, false);
+        assertThat(call("GET", AUDIT, changed, null).statusCode()).isEqualTo(200);
+        // A change asked from a password session: a password session.
+        String password = passwordSession("dona", "aaaa bbbb eeee");
+        assertThat(json(call("GET", AUDIT, password, null), 404).path("code").asString()).isEqualTo("request.not_found");
+        String changedAgain = changePassword(password, "aaaa bbbb eeee", PHRASE);
+        assertSignedIn(changedAgain, false, true);
+        assertThat(json(call("GET", AUDIT, changedAgain, null), 404).path("code").asString()).isEqualTo("request.not_found");
     }
 
     @Test
@@ -127,8 +214,8 @@ class AdministrationFlowTest {
         JsonNode grant = json(call("POST", "/api/v1/password-recovery/reset", null,
                 Map.of("token", token(), "password", "aaaa bbbb dddd")), 200);
 
-        assertThat(json(call("GET", SessionController.ME, grant.path("sessionToken").asString(), null), 200)
-                .path("administrator").asBoolean()).isTrue();
+        // F15: a recovery starts a password session.
+        assertSignedIn(grant.path("sessionToken").asString(), false, true);
         assertGrantedOnce();
     }
 
@@ -153,7 +240,8 @@ class AdministrationFlowTest {
         assertThat(json(call("GET", SessionController.ME, session, null), 401).path("code").asString())
                 .isEqualTo("session.renewal_required");
         String renewed = json(call("POST", SessionController.RENEWAL, session, null), 200).path("sessionToken").asString();
-        assertThat(json(call("GET", SessionController.ME, renewed, null), 200).path("administrator").asBoolean()).isTrue();
+        // F15: the renewed session is still the sign-up confirmation's password session.
+        assertSignedIn(renewed, false, true);
         assertGrantedOnce();
     }
 
@@ -322,7 +410,7 @@ class AdministrationFlowTest {
     void anAddedAccountRenewsIntoAnAdministratorAndARemovedOneOutOfIt() throws Exception {
         String dona = google("sub-9", ADDRESS, "dona");
         UUID donaId = onlyAccount();
-        String outra = confirmed("outra", "outra@example.test");
+        String outra = google("sub-9b", "outra@gmail.com", "outra");
         UUID outraId = other(donaId);
 
         HttpResponse<String> added = call("PUT", ALLOWLIST + outraId, dona, null);
@@ -355,7 +443,7 @@ class AdministrationFlowTest {
     void anAdministratorTakesThemselvesOffWhileAnotherIsLeftAndTheLastOneCannot() throws Exception {
         String dona = google("sub-10", ADDRESS, "dona");
         UUID donaId = onlyAccount();
-        String outra = confirmed("outra", "outra@example.test");
+        String outra = google("sub-10b", "outra@gmail.com", "outra");
         UUID outraId = other(donaId);
         assertThat(json(call("DELETE", ALLOWLIST + donaId, dona, null), 409).path("code").asString())
                 .isEqualTo("request.last_administrator");
@@ -635,7 +723,8 @@ class AdministrationFlowTest {
 
         assertThat(accounts.findById(donaId)).contains(before);
         assertThat(call("GET", AUDIT, dona, null).statusCode()).isEqualTo(200);
-        confirmed("outra", "outra@example.test");
+        // F15: the other administrator counts only with Google linked.
+        google("sub-26b", "outra@gmail.com", "outra");
         UUID outraId = other(donaId);
         assertThat(call("PUT", ALLOWLIST + outraId, dona, null).statusCode()).isEqualTo(204);
         assertThat(call("DELETE", AccountController.ACCOUNT, dona, null).statusCode()).isEqualTo(204);
@@ -832,6 +921,55 @@ class AdministrationFlowTest {
         lastMailTo = email;
     }
 
+    /** What GET /api/v1/me says of administration in this session (F15). */
+    private void assertSignedIn(String session, boolean administrator, boolean administrationNeedsGoogle) throws Exception {
+        JsonNode me = json(call("GET", SessionController.ME, session, null), 200);
+        assertThat(me.path("administrator").asBoolean()).as("administrator").isEqualTo(administrator);
+        assertThat(me.path("administrationNeedsGoogle").asBoolean()).as("administrationNeedsGoogle")
+                .isEqualTo(administrationNeedsGoogle);
+    }
+
+    /** Every administration route answers this session 404, as an unknown address; answers how many were called. */
+    private long assertNoAdministration(String session, UUID target) throws Exception {
+        List<String[]> routes = new ArrayList<>(List.of(new String[] {"GET", AUDIT}, new String[] {"GET", SETTINGS},
+                new String[] {"PUT", ALLOWLIST + target}, new String[] {"DELETE", ALLOWLIST + target}));
+        for (String[] action : ACTIONS) {
+            routes.add(new String[] {action[0], action[1] + target});
+        }
+        for (String[] route : routes) {
+            assertThat(json(call(route[0], route[1], session, null), 404).path("code").asString())
+                    .as(route[0] + " " + route[1]).isEqualTo("request.not_found");
+        }
+        return routes.size();
+    }
+
+    private long refusalsForTheSignInMethod() {
+        return logged.list.stream().filter(event -> "administration.refused".equals(event.getFormattedMessage())
+                && event.getKeyValuePairs() != null && event.getKeyValuePairs().stream()
+                .anyMatch(pair -> "reason".equals(pair.key) && "sign_in_method".equals(pair.value))).count();
+    }
+
+    private String formatted(ILoggingEvent event) {
+        return new JsonLineLogFormatter().format(event);
+    }
+
+    private UUID onlyAdministrator() {
+        List<UUID> administrators = accounts.rows.values().stream().filter(row -> row.tier().equals("allowlisted"))
+                .map(AccountRow::id).toList();
+        assertThat(administrators).hasSize(1);
+        return administrators.getFirst();
+    }
+
+    private String passwordSession(String login, String password) throws Exception {
+        return json(call("POST", SignInController.PASSWORD, null, Map.of("login", login, "password", password)), 200)
+                .path("session").path("sessionToken").asString();
+    }
+
+    private String changePassword(String session, String current, String newPassword) throws Exception {
+        return json(call("POST", AccountController.PASSWORD, session, Map.of("currentPassword", current,
+                "newPassword", newPassword, "language", "pt-BR")), 200).path("sessionToken").asString();
+    }
+
     private String confirmed(String username, String email) throws Exception {
         signUp(username, email);
         return json(call("POST", SignUpController.CONFIRM, null, Map.of("token", token(), "password", PHRASE)), 200)
@@ -865,24 +1003,15 @@ class AdministrationFlowTest {
     }
 
     private JsonNode callback(String sub, String email) throws Exception {
-        return callback(start(), sub, email);
+        return GoogleSignIns.callback(this::call, sub, email);
     }
 
     private JsonNode callback(Map<String, String> attempt, String sub, String email) throws Exception {
-        return json(call("POST", SignInController.CALLBACK, null, Map.of("attemptToken", attempt.get("token"), "state",
-                attempt.get("state"), "code", "stand-in." + sub + "." + email)), 200);
+        return GoogleSignIns.callback(this::call, attempt, sub, email);
     }
 
     private Map<String, String> start() throws Exception {
-        JsonNode attempt = json(call("POST", SignInController.START, null, null), 200);
-        Map<String, String> started = new HashMap<>();
-        started.put("token", attempt.path("attemptToken").asString());
-        for (String pair : URI.create(attempt.path("authorizationUrl").asString()).getRawQuery().split("&")) {
-            if (pair.startsWith("state=")) {
-                started.put("state", URLDecoder.decode(pair.substring(6), StandardCharsets.UTF_8));
-            }
-        }
-        return started;
+        return GoogleSignIns.start(this::call);
     }
 
     private HttpResponse<String> call(String method, String path, String session, Map<String, Object> body)
