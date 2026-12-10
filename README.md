@@ -3365,6 +3365,10 @@ and nothing else).
     conversations as `listConversations` lists them (1 to 20, 5 by default) and its total; 404 for a campaign that is
     not the account's. It is a row of the cross-owner audit.
   - **V74** replaces V30's check on `conversation.area` by one that allows the six words; no row changes.
+  - **V75** widens `conversation.area` from 16 to 32 characters: `character-creation` has 18, so on PostgreSQL every
+    conversation of that area was refused until V75 (found by `ConversationIntegrationTest` on `develop`; the unit
+    tests keep conversations in memory, where no width applies). `ConversationIntegrationTest` writes each area's
+    word into a row, and `AreaTest` keeps every word within the column's width.
   - **Deploy order: the worker first, then the backend, then the frontend** (which requires 1.93.0). A worker
     older than internal contract 1.34.0 fails a `conversation.turn` job with `worker.unknown_kind`. The values are
     new, so by "Understood in one release, written in the next" the frontend that writes them is released after a
