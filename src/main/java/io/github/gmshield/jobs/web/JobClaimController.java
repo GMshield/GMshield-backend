@@ -107,7 +107,12 @@ class JobClaimController {
                     + " contract 1.33.0 a job of kind index.count (the backend's recurring count of an owner's index) has"
                     + " the input {owner, sources}: 1 to 500 distinct ids, each a source (a material version or an"
                     + " artifact) whose points the worker counts in that owner's index by owner and source, exactly; it"
-                    + " writes no point, and creates the index collection when it is missing")
+                    + " writes no point, and creates the index collection when it is missing. From contract 1.34.0 a"
+                    + " job of kind conversation.turn (a turn the GM asked without saying whether it is a question or a"
+                    + " request for content) has the input of content.draft and area, the conversation's area"
+                    + " (questions, stories, character-creation, monsters or encounters; data for the model): the worker"
+                    + " decides whether the request is a question or asks for content, then reads, posts events and"
+                    + " calls a model as question.answer or as content.draft does")
             Map<String, Object> input,
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED,
                     description = "W3C traceparent of the job's trace: log under it and send it on every call")
@@ -183,7 +188,11 @@ class JobClaimController {
                     + " {counts: [{source, passages, records}]}: each source of the input exactly once, passages the"
                     + " count of its points without a record type and records the count of its points with one (a"
                     + " record's or an artifact's), both integers from 0; anything else is 400 job.result_invalid and"
-                    + " nothing is created. A source with fewer points than the backend expects gets new index jobs")
+                    + " nothing is created. A source with fewer points than the backend expects gets new index jobs."
+                    + " From contract 1.34.0 a conversation.turn result may carry kind, question or draft: what the"
+                    + " worker decided the turn is. With draft the turn becomes a draft and the result may carry"
+                    + " proposal as a content.draft result does; with question, or with no result or kind, it stays"
+                    + " a question. Any other kind is 400 job.result_invalid and nothing changes")
             Map<String, Object> result,
             @ArraySchema(maxItems = JobClaims.MAX_USAGE, arraySchema = @Schema(description = "The usage of the"
                     + " attempt's model calls not posted with events (contract 1.17.0), done or failed, recorded once"

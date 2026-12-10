@@ -69,8 +69,9 @@ import tools.jackson.databind.json.JsonMapper;
  * counts and the history sent with a later question. From Story 3.12, the GM's bookmark of a done turn's answer (PUT)
  * and its removal (DELETE) on {@code /turns/{turnId}/bookmark}, whether each stored turn is saved, and the GM's saved
  * answers across all their campaigns ({@code /saved-answers}, paged by offset, the newest saved first).
- * From Story 5.3 part A, a turn's kind: a question, or a draft asked in the questions area, recorded with its
- * {@code content.draft} job and read back with its kind.
+ * From Story 5.3 part A, a turn's kind: a question, or a draft, recorded with its {@code content.draft} job and read
+ * back with its kind. From contract 1.93.0, a turn asked as {@code auto} is recorded with a {@code conversation.turn}
+ * job and read back as what the worker decided.
  * From Story 5.4 part A, an offered draft's save state on each stored turn, and the GM's "Agora não" (PUT) and
  * "Salvar como artefato" (DELETE) on {@code /turns/{turnId}/save-decline}; the save itself is the {@code artifacts}
  * module's ({@code POST /turns/{turnId}/artifact}).
@@ -100,6 +101,7 @@ class ConversationController {
     static final String SEARCHES = "/api/v1/campaigns/{campaignId}/searches";
     static final String SEARCH = "/api/v1/searches/{searchId}";
     static final String CONVERSATIONS = "/api/v1/campaigns/{campaignId}/conversations";
+    static final String RECENT_CONVERSATIONS = "/api/v1/campaigns/{campaignId}/conversations/recent";
     static final String CONVERSATION = "/api/v1/conversations/{conversationId}";
     static final String CONVERSATION_TURNS = "/api/v1/conversations/{conversationId}/turns";
     static final String CONVERSATION_DELETION = "/api/v1/conversations/{conversationId}/deletion";
@@ -187,14 +189,21 @@ class ConversationController {
                     types = {"string", "null"}, format = "uuid") String conversationId,
             @Schema(description = "The area of a new conversation (contract 1.29.0); with conversationId it must be"
                     + " that conversation's. Absent or null with no conversationId: the campaign's latest questions"
-                    + " conversation is continued (made when it has none)", types = {"string", "null"},
-                    allowableValues = {"questions", "rules"}) String area,
+                    + " conversation is continued (made when it has none). From contract 1.93.0 the creation assistants"
+                    + " have areas of their own: stories, character-creation (characters, classes, abilities and"
+                    + " skills), monsters and encounters", types = {"string", "null"},
+                    allowableValues = {"questions", "rules", "stories", "character-creation", "monsters", "encounters"})
+            String area,
             @Schema(description = "What the GM asks for (contract 1.46.0): question (absent or null: a question) is"
                     + " answered; draft has the agent write the content asked for (an encounter, an item, a creature, a"
                     + " character sheet...) from the same sources, streamed as an answer is, with nothing written to"
-                    + " the library. A draft is asked only in the questions area: one whose area, or whose"
-                    + " conversation's area, is another is request.invalid with the field kind",
-                    types = {"string", "null"}, allowableValues = {"question", "draft"}) String kind) {
+                    + " the library. A draft is asked in every area but rules (before contract 1.93.0, only in"
+                    + " questions): one whose area, or whose conversation's area, is rules is request.invalid with the"
+                    + " field kind. From contract 1.93.0, auto leaves the choice to the service: the worker decides"
+                    + " whether the request is a question or asks for content, and answers or drafts accordingly; the"
+                    + " turn reads as a question until its done event, whose kind says what it became. In the rules"
+                    + " area auto is a question",
+                    types = {"string", "null"}, allowableValues = {"question", "draft", "auto"}) String kind) {
 
         @Override
         public String toString() {
@@ -206,7 +215,9 @@ class ConversationController {
         "lastAskedAt", "version"}, description = "A conversation in a list (contract 1.29.0)")
     record SummaryView(
             @Schema(description = "The conversation's id", format = "uuid") UUID id,
-            @Schema(allowableValues = {"questions", "rules"}) String area,
+            @Schema(
+                    allowableValues = {"questions", "rules", "stories", "character-creation", "monsters", "encounters"})
+            String area,
             @Schema(description = "The GM's name for it, or else its first question's first 60 code points, cut at a"
                     + " word boundary") String name,
             @Schema(description = "How many questions it shows: from contract 1.31.0 a dismissed one is not counted, so"
@@ -240,12 +251,32 @@ class ConversationController {
                     example = "27") long total) {
     }
 
+    @Schema(name = "RecentConversations", requiredProperties = {"areas"},
+            description = "The campaign's most recently asked conversations of every area (contract 1.93.0)")
+    record RecentView(
+            @ArraySchema(arraySchema = @Schema(description = "Every area, each once, in the areas' order"),
+                    schema = @Schema(implementation = RecentAreaView.class)) List<RecentAreaView> areas) {
+    }
+
+    @Schema(name = "RecentConversationsOfArea", requiredProperties = {"area", "items", "total"},
+            description = "One area's most recently asked conversations (contract 1.93.0)")
+    record RecentAreaView(
+            @Schema(allowableValues = {"questions", "rules", "stories", "character-creation", "monsters",
+                    "encounters"}) String area,
+            @ArraySchema(arraySchema = @Schema(description = "The most recently asked first, at most the limit"),
+                    schema = @Schema(implementation = SummaryView.class)) List<SummaryView> items,
+            @Schema(description = "How many conversations the campaign has in this area", format = "int64",
+                    example = "27") long total) {
+    }
+
     @Schema(name = "Conversation", requiredProperties = {"id", "campaignId", "area", "name", "version"},
             description = "One conversation (contract 1.29.0)")
     record ConversationView(
             @Schema(format = "uuid") UUID id,
             @Schema(format = "uuid") UUID campaignId,
-            @Schema(allowableValues = {"questions", "rules"}) String area,
+            @Schema(
+                    allowableValues = {"questions", "rules", "stories", "character-creation", "monsters", "encounters"})
+            String area,
             @Schema(description = "The GM's name for it, or else its first question's first 60 code points, cut at a"
                     + " word boundary") String name,
             @Schema(description = "Its version: a rename names it and raises it by one", format = "int64",
@@ -359,8 +390,9 @@ class ConversationController {
             @ArraySchema(arraySchema = @Schema(description = "Its stored events, by sequence"),
                     schema = @Schema(implementation = StoredEventView.class)) List<StoredEventView> events,
             @Schema(description = "Whether the GM saved its answer (contract 1.32.0)") boolean bookmarked,
-            @Schema(description = "What the GM asked for (contract 1.46.0): a question, or a draft written from the"
-                    + " campaign's sources", allowableValues = {"question", "draft"}) String kind,
+            @Schema(description = "What the turn is (contract 1.46.0): a question, or a draft written from the"
+                    + " campaign's sources. A turn asked with kind auto (contract 1.93.0) is a question until the"
+                    + " worker says it wrote a draft", allowableValues = {"question", "draft"}) String kind,
             @JsonInclude(JsonInclude.Include.NON_NULL)
             @Schema(description = "Where the draft's save confirmation stands (contract 1.48.0). Present only on a"
                     + " draft that is done and neither stopped nor silent (the one kind of turn offered for saving);"
@@ -408,7 +440,9 @@ class ConversationController {
             @Schema(description = "Its conversation's id", format = "uuid") UUID conversationId,
             @Schema(description = "Its conversation's campaign's id", format = "uuid") UUID campaignId,
             @Schema(description = "The campaign's name") String campaignName,
-            @Schema(description = "Its conversation's area", allowableValues = {"questions", "rules"}) String area,
+            @Schema(description = "Its conversation's area",
+                    allowableValues = {"questions", "rules", "stories", "character-creation", "monsters",
+                            "encounters"}) String area,
             @Schema(description = "Its conversation's name: the GM's name for it, or else its first question's first 60"
                     + " code points, cut at a word boundary") String conversationName,
             @Schema(description = "When the GM saved it", format = "date-time") String savedAt,
@@ -546,6 +580,10 @@ class ConversationController {
                     + " frozen when the question was asked (Story 3.8)") boolean modelKnowledge,
             @ArraySchema(arraySchema = @Schema(description = "The source references, by number (1..n, each once)"),
                     schema = @Schema(implementation = SourceReference.class)) List<SourceReference> references,
+            @JsonInclude(JsonInclude.Include.NON_NULL)
+            @Schema(description = "What the turn is, as stored when the event is sent (contract 1.93.0): a turn asked"
+                    + " with kind auto says here whether the worker answered a question or wrote a draft",
+                    allowableValues = {"question", "draft"}) String kind,
             @Schema(description = "What a finished draft is (contract 1.47.0): the name and record type the worker"
                     + " proposed for it, to suggest when it is saved. Only on a draft's done that is neither stopped"
                     + " nor silent, and only when the worker proposed one; never on an answer")
@@ -746,8 +784,10 @@ class ConversationController {
             + " area that is not one, or an area other than the conversation's; request.not_found (404) for a campaign"
             + " that is not the account's or a conversationId that is not one of its conversations; nothing is"
             + " recorded then. From contract 1.46.0, kind draft records a draft turn with a content.draft job instead"
-            + " (its events stream as an answer's do); a kind that is not one, or a draft outside the questions area"
-            + " (by area or by the conversation's), is request.invalid (400) with the field kind."
+            + " (its events stream as an answer's do); a kind that is not one, or a draft in the rules area"
+            + " (by area or by the conversation's), is request.invalid (400) with the field kind. From contract"
+            + " 1.93.0, kind auto records the turn with a conversation.turn job: the worker decides whether it is a"
+            + " question or a draft, and the turn's done event says which."
             + " From contract 1.79.0: limit.questions (429, params limit, value, used, resetsAt and retryAfterSeconds)"
             + " when an ordinary account has asked its questions of the day; nothing is recorded then",
             parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER,
@@ -782,7 +822,9 @@ class ConversationController {
                 @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER, description = "The session token",
                         schema = @Schema(type = "string")),
                 @Parameter(name = "area", in = ParameterIn.QUERY, required = true, description = "The area listed",
-                        schema = @Schema(type = "string", allowableValues = {"questions", "rules"})),
+                        schema = @Schema(type = "string",
+                                allowableValues = {"questions", "rules", "stories", "character-creation", "monsters",
+                                        "encounters"})),
                 @Parameter(name = "limit", in = ParameterIn.QUERY, description = "At most this many, 1 to 50",
                         schema = @Schema(type = "integer", format = "int32", minimum = "1", maximum = "50",
                                 defaultValue = "20")),
@@ -803,6 +845,38 @@ class ConversationController {
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new PageView(
                 page.items().stream().map(SummaryView::of).toList(),
                 page.nextOffset() == null ? null : page.nextOffset().toString(), page.total()));
+    }
+
+    @GetMapping(path = RECENT_CONVERSATIONS, produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "listRecentConversations", summary = "The campaign's most recently asked conversations of"
+            + " every area in one read (contract 1.93.0): for each area, in the areas' order, its first conversations"
+            + " as listConversations lists them and the area's total. request.invalid (400) for a limit outside 1 to"
+            + " 20; request.not_found (404) for a campaign that is not the account's (unknown, another account's or"
+            + " malformed)",
+            parameters = {
+                @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER, description = "The session token",
+                        schema = @Schema(type = "string")),
+                @Parameter(name = "limit", in = ParameterIn.QUERY, description = "At most this many of each area, 1 to"
+                        + " 20", schema = @Schema(type = "integer", format = "int32", minimum = "1", maximum = "20",
+                                defaultValue = "5"))})
+    ResponseEntity<RecentView> recent(
+            @Parameter(description = "The campaign's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("campaignId") String campaignId,
+            @Parameter(hidden = true) @RequestParam(value = "limit", required = false) String limit) {
+        int size = Conversations.DEFAULT_RECENT;
+        if (limit != null) {
+            if (!LIMIT.matcher(limit).matches() || Integer.parseInt(limit) > Conversations.MAX_RECENT) {
+                throw ConversationProblems.invalid();
+            }
+            size = Integer.parseInt(limit);
+        }
+        int each = size;
+        Map<Area, Conversations.Page> found = parse(campaignId).flatMap(campaign -> conversations.recent(campaign, each))
+                .orElseThrow(ConversationProblems::notFound);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(new RecentView(found.entrySet().stream()
+                .map(entry -> new RecentAreaView(entry.getKey().word(),
+                        entry.getValue().items().stream().map(SummaryView::of).toList(), entry.getValue().total()))
+                .toList()));
     }
 
     @GetMapping(path = CONVERSATION, produces = MediaType.APPLICATION_JSON_VALUE)

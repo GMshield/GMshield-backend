@@ -21,7 +21,8 @@ import org.hibernate.annotations.TenantId;
  * <p>Story 3.12 (V33): {@code bookmarked_at} is mapped the same way: only the store's bulk updates
  * ({@code JpaConversationStore#markBookmarked}, {@code #clearBookmarked}) change it.
  *
- * <p>Story 5.3 part A (V47): {@code kind}, written once with the turn ({@code question} or {@code draft}).
+ * <p>Story 5.3 part A (V47): {@code kind}, written with the turn ({@code question} or {@code draft}); from contract
+ * 1.93.0 the store's bulk update ({@code JpaConversationStore#markDraft}) may make a question a draft, once.
  *
  * <p>Story 5.3 part B (V48): {@code proposal_name} and {@code proposal_type} are mapped not updatable, as
  * {@code bookmarked_at} is: only the store's bulk update ({@code JpaConversationStore#markProposed}) writes them.

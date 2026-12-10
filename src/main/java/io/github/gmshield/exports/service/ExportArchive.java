@@ -615,9 +615,10 @@ class ExportArchive {
                             + " Artifacts shared into a campaign are listed once, with their own campaign.\n")
                     .append("- `artifacts/<campaign>/<artifact>/v<n>.md`: each version of each artifact as Markdown,"
                             + " for reading.\n")
-                    .append("- `conversations.json`: every conversation, with its campaign, system, area (`questions`"
-                            + " or `rules`) and all its turns, oldest first: the question, the answer's text, its"
-                            + " references as they were stored (quotes from your books included), whether its answer"
+                    .append("- `conversations.json`: every conversation, with its campaign, system, area (`questions`,"
+                            + " `rules`, `stories`, `character-creation`, `monsters` or `encounters`) and all its turns,"
+                            + " oldest first: the question, the answer's"
+                            + " text, its references as they were stored (quotes from your books included), whether its answer"
                             + " is a saved answer (`bookmarked`) and when it was saved (`savedAt`, null when it is not"
                             + " a saved answer), and whether the turn was dismissed.\n")
                     .append("- `materials.json`: the list of your materials: name, state, kind, format, size in"
@@ -664,8 +665,9 @@ class ExportArchive {
                     .append("- `artifacts/<campanha>/<artefato>/v<n>.md`: cada versão de cada artefato em Markdown,"
                             + " para leitura.\n")
                     .append("- `conversations.json`: todas as conversas, com a campanha, o sistema, a área"
-                            + " (`questions` para Consultas, `rules` para Criação de Regras) e todas as perguntas, da"
-                            + " mais antiga à mais nova: a pergunta, o texto da resposta, as referências como foram"
+                            + " (`questions` para Consultas, `rules` para Criação de Regras, `stories` para"
+                            + " Criação de Histórias, `character-creation` para Criação de Personagens, `monsters` para"
+                            + " Criação de Monstros, `encounters` para Criação de Encontros) e todas as perguntas, da mais antiga à mais nova: a pergunta, o texto da resposta, as referências como foram"
                             + " guardadas (citações dos seus livros incluídas), se a resposta é uma resposta salva"
                             + " (`bookmarked`) e quando foi salva (`savedAt`, null quando não é uma resposta salva), e"
                             + " se a pergunta foi dispensada.\n")
