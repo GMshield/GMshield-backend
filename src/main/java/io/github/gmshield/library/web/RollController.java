@@ -33,7 +33,7 @@ import tools.jackson.databind.json.JsonMapper;
 
 /**
  * The stored rolls of a Shield (Story 6.4 part A, contract 1.59.0, {@link Rolls}): a roll the browser made, kept once by
- * its key (201 when stored, 200 with the stored roll for a key the owner already holds in that Shield,
+ * its key (contract 1.94.0: a die of any number of sides from 2 to 1000, and multiplication; 201 when stored, 200 with the stored roll for a key the owner already holds in that Shield,
  * {@code request.roll_key_taken} (409) for a key held in another of the owner's Shields), the Shield's rolls newest first
  * a page at a time, and their clearing (204). A roll the browser could not have made (its formula, results, label or
  * time) is {@code request.roll_invalid} (400); a malformed body (not an object, a key missing or not a UUID), limit or
@@ -67,9 +67,11 @@ class RollController {
             @Schema(description = "The key the browser made for the roll (crypto.randomUUID()); a roll sent again with"
                     + " the same key is found, not stored twice", format = "uuid", example = KEY_EXAMPLE) String key,
             @Schema(description = "The formula, under the frontend's dice grammar (src/dice.ts): dice groups [N]dS with"
-                    + " S in 4, 6, 8, 10, 12, 20, 100 and modifiers 0 to 1000 joined by + or -, at most 100 dice",
-                    example = "2d6+3") String formula,
-            @ArraySchema(schema = @Schema(type = "integer", format = "int32", minimum = "1", maximum = "100"),
+                    + " S any whole number from 2 to 1000 (contract 1.94.0; until then one of 4, 6, 8, 10, 12, 20, 100)"
+                    + " and numbers 0 to 1000, multiplied with * (contract 1.94.0) and the products joined by + or -,"
+                    + " in any number, at most 100 dice and a largest possible total of at most one billion",
+                    example = "2d12+5+4d6*2") String formula,
+            @ArraySchema(schema = @Schema(type = "integer", format = "int32", minimum = "1", maximum = "1000"),
                     arraySchema = @Schema(description = "Each die's result, in the formula's order: one per die, each"
                             + " from 1 to its die's sides", example = "[4, 5]")) List<Integer> results,
             @Schema(description = "An optional label: at most 80 code points after trimming; absent, null or blank for"
@@ -91,10 +93,11 @@ class RollController {
             @Schema(description = "The key the browser made for it", format = "uuid", example = KEY_EXAMPLE) String key,
             @Schema(description = "The normalised formula (no white space, the count written)", example = "2d6+3")
             String formula,
-            @ArraySchema(schema = @Schema(type = "integer", format = "int32", minimum = "1", maximum = "100"),
+            @ArraySchema(schema = @Schema(type = "integer", format = "int32", minimum = "1", maximum = "1000"),
                     arraySchema = @Schema(description = "Each die's result, in the formula's order", example = "[4, 5]"))
             List<Integer> results,
-            @Schema(description = "The total: the results and the modifiers, each with its sign", format = "int64",
+            @Schema(description = "The total: each term's factors multiplied (a dice group is worth the sum of its"
+                    + " results), the terms added up, each with its sign", format = "int64",
                     example = "12") long total,
             @Schema(description = "The label, trimmed; null for none", types = {"string", "null"},
                     example = "Iniciativa") String label,

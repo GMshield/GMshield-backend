@@ -175,6 +175,38 @@ class RollFlowTest {
     }
 
     @Test
+    void aDieOfAnySidesAndALongFormulaAreStoredAndReadBack() throws Exception {
+        // Contract 1.94.0: a d2, a d3, any die up to d1000, and as many terms as the GM writes.
+        Gm gm = signUp();
+        UUID shield = firstShield(gm);
+
+        JsonNode small = json(send(gm, "POST", rolls(gm, shield), roll(UUID.randomUUID(), "2d2+3d3", "[1,2,1,2,3]", null,
+                "2026-11-27T11:59:10Z")));
+        assertThat(small.path("formula").asString()).isEqualTo("2d2+3d3");
+        assertThat(small.path("total").asLong()).isEqualTo(9);
+        JsonNode big = json(send(gm, "POST", rolls(gm, shield), roll(UUID.randomUUID(), "d1000", "[1000]", null,
+                "2026-11-27T11:59:20Z")));
+        assertThat(big.path("formula").asString()).isEqualTo("1d1000");
+        assertThat(big.path("total").asLong()).isEqualTo(1000);
+        HttpResponse<String> created = send(gm, "POST", rolls(gm, shield), roll(UUID.randomUUID(),
+                " 2D12 + 5 + 4d6 + 1d8 + 1d6 ", "[7,3,1,4,6,2,5,2]", null, "2026-11-27T11:59:30Z"));
+        assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+        JsonNode sum = json(created);
+        assertThat(sum.path("formula").asString()).isEqualTo("2d12+5+4d6+1d8+1d6");
+        assertThat(sum.path("results")).extracting(JsonNode::asInt).containsExactly(7, 3, 1, 4, 6, 2, 5, 2);
+        assertThat(sum.path("total").asLong()).isEqualTo(35);
+
+        // A product: 2d6 is worth 9, times 3, plus the d4.
+        JsonNode product = json(send(gm, "POST", rolls(gm, shield), roll(UUID.randomUUID(), " 2D6 * 3 + 1d4 ",
+                "[4,5,2]", null, "2026-11-27T11:59:40Z")));
+        assertThat(product.path("formula").asString()).isEqualTo("2d6*3+1d4");
+        assertThat(product.path("total").asLong()).isEqualTo(29);
+
+        JsonNode list = ok(get(gm, rolls(gm, shield)));
+        assertThat(list.path("items")).containsExactly(product, sum, big, small);
+    }
+
+    @Test
     void aRollTheBrowserCouldNotHaveMadeOrAMalformedBodyIsRefusedAndNothingIsStored() throws Exception {
         Gm gm = signUp();
         String path = rolls(gm, firstShield(gm));
@@ -185,7 +217,11 @@ class RollFlowTest {
                 roll(UUID.randomUUID(), "1d6", "[3,4]", null, now),
                 roll(UUID.randomUUID(), "2d6-1d4", "[6,6]", null, now),
                 roll(UUID.randomUUID(), "1d10 0", "[3]", null, now),
-                roll(UUID.randomUUID(), "1d7", "[3]", null, now),
+                roll(UUID.randomUUID(), "1d1", "[1]", null, now),
+                roll(UUID.randomUUID(), "1d1001", "[3]", null, now),
+                roll(UUID.randomUUID(), "1d3", "[4]", null, now),
+                roll(UUID.randomUUID(), "2d6*", "[4,5]", null, now),
+                roll(UUID.randomUUID(), "100d1000*1000*11", "[]", null, now),
                 roll(UUID.randomUUID(), "1d6", "[0]", null, now),
                 roll(UUID.randomUUID(), "1d6", "[3.5]", null, now),
                 roll(UUID.randomUUID(), "1d6", "[\"3\"]", null, now),

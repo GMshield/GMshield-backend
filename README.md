@@ -2630,6 +2630,18 @@ and nothing else).
     points after trimming (blank for none) and `rolledAt` is at most 5 minutes ahead of the server clock; otherwise
     `request.roll_invalid` (400, `params.labelMax`). The total is computed here. The formula, the results and the label
     are one vault ciphertext (`Binding("roll", "content", id, owner)`); `rolled_at` stays plain.
+  - **Any die from d2 to d1000 (2026-12-10, public contract 1.94.0).** Dalton asked for non-standard dice such as d2
+    and d3. `DiceFormula` takes S as any whole number from 2 to 1000 (`MIN_SIDES`, `MAX_SIDES`), no longer only 4, 6,
+    8, 10, 12, 20 and 100; a result may now be up to 1000 (the `Roll` and `NewRoll` schemas). The number of terms was
+    never capped, so "2d12+5+4d6+1d8+1d6" was already read; a test now holds it. A term may also be a product
+    ("2d6*3", "1d4*1d6": `Term(sign, factors)`, `Factor`): multiplication before addition and subtraction, no
+    parentheses, a dice group worth the sum of its dice. The largest total a formula could reach is at most one
+    billion (`MAX_TOTAL`), checked as each product grows, so nothing overflows. No migration: a roll's formula and
+    results are inside its ciphertext. Deploy order: the backend first, then the frontend (which requires 1.94.0).
+    By "Understood in one release, written in the next", this release understands the new dice and the frontend
+    released after it writes them. A backend rolled back past it cannot read a stored roll of a new die or of a formula with `*`
+    (`library.roll_unreadable` when the log or the data export opens it): before such a rollback, clear the rolls of
+    the Shields that hold one, or roll forward again.
   - **Exactly once.** A key the owner holds in that Shield answers 200 with the stored roll; in another of the owner's
     Shields, `request.roll_key_taken` (409). The insert is the library's one native statement
     (`insert ... on conflict (owner_id, roll_key) do nothing`, as `JdbcDeletionStore.insertIfAbsent`), then the row is

@@ -2859,8 +2859,8 @@
         "description" : "A roll the browser made (contract 1.59.0)",
         "properties" : {
           "formula" : {
-            "description" : "The formula, under the frontend's dice grammar (src/dice.ts): dice groups [N]dS with S in 4, 6, 8, 10, 12, 20, 100 and modifiers 0 to 1000 joined by + or -, at most 100 dice",
-            "example" : "2d6+3",
+            "description" : "The formula, under the frontend's dice grammar (src/dice.ts): dice groups [N]dS with S any whole number from 2 to 1000 (contract 1.94.0; until then one of 4, 6, 8, 10, 12, 20, 100) and numbers 0 to 1000, multiplied with * (contract 1.94.0) and the products joined by + or -, in any number, at most 100 dice and a largest possible total of at most one billion",
+            "example" : "2d12+5+4d6*2",
             "type" : "string"
           },
           "key" : {
@@ -2879,7 +2879,7 @@
             "description" : "Each die's result, in the formula's order: one per die, each from 1 to its die's sides",
             "items" : {
               "format" : "int32",
-              "maximum" : 100,
+              "maximum" : 1000,
               "minimum" : 1,
               "type" : "integer"
             },
@@ -4076,7 +4076,7 @@
             "description" : "Each die's result, in the formula's order",
             "items" : {
               "format" : "int32",
-              "maximum" : 100,
+              "maximum" : 1000,
               "minimum" : 1,
               "type" : "integer"
             },
@@ -4089,7 +4089,7 @@
             "type" : "string"
           },
           "total" : {
-            "description" : "The total: the results and the modifiers, each with its sign",
+            "description" : "The total: each term's factors multiplied (a dice group is worth the sum of its results), the terms added up, each with its sign",
             "example" : 12,
             "format" : "int64",
             "type" : "integer"
@@ -5748,7 +5748,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.93.0"
+    "version" : "1.94.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
