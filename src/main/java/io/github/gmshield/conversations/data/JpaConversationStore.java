@@ -292,6 +292,17 @@ class JpaConversationStore implements ConversationStore {
     }
 
     @Override
+    public boolean markDraft(UUID turnId) {
+        if (findTurn(turnId).isEmpty()) {
+            return false;
+        }
+        // As markProposed: one bulk update after the owner's row was read.
+        em().createQuery("update Turn t set t.kind = :kind where t.id = :id").setParameter("kind", TurnRow.DRAFT)
+                .setParameter("id", turnId).executeUpdate();
+        return true;
+    }
+
+    @Override
     public boolean markProposed(UUID turnId, byte[] name, String type) {
         if (findTurn(turnId).isEmpty()) {
             return false;

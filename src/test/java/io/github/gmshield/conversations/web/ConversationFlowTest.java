@@ -3425,6 +3425,178 @@ class ConversationFlowTest {
     }
 
     @Test
+    void aStoriesConversationIsListedInItsOwnAreaAndTakesQuestionsAndDrafts() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        UUID question = conversationOf(askIn(gm, gm.campaign(), "Qual é o problema desta sessão?", null, "stories"));
+        clock.advance(Duration.ofSeconds(1));
+        UUID questions = conversationOf(askIn(gm, gm.campaign(), QUESTION, null, "questions"));
+
+        // Its own list, and no other area's.
+        JsonNode stories = json(get(gm, conversationsPath(gm.campaign(), "stories")));
+        assertThat(stories.path("total").asLong()).isOne();
+        assertThat(stories.path("items").get(0).path("id").asString()).isEqualTo(question.toString());
+        assertThat(stories.path("items").get(0).path("area").asString()).isEqualTo("stories");
+        assertThat(json(get(gm, conversationsPath(gm.campaign(), "questions"))).path("items"))
+                .extracting(item -> item.path("id").asString()).containsExactly(questions.toString());
+        assertThat(json(get(gm, conversationsPath(gm.campaign(), "rules"))).path("items")).isEmpty();
+        assertThat(json(get(gm, "/api/v1/conversations/" + question)).path("area").asString()).isEqualTo("stories");
+
+        // A draft in a new stories conversation, and in the one that exists: the antagonist, written to be saved.
+        UUID fresh = turnId(askKind(gm, DRAFT, null, "stories", "draft"));
+        assertThat(conversations.conversations.get(conversations.turns.get(fresh).conversationId()).area())
+                .isEqualTo("stories");
+        UUID continued = turnId(askKind(gm, DRAFT, question, null, "draft"));
+        assertThat(conversations.turns.get(continued).conversationId()).isEqualTo(question);
+        for (UUID turnId : List.of(fresh, continued)) {
+            assertThat(jobs.row(jobOf(turnId)).kind()).isEqualTo("content.draft");
+        }
+        // A question continues it, and one that names another area for it is refused.
+        assertThat(askKind(gm, QUESTION, question, "stories", "question").statusCode()).isEqualTo(201);
+        assertProblem(askIn(gm, gm.campaign(), QUESTION, question, "questions"), 400, "request.invalid");
+    }
+
+    @Test
+    void eachCreationAssistantHasAnAreaOfItsOwnThatTakesDrafts() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        for (String area : List.of("character-creation", "monsters", "encounters")) {
+            UUID conversation = conversationOf(askIn(gm, gm.campaign(), QUESTION, null, area));
+            clock.advance(Duration.ofSeconds(1));
+            JsonNode listed = json(get(gm, conversationsPath(gm.campaign(), area)));
+            assertThat(listed.path("total").asLong()).isOne();
+            assertThat(listed.path("items").get(0).path("id").asString()).isEqualTo(conversation.toString());
+            assertThat(listed.path("items").get(0).path("area").asString()).isEqualTo(area);
+            UUID draft = turnId(askKind(gm, DRAFT, conversation, null, "draft"));
+            assertThat(jobs.row(jobOf(draft)).kind()).isEqualTo("content.draft");
+        }
+        assertThat(json(get(gm, conversationsPath(gm.campaign(), "questions"))).path("items")).isEmpty();
+    }
+
+    @Test
+    void theRecentConversationsOfEveryAreaAreReadInOneCall() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        UUID older = conversationOf(askIn(gm, gm.campaign(), QUESTION, null, "monsters"));
+        clock.advance(Duration.ofSeconds(1));
+        UUID newer = conversationOf(askIn(gm, gm.campaign(), "Um ogro para a ponte", null, "monsters"));
+        clock.advance(Duration.ofSeconds(1));
+        UUID story = conversationOf(askIn(gm, gm.campaign(), QUESTION, null, "stories"));
+        String path = "/api/v1/campaigns/" + gm.campaign() + "/conversations/recent";
+
+        JsonNode areas = json(get(gm, path)).path("areas");
+        // Every area once, in the areas' order.
+        assertThat(areas).extracting(area -> area.path("area").asString()).containsExactly("questions", "rules",
+                "stories", "character-creation", "monsters", "encounters");
+        assertThat(areas.get(0).path("items")).isEmpty();
+        assertThat(areas.get(0).path("total").asLong()).isZero();
+        assertThat(areas.get(2).path("items")).extracting(item -> item.path("id").asString())
+                .containsExactly(story.toString());
+        // The most recently asked first, as the area's own list has them.
+        assertThat(areas.get(4).path("items")).extracting(item -> item.path("id").asString())
+                .containsExactly(newer.toString(), older.toString());
+        assertThat(areas.get(4).path("items").get(0).propertyNames()).containsExactlyInAnyOrderElementsOf(
+                json(get(gm, conversationsPath(gm.campaign(), "monsters"))).path("items").get(0).propertyNames());
+        assertThat(areas.get(4).path("total").asLong()).isEqualTo(2);
+
+        // A limit cuts each area's items, never its total.
+        JsonNode one = json(get(gm, path + "?limit=1")).path("areas").get(4);
+        assertThat(one.path("items")).extracting(item -> item.path("id").asString()).containsExactly(newer.toString());
+        assertThat(one.path("total").asLong()).isEqualTo(2);
+        for (String limit : List.of("0", "21", "-1", "abc", "1.5")) {
+            assertProblem(get(gm, path + "?limit=" + limit), 400, "request.invalid");
+        }
+        // Another account's campaign, an unknown one and a malformed id are the same answer.
+        Gm other = signUp();
+        assertProblem(get(other, path), 404, "request.not_found");
+        assertProblem(get(gm, "/api/v1/campaigns/" + Ids.newId() + "/conversations/recent"), 404,
+                "request.not_found");
+        assertProblem(get(gm, "/api/v1/campaigns/nope/conversations/recent"), 404, "request.not_found");
+    }
+
+    @Test
+    void aTurnAskedAsAutoIsAQuestionUntilTheWorkerSaysItWroteADraft() throws Exception {
+        Gm gm = signUp();
+        List<UUID> passages = accepted(gm, 1);
+        UUID turnId = turnId(askKind(gm, DRAFT, null, "monsters", "auto"));
+        // Stored as a question, with the job that lets the worker decide.
+        assertThat(conversations.turns.get(turnId).kind()).isEqualTo(TurnRow.QUESTION);
+        assertThat(jobs.row(jobOf(turnId)).kind()).isEqualTo("conversation.turn");
+        Claim claim = claim(jobOf(turnId));
+        // The draft's input (the record types' names) and the conversation's area.
+        assertThat(claim.input().path("area").asString()).isEqualTo("monsters");
+        assertThat(claim.input().path("recordTypeNames").path("encounter").asString()).isEqualTo("encounter");
+        assertThat(claim.input().path("question").asString()).isEqualTo(DRAFT);
+        postEvents(claim, 1, List.of(delta("## Encontro na cripta\n\n"), citation(passages.getFirst(), 0)),
+                List.of());
+        JsonNode during = json(get(gm, "/api/v1/conversations/" + conversations.turns.get(turnId).conversationId()
+                + "/turns")).path("items").get(0);
+        assertThat(during.path("kind").asString()).isEqualTo("question");
+
+        assertThat(report(claim, "{\"outcome\":\"done\",\"result\":{\"kind\":\"draft\",\"proposal\":"
+                + "{\"name\":\"Emboscada na Cripta\",\"recordType\":\"encounter\"}}}").statusCode()).isEqualTo(204);
+
+        // The done event says what it became, with the proposal; the stored turn is a draft offered for saving.
+        JsonNode done = done(gm, turnId, null);
+        assertThat(done.path("kind").asString()).isEqualTo("draft");
+        assertThat(done.path("proposal").path("name").asString()).isEqualTo("Emboscada na Cripta");
+        TurnRow row = conversations.turns.get(turnId);
+        assertThat(row.kind()).isEqualTo(TurnRow.DRAFT);
+        assertThat(row.proposalType()).isEqualTo("encounter");
+        JsonNode stored = json(get(gm, "/api/v1/conversations/" + row.conversationId() + "/turns")).path("items").get(0);
+        assertThat(stored.path("kind").asString()).isEqualTo("draft");
+        assertThat(stored.path("saving").path("state").asString()).isEqualTo("offered");
+        assertThat(logged.list).anySatisfy(event -> assertThat(event.getMessage())
+                .isEqualTo("conversation.kind_decided"));
+    }
+
+    @Test
+    void aTurnAskedAsAutoThatTheWorkerAnswersStaysAQuestion() throws Exception {
+        Gm gm = signUp();
+        List<UUID> passages = accepted(gm, 1);
+        for (String result : List.of("{\"outcome\":\"done\",\"result\":{\"kind\":\"question\"}}",
+                "{\"outcome\":\"done\"}")) {
+            UUID turnId = turnId(askKind(gm, QUESTION, null, "questions", "auto"));
+            assertThat(jobs.row(jobOf(turnId)).kind()).isEqualTo("conversation.turn");
+            Claim claim = claim(jobOf(turnId));
+            postEvents(claim, 1, List.of(delta("A resposta. "), citation(passages.getFirst(), 0)), List.of());
+            assertThat(report(claim, result).statusCode()).isEqualTo(204);
+            JsonNode done = done(gm, turnId, null);
+            assertThat(done.path("kind").asString()).isEqualTo("question");
+            assertThat(done.has("proposal")).isFalse();
+            assertThat(conversations.turns.get(turnId).kind()).isEqualTo(TurnRow.QUESTION);
+        }
+    }
+
+    @Test
+    void aKindTheWorkerDecidedThatIsNoneIsRefusedAndChangesNothing() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        UUID turnId = turnId(askKind(gm, QUESTION, null, "questions", "auto"));
+        Claim claim = claim(jobOf(turnId));
+        for (String kind : List.of("\"auto\"", "\"DRAFT\"", "7", "{}")) {
+            assertProblem(report(claim, "{\"outcome\":\"done\",\"result\":{\"kind\":" + kind + "}}"), 400,
+                    "job.result_invalid");
+            assertThat(conversations.turns.get(turnId).kind()).isEqualTo(TurnRow.QUESTION);
+        }
+        // The claim is still live: a kind of null is no kind, and the turn ends as the question it was.
+        assertThat(report(claim, "{\"outcome\":\"done\",\"result\":{\"kind\":null}}").statusCode()).isEqualTo(204);
+        assertThat(done(gm, turnId, null).path("kind").asString()).isEqualTo("question");
+    }
+
+    @Test
+    void autoInTheRulesAreaIsAQuestionWithAnAnswerJob() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        UUID fresh = turnId(askKind(gm, QUESTION, null, "rules", "auto"));
+        UUID continued = turnId(askKind(gm, QUESTION, conversations.turns.get(fresh).conversationId(), null, "auto"));
+        for (UUID turnId : List.of(fresh, continued)) {
+            assertThat(conversations.turns.get(turnId).kind()).isEqualTo(TurnRow.QUESTION);
+            assertThat(jobs.row(jobOf(turnId)).kind()).isEqualTo("question.answer");
+        }
+    }
+
+    @Test
     void aDraftOutsideTheQuestionsAreaOrAnUnknownKindIsInvalidWithTheFieldKindAndRecordsNothing() throws Exception {
         Gm gm = signUp();
         accepted(gm, 1);

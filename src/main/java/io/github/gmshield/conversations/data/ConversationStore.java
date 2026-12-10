@@ -125,6 +125,13 @@ public interface ConversationStore {
     boolean markProposed(UUID turnId, byte[] name, String type);
 
     /**
+     * Makes the owner's turn a draft (contract 1.93.0: a turn asked as {@code auto} that the worker decided is one), by
+     * one bulk update after the owner's row was read: true when the turn is the owner's (a draft already included);
+     * false for an unknown turn or another owner's. Changes nothing else.
+     */
+    boolean markDraft(UUID turnId);
+
+    /**
      * Marks the owner's turn saved as the artifact {@code recordId} at {@code at} (Story 5.4 part A): one bulk update,
      * after the owner's row was read, that sets {@code saved_record_id} and {@code save_declined_at} only while
      * {@code saved_record_id} is still {@code expected} (null: never saved; else the id of an artifact that was deleted

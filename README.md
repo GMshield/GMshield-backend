@@ -3334,6 +3334,31 @@ and nothing else).
   materials are placed under the reserved owner, as they are named. `MaterialPlace.toString` never prints the name.
   `ScopeChange`, what a scope means and how answers are searched are unchanged. Deploy the backend first; the frontend
   requires 1.92.0.
+- **The creation assistants' areas and a turn the worker decides on (`conversations`, V74, public contract 1.93.0,
+  internal contract 1.34.0).** A conversation's area is `questions`, `rules` or one of the creation assistants:
+  `stories` (Criação de Histórias), `character-creation` (Criação de Personagens: characters, classes, abilities,
+  skills; not `characters`, which names the library's page in the interface), `monsters` and `encounters`. Each is
+  accepted wherever an area is (a new turn's `area`, the list's `area` parameter) and returned wherever one is (a
+  conversation, a list, a saved answer, the export's `conversations.json`). A draft may be written in every area but
+  `rules` (`Area.drafts()`).
+  - **`kind: auto`.** A turn's `kind` may be `auto` (`TurnKind.AUTO`): the GM no longer chooses between asking and
+    creating. In an area that takes drafts the turn is recorded as a question with a job of kind `conversation.turn`
+    (`TurnJobs`), whose input is a draft's plus `area`; in `rules` it is a plain question with an answer job. The
+    worker's result names what it decided: `kind: draft` marks the turn a draft (`ConversationStore.markDraft`, log
+    `conversation.kind_decided`) and is completed as a draft with its `proposal`; `question`, absent or null is
+    completed as an answer; any other value is `conversations.kind_invalid` and changes nothing. The `done` event
+    carries `kind`, the turn's stored kind, so the page labels a draft and offers its save.
+  - **`GET /api/v1/campaigns/{campaignId}/conversations/recent?limit=`** (`listRecentConversations`) answers
+    `{areas: [{area, items, total}]}`: every area once, in the areas' order, each with its most recently asked
+    conversations as `listConversations` lists them (1 to 20, 5 by default) and its total; 404 for a campaign that is
+    not the account's. It is a row of the cross-owner audit.
+  - **V74** replaces V30's check on `conversation.area` by one that allows the six words; no row changes.
+  - **Deploy order: the worker first, then the backend, then the frontend** (which requires 1.93.0). A worker
+    older than internal contract 1.34.0 fails a `conversation.turn` job with `worker.unknown_kind`. The values are
+    new, so by "Understood in one release, written in the next" the frontend that writes them is released after a
+    backend that knows them: a backend rolled back past this release fails to read a conversation of a new area
+    (`Area.of(...).orElseThrow()`) and leaves `conversation.turn` jobs unhandled, and V74's header says how to move
+    such rows and jobs before restoring V30's check.
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.

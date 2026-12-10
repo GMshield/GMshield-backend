@@ -87,7 +87,9 @@ final class TurnEvents {
      * {@code model} tier event was stored: a stopped answer is never the silent one. {@code modelKnowledge} is the
      * turn's frozen switch. {@code proposal: {name, recordType}} (Story 5.3 part B, {@code recordType} a key or null)
      * is present only when the turn has a stored proposal and is neither stopped nor silent: whether a draft is silent
-     * is worked out here, so a silent draft's proposal is hidden here too, never when it is stored.
+     * is worked out here, so a silent draft's proposal is hidden here too, never when it is stored. {@code kind}
+     * (contract 1.93.0) is the turn's kind as stored now, {@code question} or {@code draft}: a turn asked as
+     * {@code auto} learns here what the worker decided.
      */
     static ObjectNode doneData(Conversations.Ending ending, boolean stopped) {
         List<TurnReference> references = ending.references();
@@ -96,6 +98,7 @@ final class TurnEvents {
         data.put("stopped", stopped);
         data.put("silent", silent);
         data.put("modelKnowledge", ending.modelKnowledge());
+        data.put("kind", ending.kind().stored());
         Conversations.Proposal proposal = ending.proposal();
         if (proposal != null && !stopped && !silent) {
             data.putObject("proposal").put("name", proposal.name()).put("recordType", proposal.recordType());

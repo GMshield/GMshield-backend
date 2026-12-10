@@ -42,7 +42,9 @@ public class InMemoryConversationStore implements ConversationStore {
     @Override
     public synchronized void insertConversation(ConversationRow row) {
         ownerFor(row.ownerId());
-        if (!ConversationRow.QUESTIONS.equals(row.area()) && !ConversationRow.RULES.equals(row.area())
+        // The areas V74's check allows.
+        if (!Set.of(ConversationRow.QUESTIONS, ConversationRow.RULES, ConversationRow.STORIES,
+                ConversationRow.CHARACTER_CREATION, ConversationRow.MONSTERS, ConversationRow.ENCOUNTERS).contains(row.area())
                 || conversations.putIfAbsent(row.id(), row) != null) {
             throw new IllegalStateException("key or check refused");
         }
@@ -231,6 +233,19 @@ public class InMemoryConversationStore implements ConversationStore {
         TurnRow before = found.get();
         ownerFor(before.ownerId());
         turns.put(turnId, before.bookmarked(null));
+        RollbackUndo.onRollback(() -> turns.put(turnId, before));
+        return true;
+    }
+
+    @Override
+    public synchronized boolean markDraft(UUID turnId) {
+        Optional<TurnRow> found = findTurn(turnId);
+        if (found.isEmpty()) {
+            return false;
+        }
+        TurnRow before = found.get();
+        ownerFor(before.ownerId());
+        turns.put(turnId, before.drafted());
         RollbackUndo.onRollback(() -> turns.put(turnId, before));
         return true;
     }
