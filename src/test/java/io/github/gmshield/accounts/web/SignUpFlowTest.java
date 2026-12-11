@@ -277,7 +277,7 @@ class SignUpFlowTest {
         assertThat(row.sealVersion()).isEqualTo(1);
         assertThat(row.googleId()).isNull();
         assertThat(row.googleIdFingerprint()).isNull();
-        assertThat(row.termsVersion()).isEqualTo("2026-12-03");
+        assertThat(row.termsVersion()).isEqualTo("2026-12-11");
         // Only an Argon2id hash of the password, never the password.
         assertThat(row.passwordHash()).startsWith("$argon2id$v=19$m=19456,t=2,p=1$").doesNotContain(PASSWORD);
         assertThat(vault.passwordMatches(PASSWORD, row.passwordHash())).isTrue();
@@ -605,7 +605,7 @@ class SignUpFlowTest {
 
         AccountRow renewed = onlyPasswordAccountOf(email);
         assertThat(renewed.id()).isEqualTo(first.id());
-        assertThat(renewed.termsVersion()).isEqualTo("2026-12-03");
+        assertThat(renewed.termsVersion()).isEqualTo("2026-12-11");
         assertThat(renewed.termsAcceptedAt()).isEqualTo(first.termsAcceptedAt().plus(Duration.ofMinutes(5)));
     }
 
