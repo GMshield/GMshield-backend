@@ -3729,3 +3729,7 @@ results, the coverage report and the compiled classes (read by SonarQube through
 [`sonar-project.properties`](sonar-project.properties)), `integration` runs the integration tests
 (`[test]`: the pipeline's integration stage runs it on `develop` beside a throwaway PostgreSQL and
 Redis), and the production image is the last stage.
+
+## License
+
+The code is under the MIT License: see [LICENSE](LICENSE). Files that carry their own license notice keep it: the Gradle wrapper (Apache License 2.0) and the SecLists password list (MIT, source and license named above).
