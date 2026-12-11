@@ -3715,8 +3715,8 @@ account `backend` (keys `gmshield:*` only), the two vault keys, the frontend's s
 (the same value as in `frontend.env`), the worker's credential (the same value as in `worker.env`;
 Dalton reruns `data-credentials.sh` at the first release that carries Story 1.12), and the Google OAuth client id and secret, which Dalton enters by hand (the script writes empty placeholders and never replaces a value;
 without them the backend refuses to start, `setting.missing`). `GMSHIELD_PUBLIC_URL` is a plain
-setting in the contract's `[deploy].env`: `http://localhost:3000`, the address of the frontend through
-Dalton's SSH tunnel, until the public domain exists. The contract mounts the named volume
+setting in the contract's `[deploy].env`: `https://app.gmshield.app`, the public address through Cloudflare Tunnel
+(launch step D6, 2026-12-11; before it, `http://localhost:3000`, the frontend through Dalton's SSH tunnel). The contract mounts the named volume
 `gmshield-backend-files` at `/var/lib/gmshield/files` (the encrypted file store) and, from Story 8.7, the named volume
 `gmshield-backend-ledger` at `/var/lib/gmshield/ledger` (the list of deleted accounts; the backups must leave it out).
 
