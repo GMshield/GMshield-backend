@@ -803,6 +803,13 @@ class ConversationIntegrationTest {
         assertThatThrownBy(() -> jdbc.sql("update conversation set area = 'search' where id = :id")
                 .param("id", first.conversationId()).update()).isInstanceOf(RuntimeException.class)
                 .hasStackTraceContaining("conversation_area_check");
+        // V74: the creation assistants' areas are ones the check allows.
+        for (String area : List.of("stories", "character-creation", "monsters", "encounters")) {
+            assertThat(jdbc.sql("update conversation set area = :area where id = :id").param("area", area)
+                    .param("id", first.conversationId()).update()).isOne();
+        }
+        assertThat(jdbc.sql("update conversation set area = 'questions' where id = :id")
+                .param("id", first.conversationId()).update()).isOne();
 
         // The history: the done turn's question and answer, through the claim of the next question.
         UUID firstJob = jdbc.sql("select job_id from turn where id = :id").param("id", first.turnId())

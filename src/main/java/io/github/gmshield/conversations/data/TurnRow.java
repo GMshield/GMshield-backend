@@ -13,7 +13,9 @@ import java.util.UUID;
  * ({@code turn_material_off}). From Story 3.11, when the GM dismissed it ({@code dismissed_at}; null while shown).
  * From Story 3.12, when the GM bookmarked its answer ({@code bookmarked_at}; null while not saved).
  * From Story 5.3 part A, its kind ({@code kind}, V47): {@value #QUESTION}, answered by a {@code question.answer} job,
- * or {@value #DRAFT}, drafted by a {@code content.draft} job; null reads as {@value #QUESTION}.
+ * or {@value #DRAFT}, drafted by a {@code content.draft} job; null reads as {@value #QUESTION}. From contract 1.93.0 a
+ * turn asked as {@code auto} is stored as {@value #QUESTION} and becomes {@value #DRAFT} when its
+ * {@code conversation.turn} job says the worker wrote a draft ({@code ConversationStore#markDraft}).
  * From Story 5.3 part B (V48), a finished draft's proposal: its suggested name ({@code proposal_name}, a vault
  * ciphertext) and record type key ({@code proposal_type}, plain), both null when it has none; the type is set only with
  * a name.
@@ -115,6 +117,13 @@ public record TurnRow(UUID id, UUID ownerId, UUID conversationId, UUID jobId, by
     public TurnRow bookmarked(Instant at) {
         return new TurnRow(id, ownerId, conversationId, jobId, question, language, campaignTier, systemTier,
                 otherTier, modelKnowledge, materialsOff, createdAt, stoppedAt, dismissedAt, at, kind,
+                proposalName, proposalType, savedRecordId, saveDeclinedAt, partySize, partyLevel);
+    }
+
+    /** This row as a draft (contract 1.93.0: a turn asked as {@code auto} that the worker decided is one). */
+    public TurnRow drafted() {
+        return new TurnRow(id, ownerId, conversationId, jobId, question, language, campaignTier, systemTier,
+                otherTier, modelKnowledge, materialsOff, createdAt, stoppedAt, dismissedAt, bookmarkedAt, DRAFT,
                 proposalName, proposalType, savedRecordId, saveDeclinedAt, partySize, partyLevel);
     }
 

@@ -18,6 +18,7 @@ import io.github.gmshield.materials.data.MaterialSystemRow;
 import io.github.gmshield.materials.data.PassageRow;
 import io.github.gmshield.materials.data.VersionRow;
 import io.github.gmshield.scope.service.CampaignScopes;
+import io.github.gmshield.scope.service.MaterialPlace;
 import io.github.gmshield.scope.service.ResolvedScope;
 import io.github.gmshield.scope.service.SampleLibraries;
 import io.github.gmshield.scope.service.ScopeSettings;
@@ -264,6 +265,14 @@ class SampleLibraryIntegrationTest {
         assertThat(as(asker, () -> campaignScopes.view(sample.id())).orElseThrow().materials())
                 .extracting(CampaignScopes.Material::id, CampaignScopes.Material::name, CampaignScopes.Material::tier)
                 .contains(tuple(reserved.materialId(), "SRD_CC_v5.2.1.pdf", Tier.SYSTEM));
+        // Its place is the reserved system, named under the reserved owner, with the date it was added.
+        assertThat(as(asker, () -> campaignScopes.view(sample.id())).orElseThrow().materials())
+                .filteredOn(material -> material.id().equals(reserved.materialId())).singleElement()
+                .satisfies(material -> {
+                    assertThat(material.place()).isEqualTo(new MaterialPlace(MaterialPlace.Kind.SYSTEM,
+                            "D&D SRD 5.2.1"));
+                    assertThat(material.addedAt()).isNotNull();
+                });
     }
 
     // --- helpers

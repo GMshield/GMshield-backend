@@ -1,6 +1,7 @@
 package io.github.gmshield.materials.service;
 
 import io.github.gmshield.jobs.service.Jobs;
+import io.github.gmshield.library.service.Library;
 import io.github.gmshield.materials.data.IndexChangeRow;
 import io.github.gmshield.materials.data.IndexStore;
 import io.github.gmshield.materials.data.MaterialRow;
@@ -46,7 +47,7 @@ import org.springframework.transaction.support.TransactionTemplate;
  *   <li>{@link #readySourcesOfCampaign}, {@link #readySourcesOfSystem} and {@link #readySourcesOfOwner} (Story 3.5):
  *       the same {@code ready} versions, and every {@code ready} version of the owner, each with its material, so the
  *       resolver can switch single materials off and work out the other tier. {@link #materialLabels}: the names
- *       (decrypted) and creation times of the owner's materials with these ids.</li>
+ *       (decrypted), creation times and places (as {@link Materials#belongings} reads them) of the owner's materials.</li>
  *   <li>{@link #pendingPassages}: the ids of the passages of these versions that are not indexed: their index change
  *       has not ended ({@link IndexChanges#unended}), or its job failed ({@link IndexChanges#failed}; a failed run stays
  *       in the keyword fallback until a retry indexes it). A cancelled run is neither. The unended runs' passages
@@ -88,6 +89,7 @@ public class ScopeReads {
     private final Function<Collection<UUID>, Set<UUID>> failedJobs;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final Materials pages;
+    private final Library library;
     /** The states of a version a stored reference may still open (Story 2.7). */
     private static final Set<String> CITED = Set.of(Materials.READY, Materials.SUPERSEDED);
 
@@ -164,12 +166,27 @@ public class ScopeReads {
     public record ReadySource(UUID versionId, UUID materialId) {
     }
 
-    /** A material's name and when it was made (Story 3.5). {@code toString} names the id only. */
+    /**
+     * A material's name and when it was made (Story 3.5), and where it belongs as the scope panel names it (null when
+     * nowhere, or its every place is being deleted). {@code toString} names the id only.
+     */
     @NamedInterface("service")
-    public record MaterialLabel(UUID id, String name, java.time.Instant createdAt) {
+    public record MaterialLabel(UUID id, String name, java.time.Instant createdAt, PlaceLabel place) {
         @Override
         public String toString() {
             return "MaterialLabel[id=" + id + "]";
+        }
+    }
+
+    /**
+     * Where a material belongs, in one name (the scope panel): its campaign ({@code campaign} true), else one of its
+     * systems. {@code toString} never prints the name.
+     */
+    @NamedInterface("service")
+    public record PlaceLabel(boolean campaign, String name) {
+        @Override
+        public String toString() {
+            return "PlaceLabel[campaign=" + campaign + "]";
         }
     }
 
@@ -212,14 +229,17 @@ public class ScopeReads {
 
     @Autowired
     ScopeReads(MaterialStore materials, IndexStore index, Vault vault, Jobs jobs,
-               ObjectProvider<PlatformTransactionManager> transactions, Materials pages) {
-        this(materials, index, vault, jobs::unended, jobs::failed, transactions, pages);
+               ObjectProvider<PlatformTransactionManager> transactions, Materials pages, Library library) {
+        this(materials, index, vault, jobs::unended, jobs::failed, transactions, pages, library);
     }
 
-    /** {@code pages} may be null where no page is read (it then answers no page). */
+    /**
+     * {@code pages} may be null where no page is read (it then answers no page); {@code library} where no place is read
+     * (every label then has none).
+     */
     ScopeReads(MaterialStore materials, IndexStore index, Vault vault, Function<Collection<UUID>, Set<UUID>> unendedJobs,
                Function<Collection<UUID>, Set<UUID>> failedJobs, ObjectProvider<PlatformTransactionManager> transactions,
-               Materials pages) {
+               Materials pages, Library library) {
         this.materials = materials;
         this.index = index;
         this.vault = vault;
@@ -227,6 +247,7 @@ public class ScopeReads {
         this.failedJobs = failedJobs;
         this.transactions = transactions;
         this.pages = pages;
+        this.library = library;
     }
 
     /** The ids of the owner's {@code ready} versions of the campaign's materials, oldest first. */
@@ -256,21 +277,47 @@ public class ScopeReads {
 
     /**
      * The owner's materials with these ids, each once with its name decrypted, in the order given; an id that is not
-     * the owner's material is left out.
+     * the owner's material is left out. Each is placed where {@link Materials#belongings} says it belongs (the ready
+     * places, names decrypted): its campaign, else {@code preferredSystem} when it is attached to it, else its oldest
+     * system.
      */
+    public List<MaterialLabel> materialLabels(Collection<UUID> materialIds, UUID preferredSystem) {
+        return labels(materialIds, preferredSystem, true);
+    }
+
+    /** {@link #materialLabels(Collection, UUID)} without the places (each {@code null}), read only where none is shown. */
     public List<MaterialLabel> materialLabels(Collection<UUID> materialIds) {
+        return labels(materialIds, null, false);
+    }
+
+    private List<MaterialLabel> labels(Collection<UUID> materialIds, UUID preferredSystem, boolean placed) {
         if (materialIds.isEmpty()) {
             return List.of();
         }
         return reading(() -> {
-            List<MaterialLabel> labels = new ArrayList<>();
+            List<MaterialRow> rows = new ArrayList<>();
             for (UUID id : new LinkedHashSet<>(materialIds)) {
-                materials.findMaterial(id).ifPresent(row -> labels.add(new MaterialLabel(row.id(),
-                        vault.decryptText(new Binding(Uploads.MATERIAL, Uploads.FIELD_NAME, row.id(), row.ownerId()),
-                                row.name()), row.createdAt())));
+                materials.findMaterial(id).ifPresent(rows::add);
             }
-            return List.copyOf(labels);
+            Map<UUID, Materials.Belonging> belongings = library == null || !placed ? Map.of()
+                    : Materials.belongings(materials, library, rows);
+            return rows.stream().map(row -> new MaterialLabel(row.id(),
+                    vault.decryptText(new Binding(Uploads.MATERIAL, Uploads.FIELD_NAME, row.id(), row.ownerId()),
+                            row.name()), row.createdAt(), placeOf(belongings.get(row.id()), preferredSystem)))
+                    .toList();
         });
+    }
+
+    private static PlaceLabel placeOf(Materials.Belonging belonging, UUID preferredSystem) {
+        if (belonging == null) {
+            return null;
+        }
+        if (belonging.campaign() != null) {
+            return new PlaceLabel(true, belonging.campaign().name());
+        }
+        return belonging.systems().stream().filter(system -> system.id().equals(preferredSystem)).findFirst()
+                .or(() -> belonging.systems().stream().findFirst())
+                .map(system -> new PlaceLabel(false, system.name())).orElse(null);
     }
 
     private static List<ReadySource> sources(List<VersionRow> versions) {

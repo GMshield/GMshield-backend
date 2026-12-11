@@ -169,7 +169,16 @@ public final class TestMaterials {
                                         Function<Collection<UUID>, Set<UUID>> unendedJobs,
                                         Function<Collection<UUID>, Set<UUID>> failedJobs,
                                         ObjectProvider<PlatformTransactionManager> transactions) {
-        return new ScopeReads(materials, index, vault, unendedJobs, failedJobs, transactions, null);
+        return scopeReads(materials, index, vault, unendedJobs, failedJobs, transactions, null);
+    }
+
+    /** {@link #scopeReads(MaterialStore, IndexStore, Vault, Function, Function, ObjectProvider)} that places materials. */
+    public static ScopeReads scopeReads(MaterialStore materials, IndexStore index, Vault vault,
+                                        Function<Collection<UUID>, Set<UUID>> unendedJobs,
+                                        Function<Collection<UUID>, Set<UUID>> failedJobs,
+                                        ObjectProvider<PlatformTransactionManager> transactions,
+                                        io.github.gmshield.library.service.Library library) {
+        return new ScopeReads(materials, index, vault, unendedJobs, failedJobs, transactions, null, library);
     }
 
     /**

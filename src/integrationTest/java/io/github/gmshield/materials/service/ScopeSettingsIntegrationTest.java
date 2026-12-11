@@ -19,6 +19,7 @@ import io.github.gmshield.materials.data.MaterialSystemRow;
 import io.github.gmshield.materials.data.PassageRow;
 import io.github.gmshield.materials.data.VersionRow;
 import io.github.gmshield.scope.service.CampaignScopes;
+import io.github.gmshield.scope.service.MaterialPlace;
 import io.github.gmshield.scope.service.ScopeSettings;
 import io.github.gmshield.scope.service.Tier;
 import io.github.gmshield.shared.service.ApiException;
@@ -110,6 +111,15 @@ class ScopeSettingsIntegrationTest {
                 .containsExactly(org.assertj.core.api.Assertions.tuple(own.materialId(), Tier.CAMPAIGN),
                         org.assertj.core.api.Assertions.tuple(ofSystem.materialId(), Tier.SYSTEM),
                         org.assertj.core.api.Assertions.tuple(ofSibling.materialId(), Tier.OTHER));
+        // Each says where it belongs (names decrypted) and when it was added.
+        String campaignName = as(a.id(), () -> library.campaign(a.campaign())).orElseThrow().name();
+        String systemName = as(a.id(), () -> library.campaign(a.campaign())).orElseThrow().system().name();
+        assertThat(starting.materials()).extracting(material -> material.place().kind(),
+                        material -> material.place().name())
+                .containsExactly(org.assertj.core.api.Assertions.tuple(MaterialPlace.Kind.CAMPAIGN, campaignName),
+                        org.assertj.core.api.Assertions.tuple(MaterialPlace.Kind.SYSTEM, systemName),
+                        org.assertj.core.api.Assertions.tuple(MaterialPlace.Kind.CAMPAIGN, "Mesa irmã"));
+        assertThat(starting.materials()).allSatisfy(material -> assertThat(material.addedAt()).isNotNull());
         assertThat(count("scope_setting", a.campaign())).isZero();
 
         CampaignScopes.View first = change(a, 0, true, true, true, true, List.of(ofSystem.materialId(),

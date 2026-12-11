@@ -7,7 +7,8 @@ import java.util.UUID;
 
 /**
  * One row of {@code conversation}: a campaign's conversation (Story 2.4). From Story 3.10 (V30) many per campaign, each
- * in one area ({@code questions} or {@code rules}), with the GM's name (a vault ciphertext; null until renamed), its
+ * in one area ({@code questions}, {@code rules} or, from V74, {@code stories}, {@code character-creation}, {@code monsters}
+ * or {@code encounters}), with the GM's name (a vault ciphertext; null until renamed), its
  * version (raised by each rename) and when its newest question was asked. {@code toString} names ids only.
  */
 public record ConversationRow(UUID id, UUID ownerId, UUID campaignId, String area, byte[] name, long version,
@@ -15,6 +16,10 @@ public record ConversationRow(UUID id, UUID ownerId, UUID campaignId, String are
 
     public static final String QUESTIONS = "questions";
     public static final String RULES = "rules";
+    public static final String STORIES = "stories";
+    public static final String CHARACTER_CREATION = "character-creation";
+    public static final String MONSTERS = "monsters";
+    public static final String ENCOUNTERS = "encounters";
 
     public ConversationRow {
         name = name == null ? null : name.clone();

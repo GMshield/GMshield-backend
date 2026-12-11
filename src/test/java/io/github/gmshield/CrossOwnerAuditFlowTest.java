@@ -257,6 +257,8 @@ class CrossOwnerAuditFlowTest {
             route("GET", "/api/v1/campaigns/{campaignId}/conversation", "campaignId", "campaign"),
             route("GET", "/api/v1/campaigns/{campaignId}/conversations", "campaignId", "campaign")
                     .query("area=questions"),
+            // every area's latest conversations in one read (contract 1.93.0)
+            route("GET", "/api/v1/campaigns/{campaignId}/conversations/recent", "campaignId", "campaign"),
             route("POST", "/api/v1/campaigns/{campaignId}/turns", "campaignId", "campaign")
                     .json("{\"question\":\"Quem leva a coroa?\",\"conversationId\":\"{conversation}\"}"),
             // a draft asked in a questions conversation (Story 5.3 part A)

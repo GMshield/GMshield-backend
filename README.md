@@ -2630,6 +2630,18 @@ and nothing else).
     points after trimming (blank for none) and `rolledAt` is at most 5 minutes ahead of the server clock; otherwise
     `request.roll_invalid` (400, `params.labelMax`). The total is computed here. The formula, the results and the label
     are one vault ciphertext (`Binding("roll", "content", id, owner)`); `rolled_at` stays plain.
+  - **Any die from d2 to d1000 (2026-12-10, public contract 1.94.0).** Dalton asked for non-standard dice such as d2
+    and d3. `DiceFormula` takes S as any whole number from 2 to 1000 (`MIN_SIDES`, `MAX_SIDES`), no longer only 4, 6,
+    8, 10, 12, 20 and 100; a result may now be up to 1000 (the `Roll` and `NewRoll` schemas). The number of terms was
+    never capped, so "2d12+5+4d6+1d8+1d6" was already read; a test now holds it. A term may also be a product
+    ("2d6*3", "1d4*1d6": `Term(sign, factors)`, `Factor`): multiplication before addition and subtraction, no
+    parentheses, a dice group worth the sum of its dice. The largest total a formula could reach is at most one
+    billion (`MAX_TOTAL`), checked as each product grows, so nothing overflows. No migration: a roll's formula and
+    results are inside its ciphertext. Deploy order: the backend first, then the frontend (which requires 1.94.0).
+    By "Understood in one release, written in the next", this release understands the new dice and the frontend
+    released after it writes them. A backend rolled back past it cannot read a stored roll of a new die or of a formula with `*`
+    (`library.roll_unreadable` when the log or the data export opens it): before such a rollback, clear the rolls of
+    the Shields that hold one, or roll forward again.
   - **Exactly once.** A key the owner holds in that Shield answers 200 with the stored roll; in another of the owner's
     Shields, `request.roll_key_taken` (409). The insert is the library's one native statement
     (`insert ... on conflict (owner_id, roll_key) do nothing`, as `JdbcDeletionStore.insertIfAbsent`), then the row is
@@ -3325,6 +3337,44 @@ and nothing else).
     earlier frontend works with 1.91.0), then the backend, which ignores `signInMethod` in the sessions it reads and gives
     administration back to password sessions. A session the earlier backend renews loses its method, so after rolling
     forward again administrators sign in again with Google.
+- **Where a scope material comes from (`scope`, `materials`, the scope panel, public contract 1.92.0).** Read only: the
+  scope view's `ScopeMaterial` gains `addedAt` (the material's creation time) and `place` (`{kind: campaign|system,
+  name}`, null when it belongs nowhere), so the frontend's scope panel tells apart two materials of the same name.
+  `ScopeReads.materialLabels` places each material through the same `Materials.belongings` read the materials page
+  uses (names decrypted as the material's): its campaign, else the campaign's own system when the material is
+  attached to it, else its oldest system; `Scopes` only maps the result to `MaterialPlace`. A sample campaign's
+  materials are placed under the reserved owner, as they are named. `MaterialPlace.toString` never prints the name.
+  `ScopeChange`, what a scope means and how answers are searched are unchanged. Deploy the backend first; the frontend
+  requires 1.92.0.
+- **The creation assistants' areas and a turn the worker decides on (`conversations`, V74, public contract 1.93.0,
+  internal contract 1.34.0).** A conversation's area is `questions`, `rules` or one of the creation assistants:
+  `stories` (Criação de Histórias), `character-creation` (Criação de Personagens: characters, classes, abilities,
+  skills; not `characters`, which names the library's page in the interface), `monsters` and `encounters`. Each is
+  accepted wherever an area is (a new turn's `area`, the list's `area` parameter) and returned wherever one is (a
+  conversation, a list, a saved answer, the export's `conversations.json`). A draft may be written in every area but
+  `rules` (`Area.drafts()`).
+  - **`kind: auto`.** A turn's `kind` may be `auto` (`TurnKind.AUTO`): the GM no longer chooses between asking and
+    creating. In an area that takes drafts the turn is recorded as a question with a job of kind `conversation.turn`
+    (`TurnJobs`), whose input is a draft's plus `area`; in `rules` it is a plain question with an answer job. The
+    worker's result names what it decided: `kind: draft` marks the turn a draft (`ConversationStore.markDraft`, log
+    `conversation.kind_decided`) and is completed as a draft with its `proposal`; `question`, absent or null is
+    completed as an answer; any other value is `conversations.kind_invalid` and changes nothing. The `done` event
+    carries `kind`, the turn's stored kind, so the page labels a draft and offers its save.
+  - **`GET /api/v1/campaigns/{campaignId}/conversations/recent?limit=`** (`listRecentConversations`) answers
+    `{areas: [{area, items, total}]}`: every area once, in the areas' order, each with its most recently asked
+    conversations as `listConversations` lists them (1 to 20, 5 by default) and its total; 404 for a campaign that is
+    not the account's. It is a row of the cross-owner audit.
+  - **V74** replaces V30's check on `conversation.area` by one that allows the six words; no row changes.
+  - **V75** widens `conversation.area` from 16 to 32 characters: `character-creation` has 18, so on PostgreSQL every
+    conversation of that area was refused until V75 (found by `ConversationIntegrationTest` on `develop`; the unit
+    tests keep conversations in memory, where no width applies). `ConversationIntegrationTest` writes each area's
+    word into a row, and `AreaTest` keeps every word within the column's width.
+  - **Deploy order: the worker first, then the backend, then the frontend** (which requires 1.93.0). A worker
+    older than internal contract 1.34.0 fails a `conversation.turn` job with `worker.unknown_kind`. The values are
+    new, so by "Understood in one release, written in the next" the frontend that writes them is released after a
+    backend that knows them: a backend rolled back past this release fails to read a conversation of a new area
+    (`Area.of(...).orElseThrow()`) and leaves `conversation.turn` jobs unhandled, and V74's header says how to move
+    such rows and jobs before restoring V30's check.
 - **Service credential (Story 1.10).** `shared.web.ServiceCredentialFilter` lets an `/api/v1`
   request through only with exactly one `Authorization: Bearer <GMSHIELD_FRONTEND_CREDENTIAL>`,
   compared in constant time; anything else is `service.unauthenticated` (401) before any controller.

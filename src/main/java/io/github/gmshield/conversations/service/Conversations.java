@@ -30,6 +30,7 @@ import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -189,6 +190,9 @@ public class Conversations {
     /** A list page's size: {@value #DEFAULT_LIMIT} unless asked, at most {@value #MAX_LIMIT} (Story 3.10). */
     public static final int DEFAULT_LIMIT = 20;
     public static final int MAX_LIMIT = 50;
+    /** The most conversations of each area {@link #recent} reads. */
+    public static final int MAX_RECENT = 20;
+    public static final int DEFAULT_RECENT = 5;
     /** The furthest a list page may start (Story 3.10). */
     public static final int MAX_OFFSET = 100_000;
     /** The job states a stop cancels: the worker holds no claim yet. */
@@ -256,10 +260,11 @@ public class Conversations {
     /**
      * What a turn's {@code done} event says beside {@code stopped} (Story 3.8): its source references, its frozen
      * model-knowledge switch, and whether a {@code model} tier event was stored with it. From Story 5.3 part B, a
-     * draft's stored proposal, decrypted (null when it has none).
+     * draft's stored proposal, decrypted (null when it has none). From contract 1.93.0, the turn's kind as stored now
+     * (a turn asked as {@code auto} learns it from its {@code done}).
      */
     public record Ending(List<TurnReference> references, boolean modelKnowledge, boolean modelTier,
-                         Proposal proposal) {
+                         Proposal proposal, TurnKind kind) {
 
         public Ending {
             references = List.copyOf(references);
@@ -448,8 +453,11 @@ public class Conversations {
     /**
      * Records a turn of {@code kind} on the owner's campaign, as {@link #ask(UUID, String, UUID, Area)} says (Story 5.3
      * part A): a {@link TurnKind#DRAFT draft} gets a {@value DraftJobs#KIND} job instead of a {@value AnswerJobs#KIND}
-     * one, and only in the {@code questions} area: a draft whose {@code area}, or whose conversation's area, is another
-     * is {@code request.invalid} with the field {@code kind}, and nothing is recorded.
+     * one, and only in an area that takes drafts ({@link Area#drafts()}: every area but {@code rules}): a draft whose
+     * {@code area}, or whose conversation's area, is another is {@code request.invalid} with the field {@code kind}, and
+     * nothing is recorded. From contract 1.93.0, {@link TurnKind#AUTO}: the worker decides whether the turn is a
+     * question or a draft ({@link TurnJobs}, a {@value TurnJobs#KIND} job); the turn is stored as a question until it
+     * does. In an area that takes no draft it is a question, with a {@value AnswerJobs#KIND} job.
      */
     public Asked ask(UUID campaignId, String question, UUID conversationId, Area area, TurnKind kind) {
         if (question == null || question.isBlank()
@@ -457,7 +465,7 @@ public class Conversations {
             throw ConversationProblems.invalid();
         }
         TurnKind asked = kind == null ? TurnKind.QUESTION : kind;
-        if (asked == TurnKind.DRAFT && area != null && area != Area.QUESTIONS) {
+        if (asked == TurnKind.DRAFT && area != null && !area.drafts()) {
             throw ConversationProblems.kindInvalid();
         }
         UUID owner = OwnerContext.require();
@@ -469,6 +477,8 @@ public class Conversations {
             }
             Instant now = now();
             ConversationRow conversation = conversationFor(owner, campaignId, conversationId, area, asked, now);
+            TurnKind recorded = asked == TurnKind.AUTO && Area.of(conversation.area()).filter(Area::drafts).isEmpty()
+                    ? TurnKind.QUESTION : asked;
             // Story 9.3: counted here, or refused with nothing recorded. After the conversation's lock (UsageLimits).
             limits.countQuestion(owner);
             UUID turnId = Ids.newId();
@@ -476,14 +486,14 @@ public class Conversations {
             // Story 7.1: the campaign's party, frozen with the turn, so a change applies from the next question.
             byte[] partySize = encryptParty(FIELD_PARTY_SIZE, turnId, owner, campaign.partySize());
             byte[] partyLevel = encryptParty(FIELD_PARTY_LEVEL, turnId, owner, campaign.partyLevel());
-            JobRef job = jobs.create(asked.jobKind(), Lane.INTERACTIVE, created -> store.insertTurn(new TurnRow(turnId,
+            JobRef job = jobs.create(recorded.jobKind(), Lane.INTERACTIVE, created -> store.insertTurn(new TurnRow(turnId,
                     owner, conversation.id(), created.id(), vault.encryptText(question(turnId, owner), question),
                     language, settings.campaignTier(), settings.systemTier(), settings.otherTier(),
-                    settings.modelKnowledge(), settings.materialsOff(), now, null, null, null, asked.word(), null,
+                    settings.modelKnowledge(), settings.materialsOff(), now, null, null, null, recorded.stored(), null,
                     null, null, null, partySize, partyLevel)));
             log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
                     .addKeyValue("conversationId", conversation.id()).addKeyValue("area", conversation.area())
-                    .addKeyValue("turnId", turnId).addKeyValue("kind", asked.word())
+                    .addKeyValue("turnId", turnId).addKeyValue("kind", recorded.word())
                     .addKeyValue("jobId", job.id()).addKeyValue("language", language == null ? "unsure" : language)
                     .addKeyValue("otherTier", settings.otherTier())
                     .addKeyValue("materialsOff", settings.materialsOff().size())
@@ -506,7 +516,7 @@ public class Conversations {
             if (area != null && !area.word().equals(found.area())) {
                 throw ConversationProblems.invalid();
             }
-            if (kind == TurnKind.DRAFT && !ConversationRow.QUESTIONS.equals(found.area())) {
+            if (kind == TurnKind.DRAFT && Area.of(found.area()).filter(Area::drafts).isEmpty()) {
                 throw ConversationProblems.kindInvalid();
             }
             store.markAsked(found.id(), now);
@@ -550,6 +560,26 @@ public class Conversations {
             return new Page(items, rows.size() > limit ? offset + limit : null,
                     store.conversationCount(campaign.id(), area.word()));
         }));
+    }
+
+    /**
+     * The first {@code limit} (1 to {@value #MAX_RECENT}) of {@link #list} for every area, in the areas' order
+     * (contract 1.93.0: what the sidebar shows of each chat type, in one read); empty for a campaign that is not the
+     * owner's.
+     */
+    public Optional<Map<Area, Page>> recent(UUID campaignId, int limit) {
+        if (limit < 1 || limit > MAX_RECENT) {
+            throw new IllegalArgumentException("conversations.page_invalid");
+        }
+        Map<Area, Page> found = new EnumMap<>(Area.class);
+        for (Area area : Area.values()) {
+            Optional<Page> page = list(campaignId, area, 0, limit);
+            if (page.isEmpty()) {
+                return Optional.empty();
+            }
+            found.put(area, page.get());
+        }
+        return Optional.of(found);
     }
 
     /** The owner's conversation with this id (Story 3.10), as the class says; empty for anything else. */
@@ -763,13 +793,14 @@ public class Conversations {
         for (TurnEvent event : events) {
             ObjectNode data = TurnEvent.DONE.equals(event.type())
                     ? TurnEvents.doneData(new Ending(references, row.modelKnowledge(), row.modelKnowledge()
-                            && events.stream().anyMatch(Conversations::modelTier), proposal(row)), event.stopped())
+                            && events.stream().anyMatch(Conversations::modelTier), proposal(row),
+                            TurnKind.ofStored(row.kind())), event.stopped())
                     : TurnEvents.data(event);
             stored.add(new StoredEvent(event.sequence(), event.type(), data));
         }
         return new StoredTurn(row.id(), vault.decryptText(question(row.id(), row.ownerId()), row.question()),
                 row.language(), row.createdAt(), stored, row.bookmarkedAt() != null,
-                TurnKind.of(row.kind()).orElse(TurnKind.QUESTION),
+                TurnKind.ofStored(row.kind()),
                 offered(row, events, references) ? saving(row, gone) : null,
                 row.partySize() != null || row.partyLevel() != null);
     }
@@ -1181,7 +1212,8 @@ public class Conversations {
             Optional<TurnRow> row = turnId == null ? Optional.empty() : store.findTurn(turnId);
             boolean modelKnowledge = row.map(TurnRow::modelKnowledge).orElse(false);
             boolean modelTier = modelKnowledge && storedEvents(turnId, 0).stream().anyMatch(Conversations::modelTier);
-            return new Ending(references(turnId), modelKnowledge, modelTier, row.map(this::proposal).orElse(null));
+            return new Ending(references(turnId), modelKnowledge, modelTier, row.map(this::proposal).orElse(null),
+                    TurnKind.ofStored(row.map(TurnRow::kind).orElse(null)));
         });
     }
 
