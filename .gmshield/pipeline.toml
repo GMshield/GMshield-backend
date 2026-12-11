@@ -46,7 +46,7 @@ host_port = 0                  # no host port: the frontend and the worker reach
 # (staging, the end-to-end test) HTTP 8080 stays beside it for the fixed stand-in addresses (part A). Production needs
 # the leaf (GMshield-pipeline deploy/certs.sh issue), or the start is refused and the deploy rolls back; staging and
 # the end-to-end test get the run's throwaway leaf.
-env = { GMSHIELD_PUBLIC_URL = "https://app.gmshield.app", GMSHIELD_HTTPS_PORT = "8443" }
+env = { GMSHIELD_PUBLIC_URL = "https://gmshield.app", GMSHIELD_HTTPS_PORT = "8443" }
 # Story 1.6 (AD-14): created on the first network (the health probe joins it), then connected to the rest.
 # Postgres is on gmshield-data, Redis on gmshield-work; gmshield-outbound alone reaches the internet.
 networks = ["gmshield-app", "gmshield-data", "gmshield-work", "gmshield-outbound"]
