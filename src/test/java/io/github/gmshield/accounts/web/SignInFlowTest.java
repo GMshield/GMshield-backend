@@ -247,7 +247,7 @@ class SignInFlowTest {
         assertThat(row.state()).isEqualTo("active");
         assertThat(row.confirmed()).isTrue();
         assertThat(row.sealVersion()).isEqualTo(1);
-        assertThat(row.termsVersion()).isEqualTo("2026-12-03");
+        assertThat(row.termsVersion()).isEqualTo("2026-12-11");
         assertThat(me.path("termsAccepted").asBoolean()).isTrue();
         for (byte[] stored : new byte[][] {row.googleId(), row.email(), row.username()}) {
             assertThat(new String(stored, StandardCharsets.ISO_8859_1)).doesNotContain(sub)

@@ -3150,6 +3150,8 @@ and nothing else).
   - A later release that only changes the texts ships the frontend first, then the backend, and does not raise
     `MINIMUM_BACKEND_CONTRACT_VERSION`. The other order would ask every account to accept a date the old frontend cannot
     send. Until the backend follows, only new sign-ups (and accounts still on an even older version) are refused.
+  - Versions: `2026-12-03` (Story 10.2), then `2026-12-11` (launch task L10, no new contract version: the privacy notice
+    names Cloudflare, which carries the site's traffic and will hold the encrypted backups).
   - Rolling back: the frontend first (it requires contract 1.87.0), then the
     backend, which writes the draft version again for new accounts; those are asked once the new backend returns. An
     unconfirmed account that signs up again under the rolled-back backend keeps its earlier recorded version.
@@ -3729,3 +3731,7 @@ results, the coverage report and the compiled classes (read by SonarQube through
 [`sonar-project.properties`](sonar-project.properties)), `integration` runs the integration tests
 (`[test]`: the pipeline's integration stage runs it on `develop` beside a throwaway PostgreSQL and
 Redis), and the production image is the last stage.
+
+## License
+
+The code is under the MIT License: see [LICENSE](LICENSE). Files that carry their own license notice keep it: the Gradle wrapper (Apache License 2.0) and the SecLists password list (MIT, source and license named above).

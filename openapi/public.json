@@ -9,7 +9,7 @@
           },
           "termsVersion" : {
             "description" : "The version of the terms of use and the privacy notice that was shown: their date. Any but the current one, this example, is request.terms_outdated (409)",
-            "example" : "2026-12-03",
+            "example" : "2026-12-11",
             "type" : "string"
           }
         },
@@ -1512,7 +1512,7 @@
           },
           "termsVersion" : {
             "description" : "The version of the terms of use and the privacy notice that was shown: their date. One that is no longer the current one, this example, is request.terms_outdated (409) and nothing is created. Absent: the draft from before contract 1.87.0",
-            "example" : "2026-12-03",
+            "example" : "2026-12-11",
             "type" : "string"
           },
           "username" : {
@@ -5134,7 +5134,7 @@
           },
           "termsVersion" : {
             "description" : "The version of the terms of use and the privacy notice that was shown: their date. One that is no longer the current one, this example, is request.terms_outdated (409) and nothing is created. Absent: the draft from before contract 1.87.0",
-            "example" : "2026-12-03",
+            "example" : "2026-12-11",
             "type" : "string"
           },
           "username" : {
