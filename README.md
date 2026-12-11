@@ -3150,6 +3150,8 @@ and nothing else).
   - A later release that only changes the texts ships the frontend first, then the backend, and does not raise
     `MINIMUM_BACKEND_CONTRACT_VERSION`. The other order would ask every account to accept a date the old frontend cannot
     send. Until the backend follows, only new sign-ups (and accounts still on an even older version) are refused.
+  - Versions: `2026-12-03` (Story 10.2), then `2026-12-11` (launch task L10, no new contract version: the privacy notice
+    names Cloudflare, which carries the site's traffic and will hold the encrypted backups).
   - Rolling back: the frontend first (it requires contract 1.87.0), then the
     backend, which writes the draft version again for new accounts; those are asked once the new backend returns. An
     unconfirmed account that signs up again under the rolled-back backend keeps its earlier recorded version.

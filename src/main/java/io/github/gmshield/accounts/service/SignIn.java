@@ -60,7 +60,7 @@ public class SignIn {
      * The version of the published terms of use and privacy notice (Story 10.2): one date for both, because one tick
      * accepts both. A change of either text is a new date, here and in the frontend.
      */
-    public static final String TERMS_VERSION = "2026-12-03";
+    public static final String TERMS_VERSION = "2026-12-11";
     /** The text a frontend from before Story 10.2 shows: it names no version. */
     public static final String DRAFT_TERMS_VERSION = "2026-11-16-draft";
     /** Nobody's acceptance: the owner took over an unconfirmed account that another person may have signed up. */
