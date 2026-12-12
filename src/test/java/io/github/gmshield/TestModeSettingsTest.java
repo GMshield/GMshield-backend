@@ -9,7 +9,7 @@ import org.springframework.core.env.Environment;
 import org.springframework.test.context.ActiveProfiles;
 
 /**
- * Test mode's built-in connection settings, as documented in README.md ("Settings"). They resolve
+ * Test mode's built-in connection settings, as documented in docs/configuration.md ("Test mode"). They resolve
  * with no GMSHIELD_* variable set, because test mode reads none.
  */
 @SpringBootTest(properties = "GMSHIELD_MODE=test")   // as the pipeline starts it (the vault checks it)
