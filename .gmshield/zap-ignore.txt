@@ -1,0 +1,9 @@
+# Reviewed ZAP false positives: one rule id per line (GMshield-pipeline reads this file; gates are never loosened).
+#
+# 10062 PII Disclosure (credit card numbers). Every answer and log line carries a trace id, 32 random hex characters.
+# When a trace id contains a run of digits that passes the Luhn check, the rule reports a card number: develop run
+# 20261212-161005-308d9d03 flagged `5874236751072` ("Maestro") inside the trace id
+# `c66ba99098288ad1c5874236751072ed`, and the same happened on 2026-11-27 and 2026-12-03. GMshield never stores or
+# shows card numbers, so this rule can only fire on such ids, and at random from one run to the next. The frontend
+# ignores the same rule for its Server Action ids.
+10062
