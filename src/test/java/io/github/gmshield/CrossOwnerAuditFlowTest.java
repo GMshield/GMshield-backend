@@ -241,6 +241,9 @@ class CrossOwnerAuditFlowTest {
                     .json("{\"version\":{proposalVersion},\"targetId\":\"{recordType}\"}"),
             route("POST", "/api/v1/proposals/{id}/rejection", "id", "proposal")
                     .json("{\"version\":{proposalVersion}}"),
+            // every pending proposal of a system or of a material approved at once (contract 1.96.0)
+            route("POST", "/api/v1/systems/{id}/proposals/approvals", "id", "system"),
+            route("POST", "/api/v1/materials/{id}/proposals/approvals", "id", "material"),
             // campaigns
             route("GET", "/api/v1/campaigns/{id}", "id", "campaign"),
             route("PATCH", "/api/v1/campaigns/{id}", "id", "campaign")

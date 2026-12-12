@@ -25,9 +25,12 @@
  * artifact overrides one system record in its campaign; it implements the {@code scope} module's port
  * {@code CampaignOverrides}, so {@code scope} depends on nothing here. Part B adds "related to" between an artifact
  * and a record of its campaign's scope or another artifact of the campaign, reading artifacts' names through the
- * {@code scope} port {@code CampaignArtifacts}.
+ * {@code scope} port {@code CampaignArtifacts}. From V76 ({@code proposal_advice}) the GM approves every pending
+ * proposal of a system or a material at once, and each one refused for its taken name gets a model's advice
+ * ({@code service.ProposalAdvices}, the {@code jobs} module's handler of the kind {@code proposal.advice}, written in the
+ * account's language as {@code accounts.service.Accounts} holds it).
  */
 @org.springframework.modulith.ApplicationModule(displayName = "Knowledge",
         allowedDependencies = {"shared :: service", "vault :: service", "library :: service", "materials :: service",
-                "scope :: service"})
+                "scope :: service", "jobs :: service", "accounts :: service"})
 package io.github.gmshield.knowledge;

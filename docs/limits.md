@@ -57,7 +57,7 @@ sealed account at each check; a missing or unreadable account is refused (`limit
   fails the version with `ingestion.page_limit`: no step is offered and nothing is counted. Reading an accepted
   material again counts its pages again. Retry and read-again are refused first when the known total does not fit.
 - **Questions** are counted per day (`account_day_questions`) in the transaction that records the turn: chat questions
-  and drafts, never rule checks, balance checks or searches.
+  and drafts, never rule checks, balance checks, searches or the advice on a proposal's taken name.
 - **Reset.** Days and months are those of `America/Sao_Paulo`.
 - **Races.** The upload check and the counting of pages and questions lock the account's row of
   `account_usage_lock` before they read. It is always the last lock taken, after the material, version or

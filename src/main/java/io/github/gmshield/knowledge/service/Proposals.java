@@ -26,6 +26,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -62,6 +63,12 @@ import tools.jackson.databind.node.JsonNodeFactory;
  * {@code ontology.name_invalid} (400), a merge target that is not of the proposal's kind and system
  * {@code ontology.merge_target_invalid} (400). A proposal of a system that is not the owner's, unknown or being deleted
  * is "not found". Logs carry ids and counts only.
+ *
+ * <p>From contract 1.96.0 (V76) the GM approves every pending proposal of a system or a material at once
+ * ({@link #approveAllOfSystem}, {@link #approveAllOfMaterial}): each as proposed, in its own transaction; one the system
+ * refuses for its taken name stays pending and gets a model's advice ({@link ProposalAdvices}), which every pending
+ * proposal then answers as {@code advice}. An advice belongs to one version of its proposal: a decision, new examples,
+ * a cleared version and a removed material take it along.
  */
 @Service
 public class Proposals implements OntologyProposals {
@@ -71,6 +78,8 @@ public class Proposals implements OntologyProposals {
     static final String ALIAS_ENTITY = "term_alias";
     static final String FIELD_DEFINITION = "definition";
     static final String FIELD_EXAMPLES = "examples";
+    /** The most pending proposals one approve-all call takes. */
+    public static final int APPROVE_ALL_MAX = 200;
     /** A proposal's examples, at most. */
     static final int MAX_EXAMPLES = 3;
     /** An approved type's key: a slug of at most {@value #KEY_BASE} characters, then a suffix when it is taken. */
@@ -89,25 +98,31 @@ public class Proposals implements OntologyProposals {
     private final Vault vault;
     private final Library library;
     private final MaterialNames materials;
+    private final ProposalAdvices advices;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final Clock clock;
 
     Proposals(OntologyStore store, KnowledgeStore types, NameSpace names, Vault vault, Library library,
-              MaterialNames materials, ObjectProvider<PlatformTransactionManager> transactions,
-              ObjectProvider<Clock> clock) {
+              MaterialNames materials, ProposalAdvices advices,
+              ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock) {
         this.store = store;
         this.types = types;
         this.names = names;
         this.vault = vault;
         this.library = library;
         this.materials = materials;
+        this.advices = advices;
         this.transactions = transactions;
         this.clock = clock.getIfAvailable(Clock::systemUTC);
     }
 
-    /** One proposal as the GM sees it. {@code toString} names ids, the kind, the state and the version only. */
+    /**
+     * One proposal as the GM sees it; {@code advice} is the model's advice on a pending one of its current version
+     * (contract 1.96.0), null for none. {@code toString} names ids, the kind, the state and the version only.
+     */
     public record Proposal(UUID id, UUID systemId, UUID materialId, String materialName, String kind, String name,
-                           String definition, List<Example> examples, String state, long version) {
+                           String definition, List<Example> examples, String state, long version,
+                           ProposalAdvices.Advice advice) {
         public Proposal {
             examples = List.copyOf(examples);
         }
@@ -125,6 +140,17 @@ public class Proposals implements OntologyProposals {
 
     /** A decision's answer: the proposal as stored, and the record type or term it made or merged into. */
     public record Decision(Proposal proposal, UUID resultId) {
+    }
+
+    /**
+     * What approving every pending proposal did (contract 1.96.0): how many were approved, how many the system refused
+     * for their taken name (they stay pending) and how many pending ones the call did not reach.
+     */
+    public record Approvals(int approved, int conflicts, long remaining) {
+    }
+
+    /** The pending proposals one approve-all call takes, and how many pending ones there are in all. */
+    private record Reached(List<ProposalRow> rows, long total) {
     }
 
     // --- for the materials module
@@ -169,12 +195,14 @@ public class Proposals implements OntologyProposals {
     @Override
     public int clearPending(UUID versionId) {
         requireTransaction();
+        advices.dropOfVersion(versionId);
         return store.clearVersion(versionId);
     }
 
     @Override
     public int removeMaterial(UUID materialId) {
         requireTransaction();
+        advices.dropOfMaterial(materialId);
         return store.clearMaterial(materialId);
     }
 
@@ -211,8 +239,13 @@ public class Proposals implements OntologyProposals {
                 return false;
             }
         }
-        return store.replaceExamples(present.id(), versionId, vault.encrypt(binding(present.id(), present.ownerId(),
-                FIELD_EXAMPLES), examplesJson(joined))).isPresent();
+        boolean changed = store.replaceExamples(present.id(), versionId, vault.encrypt(binding(present.id(),
+                present.ownerId(), FIELD_EXAMPLES), examplesJson(joined))).isPresent();
+        if (changed) {
+            // Its version moved: an advice asked on the earlier one is no longer its advice.
+            advices.dropOfProposal(present.id());
+        }
+        return changed;
     }
 
     /** {@code first} then the examples of {@code more} it does not hold, at most {@value #MAX_EXAMPLES}. */
@@ -349,6 +382,67 @@ public class Proposals implements OntologyProposals {
         return decided;
     }
 
+    /**
+     * Approves every pending proposal of the owner's system {@code systemId} (contract 1.96.0), oldest first, at most
+     * {@value #APPROVE_ALL_MAX} in one call: each as proposed, exactly as {@link #approve} without a name does it, in a
+     * transaction of its own, so one that fails undoes no other. One the system refuses for its taken name stays
+     * pending, is counted in {@code conflicts} and gets an advice asked for ({@link ProposalAdvices#ask}); one that
+     * fails for any other reason (decided or moved meanwhile, or an unexpected failure, logged) is counted nowhere.
+     * Empty for a system that is not the owner's, unknown or being deleted.
+     */
+    public Optional<Approvals> approveAllOfSystem(UUID systemId) {
+        Optional<Reached> reached = Objects.requireNonNull(reading(() -> library.system(systemId)
+                .map(system -> new Reached(store.pendingOfSystem(systemId, 0, APPROVE_ALL_MAX),
+                        store.pendingCountOfSystem(systemId)))));
+        return reached.map(found -> approveAll(found, "systemId", systemId));
+    }
+
+    /**
+     * Approves every pending proposal of the owner's material {@code materialId}, in every system it counts under, as
+     * {@link #approveAllOfSystem} does a system's; a proposal of a system being deleted is left alone. Empty for a
+     * material that is not the owner's or unknown.
+     */
+    public Optional<Approvals> approveAllOfMaterial(UUID materialId) {
+        Optional<Reached> reached = Objects.requireNonNull(reading(() -> materials.name(materialId)
+                .map(name -> new Reached(store.pendingOfMaterial(materialId, 0, APPROVE_ALL_MAX),
+                        store.pendingCountOfMaterial(materialId)))));
+        return reached.map(found -> approveAll(found, "materialId", materialId));
+    }
+
+    private Approvals approveAll(Reached reached, String of, UUID id) {
+        UUID owner = OwnerContext.require();
+        int approved = 0;
+        int conflicts = 0;
+        int advised = 0;
+        int skipped = 0;
+        for (ProposalRow row : reached.rows()) {
+            try {
+                if (approve(row.id(), row.version(), null).isPresent()) {
+                    approved++;
+                } else {
+                    skipped++;
+                }
+            } catch (ApiException refused) {
+                if (KnowledgeProblems.NAME_TAKEN.code().equals(refused.problem().code())) {
+                    conflicts++;
+                    advised += advices.ask(row.id()) ? 1 : 0;
+                } else {
+                    skipped++;
+                }
+            } catch (RuntimeException failure) {
+                // One proposal's failure never undoes the others: it stays pending and the call goes on.
+                skipped++;
+                log.atWarn().addKeyValue("ownerId", owner).addKeyValue("proposalId", row.id())
+                        .addKeyValue("errorType", failure.getClass().getName()).log("knowledge.proposal_approval_failed");
+            }
+        }
+        long remaining = Math.max(0, reached.total() - reached.rows().size());
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue(of, id).addKeyValue("approved", approved)
+                .addKeyValue("conflicts", conflicts).addKeyValue("advised", advised).addKeyValue("skipped", skipped)
+                .addKeyValue("remaining", remaining).log("knowledge.proposals_approved_all");
+        return new Approvals(approved, conflicts, remaining);
+    }
+
     /** The owner's proposal {@code id}, when its system is the owner's and ready. */
     private Optional<ProposalRow> visible(UUID id) {
         return store.findProposal(id).filter(row -> library.system(row.systemId()).isPresent());
@@ -364,19 +458,25 @@ public class Proposals implements OntologyProposals {
     private Proposal decide(ProposalRow row, long version, String state, Instant now) {
         ProposalRow decided = conflicts(() -> store.decide(row.id(), version, state, now))
                 .orElseThrow(() -> new IllegalStateException("knowledge.proposal_vanished"));
+        // A decided proposal has no advice (its unended job is cancelled); a refused decision rolls this back too.
+        advices.dropOfProposal(row.id());
         return open(List.of(decided)).getFirst();
     }
 
-    /** The proposals decrypted, each with its material's name (null once the material went). */
+    /**
+     * The proposals decrypted, each with its material's name (null once the material went) and, a pending one, its
+     * advice ({@link ProposalAdvices#views}).
+     */
     private List<Proposal> open(List<ProposalRow> rows) {
+        Map<UUID, ProposalAdvices.Advice> advised = advices.views(rows);
         Map<UUID, String> named = materials.names(rows.stream().map(ProposalRow::materialId)
-                .filter(java.util.Objects::nonNull).toList());
+                .filter(Objects::nonNull).toList());
         return rows.stream().map(row -> new Proposal(row.id(), row.systemId(), row.materialId(),
                 row.materialId() == null ? null : named.get(row.materialId()), row.kind(),
                 text(row, Ontology.FIELD_NAME, row.name()),
                 row.definition() == null ? null : text(row, FIELD_DEFINITION, row.definition()),
                 examplesOf(vault.decrypt(binding(row.id(), row.ownerId(), FIELD_EXAMPLES), row.examples())),
-                row.state(), row.version())).toList();
+                row.state(), row.version(), advised.get(row.id()))).toList();
     }
 
     private String text(ProposalRow row, String field, byte[] stored) {
