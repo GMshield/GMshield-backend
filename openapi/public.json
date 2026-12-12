@@ -3221,7 +3221,7 @@
             "type" : "string"
           },
           "newPassword" : {
-            "description" : "The new password: 12 to 128 characters (code points, in NFC), not known from breaches",
+            "description" : "The new password: 12 to 128 characters (code points, in NFC), with an uppercase letter, a digit and a special character, not known from breaches",
             "type" : "string"
           }
         },
@@ -3258,7 +3258,7 @@
       "PasswordRecoveryReset" : {
         "properties" : {
           "password" : {
-            "description" : "The new password: 12 to 128 characters (code points, in NFC), not known from breaches; a refusal leaves the link usable",
+            "description" : "The new password: 12 to 128 characters (code points, in NFC), with an uppercase letter, a digit and a special character, not known from breaches; a refusal leaves the link usable",
             "type" : "string"
           },
           "token" : {
@@ -5125,7 +5125,7 @@
             "type" : "string"
           },
           "password" : {
-            "description" : "12 to 128 characters (code points, in NFC), not known from breaches",
+            "description" : "12 to 128 characters (code points, in NFC), with an uppercase letter, a digit and a special character, not known from breaches",
             "type" : "string"
           },
           "termsAccepted" : {
@@ -5748,7 +5748,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.94.0"
+    "version" : "1.95.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
@@ -6328,7 +6328,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "Change the password while signed in: every session of the account ends and a new one starts, and a notice is mailed to the account's address. request.password_not_set (400) for an account that signs in only with Google; then request.password_too_short, request.password_too_long or request.password_breached for the new one; then request.current_password_wrong (400). Nothing changes on a refusal",
+        "summary" : "Change the password while signed in: every session of the account ends and a new one starts, and a notice is mailed to the account's address. request.password_not_set (400) for an account that signs in only with Google; then request.password_too_short, request.password_too_long, request.password_too_simple (params.missing) or request.password_breached for the new one; then request.current_password_wrong (400). Nothing changes on a refusal",
         "tags" : [ "account" ]
       }
     },

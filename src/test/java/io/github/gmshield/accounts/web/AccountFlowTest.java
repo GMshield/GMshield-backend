@@ -53,11 +53,11 @@ class AccountFlowTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     /** Low-entropy phrases of at least 12 characters, not on the breached list, so Gitleaks reads no secret. */
-    private static final String PHRASE = "aaaa bbbb cccc";
-    private static final String NEW_PHRASE = "aaaa bbbb gggg";
-    private static final String WRONG_PHRASE = "aaaa bbbb hhhh";
+    private static final String PHRASE = "Aaaa bbbb ccc1";
+    private static final String NEW_PHRASE = "Aaaa bbbb ggg1";
+    private static final String WRONG_PHRASE = "Aaaa bbbb hhh1";
     /** On the list of passwords known from breaches. */
-    private static final String BREACHED = "qwerty123456";
+    private static final String BREACHED = "G00dpa$$w0rd";
     /** The address whose mails the test mailer refuses while it is refusing (see {@link SignUpFlowTest}). */
     private static final String UNDELIVERABLE = "@refused.example.test";
 
@@ -483,6 +483,9 @@ class AccountFlowTest {
         assertThat(json(tooShort).path("params").path("min").asInt()).isEqualTo(12);
         assertProblem(changePassword(active.session(), PHRASE, BREACHED, "pt-BR"), 400,
                 "request.password_breached");
+        HttpResponse<String> tooSimple = changePassword(active.session(), PHRASE, "DragaoVerde42x", "pt-BR");
+        assertProblem(tooSimple, 400, "request.password_too_simple");
+        assertThat(json(tooSimple).path("params").toString()).isEqualTo("{\"missing\":[\"special\"]}");
         assertProblem(changePassword(active.session(), PHRASE, "x".repeat(129), "pt-BR"), 400,
                 "request.password_too_long");
         assertProblem(changePassword(active.session(), PHRASE, null, "pt-BR"), 400, "request.password_too_short");

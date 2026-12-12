@@ -544,10 +544,23 @@ class SignUpFlowTest {
         // Code points, not UTF-16 units: eleven dice are too short, twelve are enough.
         assertProblem(signUp(username("w4"), address("weak4"), "🎲".repeat(11), "pt-BR"), 400, "request.password_too_short");
         assertProblem(signUp(username("w5"), address("weak5"), "x".repeat(129), "pt-BR"), 400, "request.password_too_long");
-        assertProblem(signUp(username("w6"), address("weak6"), "qwerty123456", "pt-BR"), 400, "request.password_breached");
-        assertProblem(signUp(username("w7"), address("weak7"), "QWERTY123456", "pt-BR"), 400, "request.password_breached");
-        assertProblem(signUp(username("w8"), address("weak8"), "🎲".repeat(12), "pt-BR"), 202, null);
-        assertThat(accounts.rows).hasSize(before + 2);
+        // On the breach list (compared without case) while meeting every other rule.
+        assertProblem(signUp(username("w6"), address("weak6"), "G00dpa$$w0rd", "pt-BR"), 400, "request.password_breached");
+        assertProblem(signUp(username("w7"), address("weak7"), "g00dPA$$W0RD", "pt-BR"), 400, "request.password_breached");
+        assertProblem(signUp(username("w8"), address("weak8"), "🎲".repeat(10) + "A1", "pt-BR"), 202, null);
+        // One refusal names every kind lacking, in a fixed order; the length is checked first.
+        JsonNode oneMissing = json(signUp(username("w9"), address("weak9"), "dragaoverde-42x", "pt-BR"));
+        assertThat(oneMissing.path("code").asString()).isEqualTo("request.password_too_simple");
+        assertThat(oneMissing.path("params").toString()).isEqualTo("{\"missing\":[\"uppercase\"]}");
+        JsonNode allMissing = json(signUp(username("w10"), address("weak10"), "dragaoverdeazul", "pt-BR"));
+        assertThat(allMissing.path("params").toString())
+                .isEqualTo("{\"missing\":[\"uppercase\",\"digit\",\"special\"]}");
+        assertProblem(signUp(username("w11"), address("weak11"), "Ab1!", "pt-BR"), 400, "request.password_too_short");
+        assertProblem(signUp(username("w12"), address("weak12"), "🎲".repeat(12), "pt-BR"), 400,
+                "request.password_too_simple");
+        // Non-ASCII: É is uppercase, the spaces are special, 7 is a digit.
+        assertProblem(signUp(username("w13"), address("weak13"), "Ébano escuro 7", "pt-BR"), 202, null);
+        assertThat(accounts.rows).hasSize(before + 3);
     }
 
     @Test

@@ -56,7 +56,7 @@ class IncidentNoticeFlowTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     /** A low-entropy phrase, so Gitleaks reads no secret. */
-    private static final String PHRASE = "aaaa bbbb cccc";
+    private static final String PHRASE = "Aaaa bbbb ccc1";
     private static final String ADDRESS = "dona.mesa@gmail.com";
     private static final String ADMIN = "/api/v1/administration/incident-notice";
     private static final String SHOWN = IncidentNoticeController.INCIDENT_NOTICE;

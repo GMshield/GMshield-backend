@@ -38,8 +38,8 @@ import org.springframework.beans.factory.support.StaticListableBeanFactory;
 class GuardTest {
 
     /** Low-entropy phrases, so Gitleaks reads no secret. */
-    private static final String PHRASE = "aaaa bbbb cccc";
-    private static final String WRONG = "aaaa bbbb dddd";
+    private static final String PHRASE = "Aaaa bbbb ccc1";
+    private static final String WRONG = "Aaaa bbbb ddd1";
 
     private final Moving clock = new Moving(Instant.parse("2026-12-01T12:00:00Z"));
     private final AtomicInteger verifies = new AtomicInteger();

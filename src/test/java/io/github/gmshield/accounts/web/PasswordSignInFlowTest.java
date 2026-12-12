@@ -51,8 +51,8 @@ class PasswordSignInFlowTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     /** Low-entropy phrases of at least 12 characters, not on the breached list, so Gitleaks reads no secret. */
-    private static final String PHRASE = "aaaa bbbb cccc";
-    private static final String OTHER_PHRASE = "aaaa bbbb dddd";
+    private static final String PHRASE = "Aaaa bbbb ccc1";
+    private static final String OTHER_PHRASE = "Aaaa bbbb ddd1";
 
     @Value("${local.server.port}")
     private int port;
@@ -189,8 +189,8 @@ class PasswordSignInFlowTest {
 
     @Test
     void aPasswordTypedInAnotherUnicodeFormSignsInAsTheSamePassword() throws Exception {
-        String composed = "caf\u00e9 aaaa bbbb";
-        String decomposed = "cafe\u0301 aaaa bbbb";
+        String composed = "Caf\u00e9 aaaa bbb1";
+        String decomposed = "Cafe\u0301 aaaa bbb1";
         credentials.addAll(List.of(composed, decomposed));
         String username = username("nfc");
         String email = address("nfc");

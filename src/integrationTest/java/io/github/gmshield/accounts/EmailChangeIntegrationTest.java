@@ -57,7 +57,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 class EmailChangeIntegrationTest {
 
     /** A low-entropy phrase, so Gitleaks reads no secret. */
-    private static final String PHRASE = "aaaa bbbb cccc";
+    private static final String PHRASE = "Aaaa bbbb ccc1";
     private static final Pattern CONFIRM_LINK = Pattern.compile("/confirm\\?token=([A-Za-z0-9_-]{43})");
     private static final Pattern EMAIL_LINK = Pattern.compile("/confirm-email\\?token=([A-Za-z0-9_-]{43})");
 

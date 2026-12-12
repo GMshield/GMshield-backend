@@ -302,7 +302,7 @@ class SignUpIntegrationTest {
         String email = "it-signin-" + suffix + "@example.test";
         String username = "Entra_" + suffix;
         // A low-entropy phrase, so Gitleaks reads no secret.
-        String phrase = "aaaa bbbb cccc";
+        String phrase = "Aaaa bbbb ccc1";
         Account answered = signUp.signUp(username, email, phrase, true, SignIn.TERMS_VERSION, Language.PT_BR, null);
         String firstToken = token(email);
 
@@ -322,7 +322,7 @@ class SignUpIntegrationTest {
             assertThat(sessions.account(grant.token()).id()).as(login).isEqualTo(answered.id());
         }
         assertThat(accounts.byUsername(username.toUpperCase(Locale.ROOT)).orElseThrow().id()).isEqualTo(answered.id());
-        assertCode(() -> passwordSignIn.signIn(username, "aaaa bbbb dddd", null), "request.credentials_wrong");
+        assertCode(() -> passwordSignIn.signIn(username, "Aaaa bbbb ddd1", null), "request.credentials_wrong");
         assertCode(() -> passwordSignIn.signIn("ninguem_" + suffix, phrase, null), "request.credentials_wrong");
         assertCode(() -> passwordSignIn.signIn("ninguem-" + suffix + "@example.test", phrase, null), "request.credentials_wrong");
     }
@@ -355,7 +355,7 @@ class SignUpIntegrationTest {
         String email = "it-link-" + suffix + "@gmail.com";
         String username = "link_" + suffix;
         // A low-entropy phrase, so Gitleaks reads no secret.
-        String phrase = "aaaa bbbb cccc";
+        String phrase = "Aaaa bbbb ccc1";
         Account answered = signUp.signUp(username, email, phrase, true, SignIn.TERMS_VERSION, Language.PT_BR, null);
         Sessions.Grant confirmed = signUp.confirm(token(email), phrase);
         String sub = "it-link-" + suffix;

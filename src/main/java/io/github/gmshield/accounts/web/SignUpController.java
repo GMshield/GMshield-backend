@@ -56,7 +56,8 @@ class SignUpController {
             @Schema(description = "3 to 24 characters: letters a to z in upper or lower case, digits, \"_\", \".\" and"
                     + " \"-\"; unique whatever the case, shown as typed", example = "mestre_ana") String username,
             @Schema(description = "The email address the confirmation link goes to; at most 254 characters") String email,
-            @Schema(description = "12 to 128 characters (code points, in NFC), not known from breaches") String password,
+            @Schema(description = "12 to 128 characters (code points, in NFC), with an uppercase letter, a digit"
+                    + " and a special character, not known from breaches") String password,
             @Schema(description = "The visitor accepted the terms of use and the privacy notice") Boolean termsAccepted,
             @Schema(description = "The version of the terms of use and the privacy notice that was shown: their date. One"
                     + " that is no longer the current one, this example, is request.terms_outdated (409) and nothing is"

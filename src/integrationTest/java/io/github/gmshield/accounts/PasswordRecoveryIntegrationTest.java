@@ -53,8 +53,8 @@ class PasswordRecoveryIntegrationTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     /** Low-entropy phrases, so Gitleaks reads no secret. */
-    private static final String PHRASE = "aaaa bbbb cccc";
-    private static final String NEW_PHRASE = "aaaa bbbb eeee";
+    private static final String PHRASE = "Aaaa bbbb ccc1";
+    private static final String NEW_PHRASE = "Aaaa bbbb eee1";
     private static final Pattern CONFIRM_LINK = Pattern.compile("/confirm\\?token=([A-Za-z0-9_-]{43})");
     private static final Pattern RECOVERY_LINK = Pattern.compile("/reset-password\\?token=([A-Za-z0-9_-]{43})");
 

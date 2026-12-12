@@ -65,8 +65,8 @@ class PasswordRecoveryController {
     @Schema(name = "PasswordRecoveryReset", requiredProperties = {"token", "password"})
     record RecoveryReset(
             @Schema(description = "The token of the recovery link") String token,
-            @Schema(description = "The new password: 12 to 128 characters (code points, in NFC), not known from breaches;"
-                    + " a refusal leaves the link usable") String password) {
+            @Schema(description = "The new password: 12 to 128 characters (code points, in NFC), with an uppercase"
+                    + " letter, a digit and a special character, not known from breaches; a refusal leaves the link usable") String password) {
 
         @Override
         public String toString() {
