@@ -53,6 +53,8 @@ class PasswordSignInFlowTest {
     /** Low-entropy phrases of at least 12 characters, not on the breached list, so Gitleaks reads no secret. */
     private static final String PHRASE = "Aaaa bbbb ccc1";
     private static final String OTHER_PHRASE = "Aaaa bbbb ddd1";
+    /** A password set before the composition rules (2026-12-11): no uppercase letter and no digit. */
+    private static final String LEGACY_PHRASE = "aaaa bbbb cccc";
 
     @Value("${local.server.port}")
     private int port;
@@ -76,7 +78,7 @@ class PasswordSignInFlowTest {
     private final ListAppender<ILoggingEvent> logged = new ListAppender<>();
     private final Logger root = (Logger) LoggerFactory.getLogger(org.slf4j.Logger.ROOT_LOGGER_NAME);
     /** What must never reach any answer, the log or an audit entry: passwords, logins and addresses. */
-    private final List<String> credentials = new ArrayList<>(List.of(PHRASE, OTHER_PHRASE));
+    private final List<String> credentials = new ArrayList<>(List.of(PHRASE, OTHER_PHRASE, LEGACY_PHRASE));
     /** What must never reach the log or an audit entry, though its own answer carries it: tokens and pendings. */
     private final List<String> secrets = new ArrayList<>();
     private final List<String> bodies = new ArrayList<>();
@@ -185,6 +187,27 @@ class PasswordSignInFlowTest {
         assertThat(answers).as("one answer for every wrong case").containsOnly(answers.getFirst());
         assertThat(sessions.values).hasSize(sessionsBefore);
         assertThat(pendings.values).hasSize(pendingsBefore);
+    }
+
+    @Test
+    void aPasswordSetBeforeTheCompositionRulesStillSignsIn() throws Exception {
+        String email = address("antiga");
+        UUID id = activeAccount(username("antiga"), email);
+        AccountRow row = accounts.findById(id).orElseThrow();
+        String legacyHash = vault.hashPassword(LEGACY_PHRASE);
+        HexFormat hex = HexFormat.of();
+        accounts.put(row.withPassword(legacyHash, row.state(), row.confirmed(), row.sealVersion(), vault.seal("account",
+                id, row.tier(), row.state(), "", hex.formatHex(row.usernameFingerprint()),
+                hex.formatHex(row.emailFingerprint()), Boolean.toString(row.confirmed()),
+                Integer.toString(row.sealVersion()), legacyHash)));
+
+        HttpResponse<String> answer = signIn(email, LEGACY_PHRASE);
+
+        assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+        assertThat(json(answer).path("outcome").asString()).isEqualTo("signed_in");
+        String session = json(answer).path("session").path("sessionToken").asString();
+        secrets.add(session);
+        assertThat(me(session).path("id").asString()).isEqualTo(id.toString());
     }
 
     @Test

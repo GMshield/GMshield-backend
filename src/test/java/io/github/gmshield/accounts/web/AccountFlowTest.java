@@ -56,6 +56,8 @@ class AccountFlowTest {
     private static final String PHRASE = "Aaaa bbbb ccc1";
     private static final String NEW_PHRASE = "Aaaa bbbb ggg1";
     private static final String WRONG_PHRASE = "Aaaa bbbb hhh1";
+    /** A password set before the composition rules (2026-12-11): no uppercase letter and no digit. */
+    private static final String LEGACY_PHRASE = "aaaa bbbb cccc";
     /** On the list of passwords known from breaches. */
     private static final String BREACHED = "G00dpa$$w0rd";
     /** The address whose mails the test mailer refuses while it is refusing (see {@link SignUpFlowTest}). */
@@ -88,7 +90,7 @@ class AccountFlowTest {
     /** What must never reach the log or an audit entry: usernames and addresses (the account read answers them). */
     private final List<String> credentials = new ArrayList<>();
     /** What must never reach the log, an audit entry or any answer: passwords. */
-    private final List<String> passwords = new ArrayList<>(List.of(PHRASE, NEW_PHRASE, WRONG_PHRASE));
+    private final List<String> passwords = new ArrayList<>(List.of(PHRASE, NEW_PHRASE, WRONG_PHRASE, LEGACY_PHRASE));
     /** What must never reach the log or an audit entry, though its own answer carries it: links and session tokens. */
     private final List<String> secrets = new ArrayList<>();
     private final List<String> bodies = new ArrayList<>();
@@ -451,6 +453,24 @@ class AccountFlowTest {
         secrets.add(json(changed).path("sessionToken").asString());
         assertThat(accounts.findById(active.id()).orElseThrow().sealVersion()).isEqualTo(before.sealVersion() + 1);
         assertMailFailed("password_changed");
+    }
+
+    @Test
+    void aCurrentPasswordSetBeforeTheCompositionRulesIsAccepted() throws Exception {
+        Active active = activeAccount(username("antiga"), address("antiga"));
+        AccountRow row = accounts.findById(active.id()).orElseThrow();
+        String legacyHash = vault.hashPassword(LEGACY_PHRASE);
+        HexFormat hex = HexFormat.of();
+        accounts.put(row.withPassword(legacyHash, row.state(), row.confirmed(), row.sealVersion(), vault.seal("account",
+                active.id(), row.tier(), row.state(), "", hex.formatHex(row.usernameFingerprint()),
+                hex.formatHex(row.emailFingerprint()), Boolean.toString(row.confirmed()),
+                Integer.toString(row.sealVersion()), legacyHash)));
+
+        HttpResponse<String> changed = changePassword(active.session(), LEGACY_PHRASE, NEW_PHRASE, "pt-BR");
+
+        assertThat(changed.statusCode()).as(changed.body()).isEqualTo(200);
+        secrets.add(json(changed).path("sessionToken").asString());
+        assertThat(accounts.findById(active.id()).orElseThrow().sealVersion()).isEqualTo(row.sealVersion() + 1);
     }
 
     @Test

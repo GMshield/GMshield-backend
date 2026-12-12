@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
@@ -61,7 +62,7 @@ class SignUpPartsTest {
             assertThat(failure.problem().code()).isEqualTo("request.password_too_simple");
             assertThat(failure.problem().status()).isEqualTo(400);
             assertThat(failure.problem().params()).containsOnlyKeys("missing");
-            assertThat(failure.problem().params().get("missing")).isEqualTo(java.util.List.of(missing));
+            assertThat(failure.problem().params().get("missing")).isEqualTo(List.of(missing));
         });
     }
 
