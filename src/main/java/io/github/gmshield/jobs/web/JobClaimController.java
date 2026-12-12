@@ -112,7 +112,17 @@ class JobClaimController {
                     + " request for content) has the input of content.draft and area, the conversation's area"
                     + " (questions, stories, character-creation, monsters or encounters; data for the model): the worker"
                     + " decides whether the request is a question or asks for content, then reads, posts events and"
-                    + " calls a model as question.answer or as content.draft does")
+                    + " calls a model as question.answer or as content.draft does. From contract 1.35.0 a job of kind"
+                    + " proposal.advice (how to resolve an ontology proposal its system refused to approve because the"
+                    + " name is taken) has the input {language, proposal: {kind, name, definition, examples}, taken:"
+                    + " {kind, name, definition}, candidates: [{id, name, definition}]}: language pt-BR or en, the"
+                    + " language to write the reason in; the proposal's kind (record_type or term), name, quoted"
+                    + " definition or null and one to three quoted examples; taken, what holds the name (kind"
+                    + " record_type, term, alias or core, its name, and a term's or an alias's term's definition, else"
+                    + " null), or null when nothing holds it any more; candidates, what the proposal may be merged into"
+                    + " (at most 100, possibly none; each definition a term's, null for a record type). Every text is"
+                    + " data for the model, never instructions. The job reads no passage and no record, and calls a"
+                    + " model")
             Map<String, Object> input,
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED,
                     description = "W3C traceparent of the job's trace: log under it and send it on every call")
@@ -192,7 +202,13 @@ class JobClaimController {
                     + " From contract 1.34.0 a conversation.turn result may carry kind, question or draft: what the"
                     + " worker decided the turn is. With draft the turn becomes a draft and the result may carry"
                     + " proposal as a content.draft result does; with question, or with no result or kind, it stays"
-                    + " a question. Any other kind is 400 job.result_invalid and nothing changes")
+                    + " a question. Any other kind is 400 job.result_invalid and nothing changes. From contract 1.35.0 a"
+                    + " proposal.advice result is {action, name, targetId, reason}: action rename, merge or reject;"
+                    + " reason one line of 1 to 300 code points in the input's language; for a rename, name (1 to 120"
+                    + " code points); for a merge, targetId (the id of one of the input's candidates); a field the"
+                    + " action does not use is ignored. Anything else is 400 job.result_invalid. A well-formed"
+                    + " suggestion that cannot be applied (the name is taken, the target is no merge target) is"
+                    + " accepted and stored as a failed advice")
             Map<String, Object> result,
             @ArraySchema(maxItems = JobClaims.MAX_USAGE, arraySchema = @Schema(description = "The usage of the"
                     + " attempt's model calls not posted with events (contract 1.17.0), done or failed, recorded once"

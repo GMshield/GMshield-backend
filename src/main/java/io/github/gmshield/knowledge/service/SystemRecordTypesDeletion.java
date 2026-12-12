@@ -23,7 +23,9 @@ import org.springframework.transaction.support.TransactionTemplate;
  * version's or a conversation's takes nothing here. It counts nothing (no dialog names record types) and cancels
  * nothing (no job is the ontology's), and its removal, in one transaction, is safe to repeat. Story 8.7: an account's
  * deletion takes every row of the module of the owner ({@link KnowledgeOwnerRows}): its records of every kind (extracted
- * ones, tombstones and artifacts) with their relations and passage links, its terms, record types and proposals.
+ * ones, tombstones and artifacts) with their relations and passage links, its terms, record types and proposals (from
+ * V76 with their advices, whose jobs the {@code jobs} module cancels and removes with the owner's other jobs; a system's
+ * deletion drops its proposals' advices and cancels their unended jobs, {@link ProposalAdvices#dropOfSystem}).
  */
 @Service
 @Order(SystemDeletionHandler.ORDER_KNOWLEDGE)
@@ -37,10 +39,13 @@ class SystemRecordTypesDeletion implements SystemDeletionHandler {
     private final OntologyStore ontology;
     private final ObjectProvider<PlatformTransactionManager> transactions;
     private final KnowledgeOwnerRows ownerRows;
+    private final ProposalAdvices advices;
 
     SystemRecordTypesDeletion(KnowledgeStore store, OntologyStore ontology,
-                              ObjectProvider<PlatformTransactionManager> transactions, KnowledgeOwnerRows ownerRows) {
+                              ObjectProvider<PlatformTransactionManager> transactions, KnowledgeOwnerRows ownerRows,
+                              ProposalAdvices advices) {
         this.ownerRows = ownerRows;
+        this.advices = advices;
         this.store = store;
         this.ontology = ontology;
         this.transactions = transactions;
@@ -77,6 +82,8 @@ class SystemRecordTypesDeletion implements SystemDeletionHandler {
         new TransactionTemplate(transactions.getObject()).executeWithoutResult(status -> {
             ontology.deleteTermsOfSystem(going.systemId());
             store.deleteOfSystem(going.systemId());
+            // V76: the proposals' advices first, their unended jobs cancelled.
+            advices.dropOfSystem(going.systemId());
             ontology.deleteProposalsOfSystem(going.systemId());
         });
         going.about(log.atInfo().addKeyValue("ownerId", owner)).log("knowledge.deletion_removed");

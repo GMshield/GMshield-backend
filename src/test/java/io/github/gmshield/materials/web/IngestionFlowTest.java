@@ -24,6 +24,7 @@ import io.github.gmshield.jobs.service.JobSweep;
 import io.github.gmshield.knowledge.data.InMemoryRecordStore;
 import io.github.gmshield.knowledge.data.TermAliasRow;
 import io.github.gmshield.knowledge.data.TermRow;
+import io.github.gmshield.knowledge.data.ProposalAdviceRow;
 import io.github.gmshield.knowledge.data.ProposalRow;
 import io.github.gmshield.knowledge.data.InMemoryKnowledgeStore;
 import io.github.gmshield.knowledge.data.InMemoryOntologyStore;
@@ -3879,6 +3880,309 @@ class IngestionFlowTest {
         String type = approve(gm, pending(gm, system, "Talento"), "{\"version\":0,\"name\":\"3d6 Tabela\"}")
                 .path("resultId").asString();
         assertThat(json(get(gm, "/api/v1/record-types/" + type)).path("key").asString()).isEqualTo("t_3d6_tabela");
+    }
+
+    // --- approve all, with a model's advice for each conflict (public contract 1.96.0, internal contract 1.35.0)
+
+    private static final String MERGE_REASON = "O sistema já tem o tipo Talento, com o mesmo sentido.";
+
+    /** The system's pending proposals raised by one material: three record types and two terms. */
+    private void fiveProposals(Gm gm, Uploaded uploaded) throws Exception {
+        withProposals(gm, uploaded, TALENTS, passage -> String.join(",",
+                proposal("record_type", "Talento", "", example(passage, "Talentos")),
+                proposal("record_type", "Habilidade", "", example(passage, "habilidades")),
+                proposal("record_type", "Perícia", "", example(passage, "Perícia")),
+                proposal("term", "Pontos de Vida", "Pontos de Vida (PV): medem a saúde", example(passage, "PV")),
+                proposal("term", "Saúde", "medem a saúde", example(passage, "saúde"))));
+    }
+
+    private JsonNode approveAll(Gm gm, String path) throws Exception {
+        HttpResponse<String> done = send("POST", path + "/proposals/approvals", null, session(gm));
+        assertThat(done.statusCode()).as(done.body()).isEqualTo(200);
+        assertThat(done.headers().firstValue("Cache-Control")).hasValue("no-store");
+        List<String> fields = new ArrayList<>();
+        json(done).propertyNames().forEach(fields::add);
+        assertThat(fields).containsExactly("approved", "conflicts", "remaining");
+        return json(done);
+    }
+
+    /** The account's advices: the context's stores are shared with the other tests. */
+    private List<ProposalAdviceRow> advicesOf(Gm gm) {
+        return ontology.advices.values().stream().filter(row -> row.ownerId().equals(gm.id())).toList();
+    }
+
+    private ProposalAdviceRow adviceOf(String proposalId) {
+        return ontology.advices.values().stream().filter(row -> row.proposalId().equals(UUID.fromString(proposalId)))
+                .findFirst().orElseThrow(() -> new AssertionError("no advice of " + proposalId));
+    }
+
+    /** The claim of the proposal's advice job, as the worker gets it. */
+    private JsonNode adviceClaim(String proposalId) throws Exception {
+        JsonNode claim = claimWithModel(adviceOf(proposalId).jobId());
+        assertThat(claim.path("kind").asString()).isEqualTo("proposal.advice");
+        assertThat(claim.path("model").path("provider").asString()).isEqualTo("azure-openai");
+        return claim;
+    }
+
+    private HttpResponse<String> advise(String proposalId, JsonNode claim, String result) throws Exception {
+        return outcome(adviceOf(proposalId).jobId(), claim, "{\"outcome\":\"done\",\"result\":" + result + "}");
+    }
+
+    private static List<String> names(JsonNode items) {
+        List<String> names = new ArrayList<>();
+        items.forEach(item -> names.add(item.path("name").asString()));
+        return names;
+    }
+
+    @Test
+    void approvingAllApprovesWhatItCanAndAsksTheModelForAnAdviceOnEachTakenName() throws Exception {
+        Gm gm = signUp();
+        UUID system = starterSystem(gm);
+        Uploaded uploaded = uploadTo(gm, "Livro.pdf", system);
+        fiveProposals(gm, uploaded);
+        // Two names get taken before the others are decided: a record type's and a term's.
+        String type = approve(gm, pending(gm, system, "Habilidade"), "{\"version\":0,\"name\":\"Talento\"}")
+                .path("resultId").asString();
+        String term = approve(gm, pending(gm, system, "Pontos de Vida"), "{\"version\":0,\"name\":\"Saúde\"}")
+                .path("resultId").asString();
+        String talent = pending(gm, system, "Talento");
+        String health = pending(gm, system, "Saúde");
+        assertThat(pendingNamed(gm, system, "Talento").path("advice").isNull()).isTrue();
+        assertThat(pendingNamed(gm, system, "Talento").has("advice")).isTrue();
+
+        JsonNode done = approveAll(gm, "/api/v1/systems/" + system);
+
+        assertThat(done.toString()).isEqualTo("{\"approved\":1,\"conflicts\":2,\"remaining\":0}");
+        assertThat(json(get(gm, "/api/v1/systems/" + system + "/record-types")).path("total").asLong()).isEqualTo(10);
+        JsonNode listed = json(get(gm, "/api/v1/systems/" + system + "/proposals"));
+        assertThat(names(listed.path("items"))).containsExactlyInAnyOrder("Talento", "Saúde");
+        for (JsonNode item : listed.path("items")) {
+            assertThat(item.path("state").asString()).isEqualTo("pending");
+            assertThat(item.path("version").asLong()).isZero();
+            assertThat(item.path("advice").toString()).isEqualTo("{\"state\":\"pending\",\"action\":null,\"name\":null,"
+                    + "\"targetId\":null,\"targetName\":null,\"reason\":null}");
+        }
+        assertThat(json(get(gm, "/api/v1/materials/" + uploaded.materialId() + "/proposals"))).isEqualTo(listed);
+        assertThat(advicesOf(gm)).hasSize(2);
+        UUID firstAdvice = adviceOf(talent).id();
+        assertThat(jobs.row(adviceOf(talent).jobId()).kind()).isEqualTo("proposal.advice");
+        assertThat(jobs.row(adviceOf(talent).jobId()).state()).isEqualTo("offered");
+        // Again: nothing to approve, the same two conflicts, and no second advice while one is pending.
+        assertThat(approveAll(gm, "/api/v1/systems/" + system).toString())
+                .isEqualTo("{\"approved\":0,\"conflicts\":2,\"remaining\":0}");
+        assertThat(advicesOf(gm)).hasSize(2);
+        assertThat(adviceOf(talent).id()).isEqualTo(firstAdvice);
+
+        // The claim: the proposal, what holds its name and what it may be merged into, in the account's language.
+        JsonNode claim = adviceClaim(talent);
+        JsonNode input = claim.path("input");
+        List<String> keys = new ArrayList<>();
+        input.propertyNames().forEach(keys::add);
+        assertThat(keys).containsExactly("language", "proposal", "taken", "candidates");
+        assertThat(input.path("language").asString()).isEqualTo("pt-BR");
+        assertThat(input.path("proposal").toString()).isEqualTo("{\"kind\":\"record_type\",\"name\":\"Talento\","
+                + "\"definition\":null,\"examples\":[\"Talentos\"]}");
+        assertThat(input.path("taken").toString()).isEqualTo("{\"kind\":\"record_type\",\"name\":\"Talento\","
+                + "\"definition\":null}");
+        assertThat(names(input.path("candidates"))).containsExactly("Regra", "Magia", "Item", "Criatura",
+                "Ficha de personagem", "Encontro", "Masmorra", "Nota", "Talento", "Perícia");
+        assertThat(input.path("candidates").get(8).toString()).isEqualTo("{\"id\":\"" + type + "\",\"name\":\"Talento\","
+                + "\"definition\":null}");
+
+        // Anything but a suggestion is refused, and the advice stays pending.
+        for (String refused : List.of("{}", "{\"action\":\"keep\",\"reason\":\"Fica.\"}",
+                "{\"action\":\"reject\"}", "{\"action\":\"reject\",\"reason\":\"  \"}",
+                "{\"action\":\"reject\",\"reason\":\"" + "é".repeat(301) + "\"}",
+                "{\"action\":\"reject\",\"reason\":\"Uma linha.\\nOutra.\"}",
+                "{\"action\":\"rename\",\"reason\":\"Sem nome.\"}",
+                "{\"action\":\"rename\",\"name\":\"" + "x".repeat(121) + "\",\"reason\":\"Longo.\"}",
+                "{\"action\":\"merge\",\"reason\":\"Sem alvo.\"}",
+                "{\"action\":\"merge\",\"targetId\":\"nada\",\"reason\":\"Alvo malformado.\"}")) {
+            HttpResponse<String> answer = advise(talent, claim, refused);
+            assertThat(answer.statusCode()).as(refused).isEqualTo(400);
+            assertThat(code(answer)).as(refused).isEqualTo("job.result_invalid");
+        }
+        assertThat(adviceOf(talent).state()).isEqualTo("pending");
+
+        // A merge into the type that holds the name: ready, shown with the target's name, stored encrypted.
+        assertThat(advise(talent, claim, "{\"action\":\"merge\",\"targetId\":\"" + type + "\",\"name\":null,"
+                + "\"reason\":\" " + MERGE_REASON + " \"}").statusCode()).isEqualTo(204);
+        JsonNode ready = pendingNamed(gm, system, "Talento").path("advice");
+        assertThat(ready.toString()).isEqualTo("{\"state\":\"ready\",\"action\":\"merge\",\"name\":null,\"targetId\":\""
+                + type + "\",\"targetName\":\"Talento\",\"reason\":\"" + MERGE_REASON + "\"}");
+        ProposalAdviceRow stored = adviceOf(talent);
+        assertThat(stored.name()).isNull();
+        assertThat(new String(stored.reason(), StandardCharsets.ISO_8859_1)).doesNotContain("sistema")
+                .doesNotContain("Talento");
+        assertThat(vault.decryptText(new Binding("proposal_advice", "reason", stored.id(), gm.id()), stored.reason()))
+                .isEqualTo(MERGE_REASON);
+        assertThat(jobs.row(stored.jobId()).state()).isEqualTo("done");
+        // A ready advice is kept by the next approve-all, and applying it is the existing merge.
+        assertThat(approveAll(gm, "/api/v1/systems/" + system).path("conflicts").asInt()).isEqualTo(2);
+        assertThat(adviceOf(talent).id()).isEqualTo(firstAdvice);
+        JsonNode merged = approve(gm, "merge", talent, "{\"version\":0,\"targetId\":\"" + type + "\"}");
+        assertThat(merged.path("proposal").path("state").asString()).isEqualTo("merged");
+        assertThat(merged.path("proposal").path("advice").isNull()).isTrue();
+        assertThat(ontology.advices.values()).noneMatch(row -> row.proposalId().equals(UUID.fromString(talent)));
+
+        // A term whose name a term holds: no merge is offered (it would add the taken name as an alias), and a
+        // merge suggested anyway is stored as failed.
+        JsonNode termClaim = adviceClaim(health);
+        assertThat(termClaim.path("input").path("proposal").toString()).isEqualTo("{\"kind\":\"term\",\"name\":\"Saúde\","
+                + "\"definition\":\"medem a saúde\",\"examples\":[\"saúde\"]}");
+        assertThat(termClaim.path("input").path("taken").toString()).isEqualTo("{\"kind\":\"term\",\"name\":\"Saúde\","
+                + "\"definition\":\"Pontos de Vida (PV): medem a saúde\"}");
+        assertThat(termClaim.path("input").path("candidates").toString()).isEqualTo("[]");
+        assertThat(advise(health, termClaim, "{\"action\":\"merge\",\"targetId\":\"" + term
+                + "\",\"reason\":\"É o mesmo termo.\"}").statusCode()).isEqualTo(204);
+        assertThat(pendingNamed(gm, system, "Saúde").path("advice").toString()).isEqualTo("{\"state\":\"failed\","
+                + "\"action\":null,\"name\":null,\"targetId\":null,\"targetName\":null,\"reason\":null}");
+        assertThat(adviceOf(health).code()).isEqualTo("proposal_advice.name_taken");
+        UUID failedAdvice = adviceOf(health).id();
+
+        // A failed advice is asked again by the next approve-all; a rename to a taken name fails too, a free one is
+        // ready, and applying it is the existing approval under that name.
+        assertThat(approveAll(gm, "/api/v1/systems/" + system).toString())
+                .isEqualTo("{\"approved\":0,\"conflicts\":1,\"remaining\":0}");
+        assertThat(adviceOf(health).id()).isNotEqualTo(failedAdvice);
+        assertThat(adviceOf(health).state()).isEqualTo("pending");
+        JsonNode second = adviceClaim(health);
+        assertThat(advise(health, second, "{\"action\":\"rename\",\"name\":\"MAGIA\",\"reason\":\"Outro nome.\"}")
+                .statusCode()).isEqualTo(204);
+        assertThat(adviceOf(health).state()).isEqualTo("failed");
+        approveAll(gm, "/api/v1/systems/" + system);
+        JsonNode third = adviceClaim(health);
+        assertThat(advise(health, third, "{\"action\":\"rename\",\"name\":\" Vitalidade \",\"targetId\":null,"
+                + "\"reason\":\"Saúde já é um termo; Vitalidade não.\"}").statusCode()).isEqualTo(204);
+        assertThat(pendingNamed(gm, system, "Saúde").path("advice").toString()).isEqualTo("{\"state\":\"ready\","
+                + "\"action\":\"rename\",\"name\":\"Vitalidade\",\"targetId\":null,\"targetName\":null,"
+                + "\"reason\":\"Saúde já é um termo; Vitalidade não.\"}");
+        assertThat(new String(adviceOf(health).name(), StandardCharsets.ISO_8859_1)).doesNotContain("Vitalidade");
+        approve(gm, health, "{\"version\":0,\"name\":\"Vitalidade\"}");
+        assertThat(advicesOf(gm)).isEmpty();
+        assertThat(json(get(gm, "/api/v1/systems/" + system + "/proposals")).path("total").asLong()).isZero();
+        assertThat(approveAll(gm, "/api/v1/systems/" + system).toString())
+                .isEqualTo("{\"approved\":0,\"conflicts\":0,\"remaining\":0}");
+
+        assertThat(logged.list).anyMatch(event -> event.getFormattedMessage().equals("knowledge.proposals_approved_all")
+                && hasPair(event, "approved", 1) && hasPair(event, "conflicts", 2) && hasPair(event, "advised", 2));
+        assertThat(logged.list).anyMatch(event -> event.getFormattedMessage().equals("knowledge.proposal_advice_ended")
+                && hasPair(event, "state", "ready") && hasPair(event, "action", "merge"));
+        assertThat(logged.list).noneMatch(event -> event.getFormattedMessage().contains("Vitalidade")
+                || String.valueOf(event.getKeyValuePairs()).contains("Vitalidade")
+                || String.valueOf(event.getKeyValuePairs()).contains(MERGE_REASON));
+    }
+
+    @Test
+    void approvingAllOfAMaterialIsItsOwnersOnlyAndAnAdviceGoesWithItsProposal() throws Exception {
+        Gm gm = signUp();
+        Gm other = signUp();
+        // A system of no campaign: its deletion, at the end, has no conversation to look for.
+        UUID system = UUID.fromString(json(send("POST", "/api/v1/systems", "{\"name\":\"Passageiro\"}"
+                .getBytes(StandardCharsets.UTF_8), session(gm), "Content-Type", "application/json")).path("id")
+                .asString());
+        Uploaded uploaded = uploadTo(gm, "Livro.pdf", system);
+        fiveProposals(gm, uploaded);
+        Uploaded secondBook = uploadTo(gm, "Outro.pdf", system);
+        withProposals(gm, secondBook, TALENTS, passage -> proposal("record_type", "Truque", "",
+                example(passage, "Truque")) + "," + proposal("record_type", "Ofício", "", example(passage, "Ofício")));
+        Uploaded third = uploadTo(gm, "Terceiro.pdf", system);
+        withProposals(gm, third, TALENTS, passage -> proposal("record_type", "Feitiço", "",
+                example(passage, "Feitiço")) + "," + proposal("record_type", "Livro", "", example(passage, "livro")));
+        // In each material one name gets taken before the proposal of that name is decided.
+        approve(gm, pending(gm, system, "Habilidade"), "{\"version\":0,\"name\":\"Talento\"}");
+        approve(gm, pending(gm, system, "Pontos de Vida"), "{\"version\":0,\"name\":\"Saúde\"}");
+        approve(gm, pending(gm, system, "Truque"), "{\"version\":0,\"name\":\"Ofício\"}");
+        approve(gm, pending(gm, system, "Feitiço"), "{\"version\":0,\"name\":\"Livro\"}");
+        String talent = pending(gm, system, "Talento");
+        String health = pending(gm, system, "Saúde");
+        String craft = pending(gm, system, "Ofício");
+        String book = pending(gm, system, "Livro");
+
+        // Another account's, an unknown and a malformed id are the same "not found", and nothing is approved.
+        for (String path : List.of("/api/v1/systems/" + system, "/api/v1/materials/" + uploaded.materialId(),
+                "/api/v1/systems/" + UUID.randomUUID(), "/api/v1/materials/" + UUID.randomUUID(),
+                "/api/v1/systems/nada", "/api/v1/materials/nada")) {
+            HttpResponse<String> refused = send("POST", path + "/proposals/approvals", null, session(other));
+            assertThat(refused.statusCode()).as(path).isEqualTo(404);
+            assertThat(code(refused)).as(path).isEqualTo("request.not_found");
+        }
+        assertThat(send("POST", "/api/v1/systems/" + system + "/proposals/approvals", null).statusCode())
+                .isEqualTo(401);
+        assertThat(json(get(gm, "/api/v1/systems/" + system + "/proposals")).path("total").asLong()).isEqualTo(5);
+        assertThat(advicesOf(gm)).isEmpty();
+
+        // The account reads in English: the reason is asked in it, and a core type is named in it.
+        assertThat(accounts.updatePreferences(gm.id(), "en", null, null)).isTrue();
+        assertThat(approveAll(gm, "/api/v1/materials/" + uploaded.materialId()).toString())
+                .isEqualTo("{\"approved\":1,\"conflicts\":2,\"remaining\":0}");
+        JsonNode claim = adviceClaim(talent);
+        assertThat(claim.path("input").path("language").asString()).isEqualTo("en");
+        assertThat(names(claim.path("input").path("candidates"))).startsWith("Rule", "Spell", "Item");
+        String spell = claim.path("input").path("candidates").get(1).path("id").asString();
+        assertThat(advise(talent, claim, "{\"action\":\"merge\",\"targetId\":\"" + spell
+                + "\",\"reason\":\"A talent is a spell here.\"}").statusCode()).isEqualTo(204);
+        JsonNode advice = pendingNamed(gm, system, "Talento").path("advice");
+        assertThat(advice.path("targetName").asString()).isEqualTo("Spell");
+        assertThat(advice.path("reason").asString()).isEqualTo("A talent is a spell here.");
+        // A target of another account is no target: the advice fails, and names nothing of theirs.
+        String theirs = json(get(other, "/api/v1/systems/" + starterSystem(other) + "/record-types")).path("items")
+                .get(1).path("id").asString();
+        approve(gm, "rejection", talent, "{\"version\":0}");
+        assertThat(ontology.advices.values()).noneMatch(row -> row.proposalId().equals(UUID.fromString(talent)));
+
+        // A job that fails ends its advice failed, with the job's code.
+        UUID healthJob = adviceOf(health).jobId();
+        JsonNode failing = adviceClaim(health);
+        assertThat(outcome(healthJob, failing, "{\"outcome\":\"failed\",\"code\":\"model.unavailable\","
+                + "\"retry\":false}").statusCode()).isEqualTo(204);
+        assertThat(adviceOf(health).state()).isEqualTo("failed");
+        assertThat(adviceOf(health).code()).isEqualTo("model.unavailable");
+        assertThat(pendingNamed(gm, system, "Saúde").path("advice").path("state").asString()).isEqualTo("failed");
+
+        // Asked again; another account's record type or term is no target; "reject" needs nothing else.
+        assertThat(approveAll(gm, "/api/v1/materials/" + uploaded.materialId()).toString())
+                .isEqualTo("{\"approved\":0,\"conflicts\":1,\"remaining\":0}");
+        JsonNode again = adviceClaim(health);
+        assertThat(advise(health, again, "{\"action\":\"merge\",\"targetId\":\"" + theirs
+                + "\",\"reason\":\"Alvo de outra conta.\"}").statusCode()).isEqualTo(204);
+        assertThat(adviceOf(health).code()).isEqualTo("proposal_advice.target_invalid");
+        approveAll(gm, "/api/v1/materials/" + uploaded.materialId());
+        JsonNode rejecting = adviceClaim(health);
+        assertThat(advise(health, rejecting, "{\"action\":\"reject\",\"reason\":\"Already a term.\"}").statusCode())
+                .isEqualTo(204);
+        assertThat(pendingNamed(gm, system, "Saúde").path("advice").toString()).isEqualTo("{\"state\":\"ready\","
+                + "\"action\":\"reject\",\"name\":null,\"targetId\":null,\"targetName\":null,"
+                + "\"reason\":\"Already a term.\"}");
+
+        // The second material's conflict: its advice is being written when its version is discarded.
+        assertThat(approveAll(gm, "/api/v1/materials/" + secondBook.materialId()).toString())
+                .isEqualTo("{\"approved\":0,\"conflicts\":1,\"remaining\":0}");
+        UUID craftJob = adviceOf(craft).jobId();
+        JsonNode running = adviceClaim(craft);
+        HttpResponse<String> discarded = act(gm, secondBook, "discard");
+        assertThat(discarded.statusCode()).as(discarded.body()).isEqualTo(200);
+        assertThat(ontology.proposals).doesNotContainKey(UUID.fromString(craft));
+        assertThat(ontology.advices.values()).noneMatch(row -> row.proposalId().equals(UUID.fromString(craft)));
+        assertThat(jobs.row(craftJob).state()).isEqualTo("cancelled");
+        // Its late result is the refusal of any ended claim, and nothing is stored.
+        HttpResponse<String> late = outcome(craftJob, running, "{\"outcome\":\"done\",\"result\":{\"action\":\"reject\","
+                + "\"reason\":\"Tarde.\"}}");
+        assertThat(late.statusCode()).isEqualTo(403);
+        assertThat(code(late)).isEqualTo("job.grant_refused");
+
+        // The system's deletion takes the advices with its proposals, their unended jobs cancelled.
+        assertThat(approveAll(gm, "/api/v1/materials/" + third.materialId()).toString())
+                .isEqualTo("{\"approved\":0,\"conflicts\":1,\"remaining\":0}");
+        assertThat(advicesOf(gm)).hasSize(2);
+        UUID lastJob = adviceOf(book).jobId();
+        assertThat(OwnerContext.callAs(gm.id(), () -> systemDeletion.delete(system))).isTrue();
+        UUID ofSystem = deletionRows.rows.values().stream().filter(row -> row.targetId().equals(system)).findFirst()
+                .orElseThrow().id();
+        assertThat(systemDeletion.run(gm.id(), ofSystem)).isTrue();
+        assertThat(advicesOf(gm)).isEmpty();
+        assertThat(ontology.proposals.values()).noneMatch(row -> row.systemId().equals(system));
+        assertThat(jobs.row(lastJob).state()).isEqualTo("cancelled");
     }
 
     /** A PDF upload attached to {@code system}. */

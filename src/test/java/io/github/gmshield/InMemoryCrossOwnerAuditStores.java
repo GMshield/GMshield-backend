@@ -126,7 +126,7 @@ final class InMemoryCrossOwnerAuditStores implements CrossOwnerAuditStores {
 
     /**
      * A copy of these in-memory tables, by name: system, campaign and their deleting marks, shield (Story 6.1), roll (Story 6.4), deletion, scope, record type,
-     * record (Story 4.2, its passage links inside each row), proposal, term and term alias (Story 4.4), artifact (a
+     * record (Story 4.2, its passage links inside each row), proposal, its advice (V76), term and term alias (Story 4.4), artifact (a
      * record of a campaign, kept apart in memory) and record version (Story 5.1), artifact index and artifact index
      * removal (Story 5.1 part B), artifact reference (Story 5.4 part A), record relation (Story 5.5 part A), artifact
      * share (Story 5.6 part A); material, material version, material system, ingestion step, version file, page layer,
@@ -149,6 +149,7 @@ final class InMemoryCrossOwnerAuditStores implements CrossOwnerAuditStores {
         tables.put("record type", copy(twins.knowledge().recordTypes));
         tables.put("record", copy(twins.records().records));
         tables.put("proposal", copy(twins.ontology().proposals));
+        tables.put("proposal advice", copy(twins.ontology().advices));
         tables.put("term", copy(twins.ontology().terms));
         tables.put("term alias", copy(twins.ontology().aliases));
         tables.put("artifact", copy(twins.records().artifacts));

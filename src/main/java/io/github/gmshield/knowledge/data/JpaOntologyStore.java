@@ -20,7 +20,7 @@ import org.springframework.orm.jpa.SharedEntityManagerCreator;
 import org.springframework.stereotype.Repository;
 
 /**
- * {@code proposal}, {@code term} and {@code term_alias} through JPA (Story 4.4), as the other knowledge stores: every
+ * {@code proposal}, {@code term} and {@code term_alias} (Story 4.4) and {@code proposal_advice} (V76) through JPA, as the other knowledge stores: every
  * read is JPQL, which Hibernate filters by the owner of the work ({@code @TenantId}); a read by id is JPQL too, never
  * {@code find}, and nothing is written by a bulk statement. A write that a name key refuses is a
  * {@link KnowledgeConflict} ({@code NAME_TAKEN}), and a decision on a proposal whose version moved (or that is no longer
@@ -47,6 +47,15 @@ class JpaOntologyStore implements OntologyStore {
     private static final String OF_MATERIAL = "select p from Proposal p where p.materialId = :material";
     private static final String OF_SYSTEM = "select p from Proposal p where p.systemId = :system";
     private static final String ALIASES_OF_PROPOSALS = "select a from TermAlias a where a.proposalId in :ids";
+    private static final String ADVICE = "select a from ProposalAdvice a where a.id = :id";
+    private static final String ADVICE_OF_PROPOSAL = "select a from ProposalAdvice a where a.proposalId = :proposal";
+    private static final String ADVICES_OF_PROPOSALS = "select a from ProposalAdvice a where a.proposalId in :ids";
+    private static final String ADVICE_OF_JOB = "select a from ProposalAdvice a where a.jobId = :job";
+    private static final String ADVICES_OF_VERSION = "select a from ProposalAdvice a where a.proposalId in"
+            + " (select p.id from Proposal p where p.versionId = :version)";
+    private static final String ADVICES_OF_MATERIAL = "select a from ProposalAdvice a where a.proposalId in"
+            + " (select p.id from Proposal p where p.materialId = :material)";
+    private static final String ADVICES_OF_SYSTEM = "select a from ProposalAdvice a where a.systemId = :system";
     private static final String TERM = "select t from Term t where t.id = :id";
     private static final String TERMS_OF_SYSTEM = "select t from Term t where t.systemId = :system order by t.id";
     private static final String TERM_COUNT = "select count(t) from Term t where t.systemId = :system";
@@ -207,6 +216,79 @@ class JpaOntologyStore implements OntologyStore {
         em.createQuery(OF_SYSTEM, ProposalEntity.class).setParameter("system", systemId).getResultList()
                 .forEach(em::remove);
         em.flush();
+    }
+
+    @Override
+    public void insertAdvice(ProposalAdviceRow row) {
+        EntityManager em = em();
+        em.persist(new ProposalAdviceEntity(row));
+        em.flush();
+    }
+
+    @Override
+    public Optional<ProposalAdviceRow> adviceOfProposal(UUID proposalId) {
+        return em().createQuery(ADVICE_OF_PROPOSAL, ProposalAdviceEntity.class).setParameter("proposal", proposalId)
+                .getResultList().stream().findFirst().map(ProposalAdviceEntity::row);
+    }
+
+    @Override
+    public List<ProposalAdviceRow> advicesOfProposals(Collection<UUID> proposalIds) {
+        if (proposalIds.isEmpty()) {
+            return List.of();
+        }
+        return em().createQuery(ADVICES_OF_PROPOSALS, ProposalAdviceEntity.class)
+                .setParameter("ids", Set.copyOf(proposalIds)).getResultList().stream().map(ProposalAdviceEntity::row)
+                .toList();
+    }
+
+    @Override
+    public Optional<ProposalAdviceRow> adviceOfJob(UUID jobId) {
+        return em().createQuery(ADVICE_OF_JOB, ProposalAdviceEntity.class).setParameter("job", jobId).getResultList()
+                .stream().findFirst().map(ProposalAdviceEntity::row);
+    }
+
+    @Override
+    public List<ProposalAdviceRow> advicesOfVersion(UUID versionId) {
+        return em().createQuery(ADVICES_OF_VERSION, ProposalAdviceEntity.class).setParameter("version", versionId)
+                .getResultList().stream().map(ProposalAdviceEntity::row).toList();
+    }
+
+    @Override
+    public List<ProposalAdviceRow> advicesOfMaterial(UUID materialId) {
+        return em().createQuery(ADVICES_OF_MATERIAL, ProposalAdviceEntity.class).setParameter("material", materialId)
+                .getResultList().stream().map(ProposalAdviceEntity::row).toList();
+    }
+
+    @Override
+    public List<ProposalAdviceRow> advicesOfSystem(UUID systemId) {
+        return em().createQuery(ADVICES_OF_SYSTEM, ProposalAdviceEntity.class).setParameter("system", systemId)
+                .getResultList().stream().map(ProposalAdviceEntity::row).toList();
+    }
+
+    @Override
+    public boolean endAdvice(ProposalAdviceRow ended) {
+        Optional<ProposalAdviceEntity> found = advice(ended.id());
+        found.ifPresent(entity -> {
+            entity.end(ended);
+            em().flush();
+        });
+        return found.isPresent();
+    }
+
+    @Override
+    public boolean deleteAdvice(UUID id) {
+        EntityManager em = em();
+        Optional<ProposalAdviceEntity> found = advice(id);
+        found.ifPresent(entity -> {
+            em.remove(entity);
+            em.flush();
+        });
+        return found.isPresent();
+    }
+
+    private Optional<ProposalAdviceEntity> advice(UUID id) {
+        return em().createQuery(ADVICE, ProposalAdviceEntity.class).setParameter("id", id).getResultList().stream()
+                .findFirst();
     }
 
     @Override

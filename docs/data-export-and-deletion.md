@@ -66,7 +66,7 @@ cycle.
   is set: name, type and fields as corrected, `extractedType` (the type first read), `correctedAt` and where it was
   read from; a record of a material two systems share goes once, under the first in the systems list, newest first).
 - **Not in the archive** (the README says so too): sessions, sign-in history, the security log (audit entries), the
-  acceptance of the terms, ontology proposals still pending, rule and balance check results, search history, extracted
+  acceptance of the terms, ontology proposals still pending and the model's advice on them, rule and balance check results, search history, extracted
   page text and passages, records read from books and never corrected, and the originals (downloaded from each
   material's page).
 - Lines `export.requested`, `export.ready` (sizes, piece count and counts by kind, systems, campaigns
@@ -115,7 +115,7 @@ LGPD's right to erasure: no grace period, no undo, no mail.
   row's children first): `artifacts` (index rows and removals, copied references, shares, versions),
   `conversations` (rule and balance checks, turns with their parts, searches, conversations), `exports` (the export's
   file, then its row), `jobs` (every job but the account's index removal, with their outputs' rows), `knowledge`
-  (records of every kind, tombstones included, relations, passage links, terms, record types, proposals), `limits`
+  (records of every kind, tombstones included, relations, passage links, terms, record types, proposals and their advices), `limits`
   (`model_call_usage`), `materials` (every part of every version, uploads, index and record removals, versions,
   attachments, materials) and `scope` (settings and switches). Then every handler finishes (`finish`): `materials`
   creates one `index.owner_removal` job (`OwnerIndexRemovals`, ingestion lane, input `{owner}`), and the deletion waits
