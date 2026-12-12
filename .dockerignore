@@ -10,6 +10,7 @@
 build
 out
 dev
+docs
 *.md
 sonar-project.properties
 .env
