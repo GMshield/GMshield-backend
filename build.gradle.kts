@@ -1,6 +1,6 @@
 import org.springframework.boot.gradle.plugin.SpringBootPlugin
 
-// Versions: the newest on Maven Central on 2026-11-12 (see README.md, "Versions").
+// Versions: the newest on Maven Central on 2026-11-12 (see docs/development.md, "Versions").
 plugins {
     java
     jacoco
@@ -56,14 +56,14 @@ dependencies {
     implementation("org.springframework.boot:spring-boot-starter-data-redis")
     implementation("org.springframework.modulith:spring-modulith-starter-core")
     implementation("org.springdoc:springdoc-openapi-starter-webmvc-api:$springdocVersion")
-    // Story 5.7: the artifact exports (PDF, and JPG from the PDF's pages), rendered in memory (see README.md).
+    // Story 5.7: the artifact exports (PDF, and JPG from the PDF's pages), rendered in memory (see docs/development.md).
     implementation("org.apache.pdfbox:pdfbox:$pdfboxVersion")
     // Story 8.1: the confirmation and account mails through Gmail SMTP, and password hashing (Argon2id, whose
-    // implementation in spring-security-crypto needs Bouncy Castle; see README.md).
+    // implementation in spring-security-crypto needs Bouncy Castle; see docs/development.md, "Versions").
     implementation("org.springframework.boot:spring-boot-starter-mail")
     implementation("org.springframework.security:spring-security-crypto")
     implementation("org.bouncycastle:bcprov-jdk18on:$bouncyCastleVersion")
-    // Story 9.4: the request rates, token buckets in Redis through the Lettuce client Spring Boot brings (see README.md).
+    // Story 9.4: the request rates, token buckets in Redis through the Lettuce client Spring Boot brings (see docs/development.md).
     implementation("com.bucket4j:bucket4j_jdk17-lettuce:$bucket4jVersion")
     runtimeOnly("org.flywaydb:flyway-database-postgresql")
     runtimeOnly("org.postgresql:postgresql")

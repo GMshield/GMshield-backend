@@ -1,4 +1,4 @@
-# Settings come from the environment (see README.md, "Settings"). GmshieldApplication checks
+# Settings come from the environment (see docs/configuration.md). GmshieldApplication checks
 # them before Spring starts, so a placeholder below never fails with a Spring stack trace.
 spring:
   application:
