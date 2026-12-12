@@ -471,7 +471,9 @@ the save confirmation are later parts.
 
 - **Route.** `NewTurn.kind` on `POST /api/v1/campaigns/{campaignId}/turns` is `question` (absent or null: the
   default) or `draft`. A kind that is not one, or a draft outside the questions area (by `area`, or by the
-  conversation's area), is `request.invalid` (400) with the field `kind`, and nothing is recorded.
+  conversation's area), is `request.invalid` (400) with the field `kind`, and nothing is recorded. (From contract
+  1.93.0 a draft is asked in the creation assistants' areas, and from 1.97.0 in every area:
+  [the rules area](#drafts-in-the-rules-area).)
   `StoredTurn.kind` says what each stored turn is.
 - **The turn.** `turn.kind` (V47, `question` or `draft`, default `question`) is written once with the turn. A draft
   gets a job of kind `content.draft` (`DraftJobs`) on the interactive lane instead of `question.answer`. A draft is
@@ -608,12 +610,13 @@ A conversation's area is `questions`, `rules` or one of the creation assistants:
 `stories` (Criação de Histórias), `character-creation` (Criação de Personagens: characters, classes, abilities,
 skills; not `characters`, which names the library's page in the interface), `monsters` and `encounters`. Each is
 accepted wherever an area is (a new turn's `area`, the list's `area` parameter) and returned wherever one is (a
-conversation, a list, a saved answer, the export's `conversations.json`). A draft may be written in every area but
-`rules` (`Area.drafts()`).
+conversation, a list, a saved answer, the export's `conversations.json`). A draft may be written in every area
+(until contract 1.97.0, in every area but `rules`: [Drafts in the rules area](#drafts-in-the-rules-area)).
 
 - **`kind: auto`.** A turn's `kind` may be `auto` (`TurnKind.AUTO`): the GM no longer chooses between asking and
-  creating. In an area that takes drafts the turn is recorded as a question with a job of kind `conversation.turn`
-  (`TurnJobs`), whose input is a draft's plus `area`; in `rules` it is a plain question with an answer job. The
+  creating. The turn is recorded as a question with a job of kind `conversation.turn`
+  (`TurnJobs`), whose input is a draft's plus `area` (until contract 1.97.0, in `rules` it was a plain question with
+  an answer job). The
   worker's result names what it decided: `kind: draft` marks the turn a draft (`ConversationStore.markDraft`, log
   `conversation.kind_decided`) and is completed as a draft with its `proposal`; `question`, absent or null is
   completed as an answer; any other value is `conversations.kind_invalid` and changes nothing. The `done` event
@@ -633,3 +636,35 @@ conversation, a list, a saved answer, the export's `conversations.json`). A draf
   backend that knows them: a backend rolled back past this release fails to read a conversation of a new area
   (`Area.of(...).orElseThrow()`) and leaves `conversation.turn` jobs unhandled, and V74's header says how to move
   such rows and jobs before restoring V30's check.
+
+## Drafts in the rules area
+
+_`conversations`, public contract 1.97.0, internal contract 1.36.0, no migration_
+
+Until this contract `rules` (Criação de Regras) was the one area that took no draft: `kind: draft` there was
+`request.invalid` and `kind: auto` was recorded as a plain question with a `question.answer` job, so no
+`conversation.turn` job (the worker's decision between answering and creating) was ever made in that area. A GM who
+dictated a house rule got an answer about the sources ("the sources say nothing about this") and nothing to save.
+The restriction was what was left of Story 5.3's first rule (a draft only in `questions`): contract 1.93.0 opened
+the four new assistants' areas to drafts and kept `rules` as it was, on the reasoning that a rule is checked against
+the rules in play instead. The two are not alternatives: the check runs on the text of a rule, saved or not, and a
+draft is how that text gets written.
+
+- **What changes.** Every area takes every kind. In `rules`, `auto` records the turn as a question with a
+  `conversation.turn` job whose input's `area` is `rules`, and the worker's `kind: draft` makes it a draft with its
+  `proposal`, offered for saving ([artifacts.md](artifacts.md#save-a-draft-through-the-save-confirmation)); an
+  explicit `draft` gets a `content.draft` job. `Area.drafts()` is gone: its three uses in `Conversations.ask` were
+  the refusal by `area`, the refusal by the conversation's area, and `auto` turned into a question.
+- **What stays.** `question` (or no kind) in `rules` is a question with a `question.answer` job, as an interface
+  older than 1.97.0 sends it. A question the worker decides is one is answered as before. The area's list, names,
+  recents, bookmarks, export and deletion are untouched. The rule checks are untouched: a saved rule's
+  (`POST …/artifacts/{artifactId}/rule-checks`), and the one of a rule not saved yet (`POST …/rule-checks`), which
+  the save card of a draft of type `rule` starts and `SavedDraft.ruleCheckId` links in the save's transaction
+  ([artifacts.md](artifacts.md#check-a-rule-before-it-is-saved)). A saved rule is an artifact of the campaign, so
+  it is a source of later turns in every area.
+- **The internal contract** changes in text only: the `area` of a `conversation.turn` input may now be `rules`. The
+  input's shape is the same, so a worker of contract 1.34.0 or 1.35.0 takes the job; it is expected to treat an
+  area it does not know as no area.
+- **Deploy order: the worker, then the backend, then the frontend.** No stored value is new (a draft turn and a
+  `conversation.turn` job exist since 1.93.0), so a backend rolled back past this release reads what this one wrote;
+  it only refuses new drafts in `rules` again.

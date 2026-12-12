@@ -453,11 +453,10 @@ public class Conversations {
     /**
      * Records a turn of {@code kind} on the owner's campaign, as {@link #ask(UUID, String, UUID, Area)} says (Story 5.3
      * part A): a {@link TurnKind#DRAFT draft} gets a {@value DraftJobs#KIND} job instead of a {@value AnswerJobs#KIND}
-     * one, and only in an area that takes drafts ({@link Area#drafts()}: every area but {@code rules}): a draft whose
-     * {@code area}, or whose conversation's area, is another is {@code request.invalid} with the field {@code kind}, and
-     * nothing is recorded. From contract 1.93.0, {@link TurnKind#AUTO}: the worker decides whether the turn is a
-     * question or a draft ({@link TurnJobs}, a {@value TurnJobs#KIND} job); the turn is stored as a question until it
-     * does. In an area that takes no draft it is a question, with a {@value AnswerJobs#KIND} job.
+     * one. From contract 1.93.0, {@link TurnKind#AUTO}: the worker decides whether the turn is a question or a draft
+     * ({@link TurnJobs}, a {@value TurnJobs#KIND} job); the turn is stored as a question until it does. Every area
+     * takes each kind: until contract 1.97.0 a draft in {@code rules} was {@code request.invalid} and {@code auto}
+     * there was a question with a {@value AnswerJobs#KIND} job.
      */
     public Asked ask(UUID campaignId, String question, UUID conversationId, Area area, TurnKind kind) {
         if (question == null || question.isBlank()
@@ -465,9 +464,6 @@ public class Conversations {
             throw ConversationProblems.invalid();
         }
         TurnKind asked = kind == null ? TurnKind.QUESTION : kind;
-        if (asked == TurnKind.DRAFT && area != null && !area.drafts()) {
-            throw ConversationProblems.kindInvalid();
-        }
         UUID owner = OwnerContext.require();
         String language = Languages.detect(question);
         return writing(() -> {
@@ -476,9 +472,7 @@ public class Conversations {
                 throw ConversationProblems.notFound();
             }
             Instant now = now();
-            ConversationRow conversation = conversationFor(owner, campaignId, conversationId, area, asked, now);
-            TurnKind recorded = asked == TurnKind.AUTO && Area.of(conversation.area()).filter(Area::drafts).isEmpty()
-                    ? TurnKind.QUESTION : asked;
+            ConversationRow conversation = conversationFor(owner, campaignId, conversationId, area, now);
             // Story 9.3: counted here, or refused with nothing recorded. After the conversation's lock (UsageLimits).
             limits.countQuestion(owner);
             UUID turnId = Ids.newId();
@@ -486,14 +480,14 @@ public class Conversations {
             // Story 7.1: the campaign's party, frozen with the turn, so a change applies from the next question.
             byte[] partySize = encryptParty(FIELD_PARTY_SIZE, turnId, owner, campaign.partySize());
             byte[] partyLevel = encryptParty(FIELD_PARTY_LEVEL, turnId, owner, campaign.partyLevel());
-            JobRef job = jobs.create(recorded.jobKind(), Lane.INTERACTIVE, created -> store.insertTurn(new TurnRow(turnId,
+            JobRef job = jobs.create(asked.jobKind(), Lane.INTERACTIVE, created -> store.insertTurn(new TurnRow(turnId,
                     owner, conversation.id(), created.id(), vault.encryptText(question(turnId, owner), question),
                     language, settings.campaignTier(), settings.systemTier(), settings.otherTier(),
-                    settings.modelKnowledge(), settings.materialsOff(), now, null, null, null, recorded.stored(), null,
+                    settings.modelKnowledge(), settings.materialsOff(), now, null, null, null, asked.stored(), null,
                     null, null, null, partySize, partyLevel)));
             log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
                     .addKeyValue("conversationId", conversation.id()).addKeyValue("area", conversation.area())
-                    .addKeyValue("turnId", turnId).addKeyValue("kind", recorded.word())
+                    .addKeyValue("turnId", turnId).addKeyValue("kind", asked.word())
                     .addKeyValue("jobId", job.id()).addKeyValue("language", language == null ? "unsure" : language)
                     .addKeyValue("otherTier", settings.otherTier())
                     .addKeyValue("materialsOff", settings.materialsOff().size())
@@ -504,20 +498,13 @@ public class Conversations {
         });
     }
 
-    /**
-     * The conversation a question goes to, as {@link #ask} says: continued (its last question now) or made now. A
-     * draft continues only a {@code questions} conversation (Story 5.3 part A); this is checked before anything changes.
-     */
-    private ConversationRow conversationFor(UUID owner, UUID campaignId, UUID conversationId, Area area, TurnKind kind,
-                                            Instant now) {
+    /** The conversation a turn goes to, as {@link #ask} says: continued (its last question now) or made now. */
+    private ConversationRow conversationFor(UUID owner, UUID campaignId, UUID conversationId, Area area, Instant now) {
         if (conversationId != null) {
             ConversationRow found = store.findConversation(conversationId)
                     .filter(row -> row.campaignId().equals(campaignId)).orElseThrow(ConversationProblems::notFound);
             if (area != null && !area.word().equals(found.area())) {
                 throw ConversationProblems.invalid();
-            }
-            if (kind == TurnKind.DRAFT && Area.of(found.area()).filter(Area::drafts).isEmpty()) {
-                throw ConversationProblems.kindInvalid();
             }
             store.markAsked(found.id(), now);
             return found;
