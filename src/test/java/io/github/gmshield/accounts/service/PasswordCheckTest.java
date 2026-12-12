@@ -23,7 +23,7 @@ import org.junit.jupiter.api.Test;
 class PasswordCheckTest {
 
     /** A low-entropy phrase, so Gitleaks reads no secret. */
-    private static final String PHRASE = "aaaa bbbb cccc";
+    private static final String PHRASE = "Aaaa bbbb ccc1";
 
     private final AtomicInteger verifies = new AtomicInteger();
     private final Vault vault = TestVaults.countingPasswordVerifies(verifies);
@@ -51,7 +51,7 @@ class PasswordCheckTest {
         accounts.create(googleId, accounts.encryptGoogleId(googleId, "sub-1"), accounts.encryptEmail(googleId,
                 "carla@example.test"), "mestra_carla", SignIn.TERMS_VERSION, now);
 
-        for (String[] attempt : new String[][] {{"mestre_bia", "aaaa bbbb dddd"}, {"bia@example.test", ""},
+        for (String[] attempt : new String[][] {{"mestre_bia", "Aaaa bbbb ddd1"}, {"bia@example.test", ""},
                 {"ninguem", PHRASE}, {"ninguem@example.test", PHRASE}, {"", PHRASE}, {"mestra_carla", PHRASE},
                 {"carla@example.test", PHRASE}, {"bia @example.test", PHRASE}}) {
             verifies.set(0);
@@ -67,7 +67,7 @@ class PasswordCheckTest {
         store.put(row.withState(row.state(), row.confirmed(), row.sealVersion(), new byte[32]));
 
         verifies.set(0);
-        assertThat(accounts.withPassword("mestre_dora", "aaaa bbbb dddd")).isEmpty();
+        assertThat(accounts.withPassword("mestre_dora", "Aaaa bbbb ddd1")).isEmpty();
         assertThat(verifies).hasValue(1);
         assertThatThrownBy(() -> accounts.withPassword("mestre_dora", PHRASE)).isInstanceOf(IntegrityException.class);
     }

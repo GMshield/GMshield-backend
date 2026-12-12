@@ -156,8 +156,8 @@ public class PasswordRecovery {
 
     /**
      * Sets a new password with a link (see the class) and starts a session for the account. The password rules first
-     * ({@code request.password_too_short}, {@code request.password_too_long}, {@code request.password_breached}): the
-     * link stays usable. A link that cannot be used: {@code request.recovery_invalid}.
+     * ({@code request.password_too_short}, {@code request.password_too_long}, {@code request.password_too_simple},
+     * {@code request.password_breached}): the link stays usable. A link that cannot be used: {@code request.recovery_invalid}.
      */
     public Sessions.Grant reset(String token, String password) {
         requireOpen();

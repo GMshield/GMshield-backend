@@ -6,7 +6,7 @@ import java.util.Map;
 
 /**
  * The problems of sign-up, sign-in and sessions. None carries content: the params are the username's and the
- * password's limits, and the seconds to wait, only.
+ * password's limits, the kinds a password lacks, and the seconds to wait, only.
  */
 public final class AccountProblems {
 
@@ -43,6 +43,12 @@ public final class AccountProblems {
     public static final ApiProblem PASSWORD_TOO_LONG =
             ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "password_too_long", "Password too long")
                     .withParams(Map.<String, Object>of("max", PasswordRules.MAX_LENGTH));
+    /**
+     * The password lacks an uppercase letter, a decimal digit or a special character; each refusal carries
+     * {@code params.missing}, the kinds lacking ({@link PasswordRules#missingKinds}).
+     */
+    public static final ApiProblem PASSWORD_TOO_SIMPLE =
+            ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "password_too_simple", "Password too simple");
     /** The password is on the list of passwords known from breaches. */
     public static final ApiProblem PASSWORD_BREACHED =
             ApiProblem.of(400, ApiProblem.CATEGORY_REQUEST, "password_breached", "Password known from breaches");

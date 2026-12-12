@@ -47,8 +47,8 @@ import org.springframework.test.context.ActiveProfiles;
 class GuardIntegrationTest {
 
     /** Low-entropy phrases, so Gitleaks reads no secret. */
-    private static final String PHRASE = "aaaa bbbb cccc";
-    private static final String WRONG = "aaaa bbbb dddd";
+    private static final String PHRASE = "Aaaa bbbb ccc1";
+    private static final String WRONG = "Aaaa bbbb ddd1";
     private static final String DAY_KEY = "gmshield:guard:mail-day";
     private static final Pattern RECOVERY_LINK = Pattern.compile("/reset-password\\?token=([A-Za-z0-9_-]{43})");
 

@@ -54,7 +54,7 @@ class GoogleLinkFlowTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     /** A low-entropy phrase of at least 12 characters, not on the breached list, so Gitleaks reads no secret. */
-    private static final String PHRASE = "aaaa bbbb cccc";
+    private static final String PHRASE = "Aaaa bbbb ccc1";
     /** The address domain whose mails the test mailer refuses while it is refusing ({@link SignUpFlowTest}). */
     private static final String UNDELIVERABLE = "@refused.example.test";
 

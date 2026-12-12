@@ -61,7 +61,7 @@ class AdministrationFlowTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     /** A low-entropy phrase, so Gitleaks reads no secret. */
-    private static final String PHRASE = "aaaa bbbb cccc";
+    private static final String PHRASE = "Aaaa bbbb ccc1";
     private static final String ADDRESS = "dona.mesa@gmail.com";
     private static final String AUDIT = "/api/v1/administration/audit";
     private static final String ALLOWLIST = "/api/v1/administration/allowlist/";
@@ -195,13 +195,13 @@ class AdministrationFlowTest {
         assertThat(call("GET", AUDIT, renewed, null).statusCode()).isEqualTo(200);
 
         // A change asked from the Google session: the new session is a Google session.
-        String changed = changePassword(renewed, PHRASE, "aaaa bbbb eeee");
+        String changed = changePassword(renewed, PHRASE, "Aaaa bbbb eee1");
         assertSignedIn(changed, true, false);
         assertThat(call("GET", AUDIT, changed, null).statusCode()).isEqualTo(200);
         // A change asked from a password session: a password session.
-        String password = passwordSession("dona", "aaaa bbbb eeee");
+        String password = passwordSession("dona", "Aaaa bbbb eee1");
         assertThat(json(call("GET", AUDIT, password, null), 404).path("code").asString()).isEqualTo("request.not_found");
-        String changedAgain = changePassword(password, "aaaa bbbb eeee", PHRASE);
+        String changedAgain = changePassword(password, "Aaaa bbbb eee1", PHRASE);
         assertSignedIn(changedAgain, false, true);
         assertThat(json(call("GET", AUDIT, changedAgain, null), 404).path("code").asString()).isEqualTo("request.not_found");
     }
@@ -212,7 +212,7 @@ class AdministrationFlowTest {
         assertThat(call("POST", "/api/v1/password-recovery", null, Map.of("email", ADDRESS)).statusCode()).isEqualTo(202);
 
         JsonNode grant = json(call("POST", "/api/v1/password-recovery/reset", null,
-                Map.of("token", token(), "password", "aaaa bbbb dddd")), 200);
+                Map.of("token", token(), "password", "Aaaa bbbb ddd1")), 200);
 
         // F15: a recovery starts a password session.
         assertSignedIn(grant.path("sessionToken").asString(), false, true);

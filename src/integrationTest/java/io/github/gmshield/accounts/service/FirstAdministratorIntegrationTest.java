@@ -40,7 +40,7 @@ import org.springframework.transaction.PlatformTransactionManager;
 class FirstAdministratorIntegrationTest {
 
     /** A low-entropy phrase, so Gitleaks reads no secret. */
-    private static final String PHRASE = "aaaa bbbb cccc";
+    private static final String PHRASE = "Aaaa bbbb ccc1";
     private static final Pattern LINK = Pattern.compile("/confirm\\?token=([A-Za-z0-9_-]{43})");
 
     @Autowired

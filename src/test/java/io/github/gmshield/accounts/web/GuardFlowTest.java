@@ -45,9 +45,9 @@ class GuardFlowTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     /** Low-entropy phrases of at least 12 characters, not on the breached list, so Gitleaks reads no secret. */
-    private static final String PHRASE = "aaaa bbbb cccc";
-    private static final String NEW_PHRASE = "aaaa bbbb gggg";
-    private static final String WRONG_PHRASE = "aaaa bbbb hhhh";
+    private static final String PHRASE = "Aaaa bbbb ccc1";
+    private static final String NEW_PHRASE = "Aaaa bbbb ggg1";
+    private static final String WRONG_PHRASE = "Aaaa bbbb hhh1";
     /** Documentation addresses (RFC 5737 and RFC 3849). */
     private static final String CLIENT = "198.51.100.23";
     private static final String CLIENT_V6 = "2001:db8:5:6::17";
@@ -361,7 +361,9 @@ class GuardFlowTest {
         assertProblem(signUp("ab", address("entrada"), CLIENT), 400, "request.username_invalid");
         assertProblem(signUp(username("entrada"), "not an address", CLIENT), 400, "request.email_invalid");
         assertProblem(signUp(username("entrada"), address("entrada"), "short", CLIENT), 400, "request.password_too_short");
-        assertProblem(signUp(username("entrada"), address("entrada"), "qwerty123456", CLIENT), 400,
+        assertProblem(signUp(username("entrada"), address("entrada"), "dragaoverdeazul", CLIENT), 400,
+                "request.password_too_simple");
+        assertProblem(signUp(username("entrada"), address("entrada"), "G00dpa$$w0rd", CLIENT), 400,
                 "request.password_breached");
         for (int i = 1; i <= 5; i++) {
             HttpResponse<String> accepted = signUp(username("entrada"), address("entrada"), CLIENT);

@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import io.github.gmshield.library.service.Language;
 import io.github.gmshield.shared.service.ApiException;
 import java.util.HexFormat;
+import java.util.List;
 import java.util.UUID;
 import org.junit.jupiter.api.Test;
 
@@ -25,15 +26,44 @@ class SignUpPartsTest {
 
     @Test
     void aPasswordHas12To128CodePointsAndIsNotBreached() {
-        assertThat(rules.checked("a".repeat(11) + "Z")).hasSize(12);
-        assertThat(rules.checked("x".repeat(128))).hasSize(128);
+        assertThat(rules.checked("a".repeat(9) + "Z1!")).hasSize(12);
+        assertThat(rules.checked("x".repeat(125) + "Z1!")).hasSize(128);
         assertCode(() -> rules.checked("a".repeat(11)), "request.password_too_short");
         assertCode(() -> rules.checked(null), "request.password_too_short");
         assertCode(() -> rules.checked("x".repeat(129)), "request.password_too_long");
-        assertCode(() -> rules.checked("Qwerty123456"), "request.password_breached");
+        // On the list, which is compared without case, and meeting every other rule.
+        assertCode(() -> rules.checked("G00dpa$$w0rd"), "request.password_breached");
         // NFC: "e" and a combining acute accent count as one character, and are hashed as "é".
-        assertCode(() -> rules.checked("é".repeat(11)), "request.password_too_short");
-        assertThat(rules.checked("é".repeat(12))).isEqualTo("é".repeat(12));
+        assertCode(() -> rules.checked("e\u0301".repeat(8) + "É1!"), "request.password_too_short");
+        assertThat(rules.checked("e\u0301".repeat(9) + "É1!")).isEqualTo("é".repeat(9) + "É1!");
+    }
+
+    @Test
+    void aPasswordHasAnUppercaseLetterADigitAndASpecialCharacterAndOneRefusalListsEveryKindMissing() {
+        assertThat(rules.checked("Dragao-Verde42")).isEqualTo("Dragao-Verde42");
+        // Non-ASCII: É is uppercase, the space is special, 7 is a digit.
+        assertThat(rules.checked("Ébano escuro 7")).isEqualTo("Ébano escuro 7");
+        // Any Nd digit counts (Arabic-Indic seven), and a space alone is special.
+        assertThat(rules.checked("Dragao verde\u0667")).isEqualTo("Dragao verde\u0667");
+        assertMissing("dragaoverde-42x", "uppercase");
+        assertMissing("dragaoverdeazul", "uppercase", "digit", "special");
+        assertMissing("DragaoVerde-xx", "digit");
+        assertMissing("DragaoVerde42x", "special");
+        // A non-Nd number (one half) is no digit, and as no letter it is special.
+        assertMissing("dragaoverde\u00bd", "uppercase", "digit");
+        // Length comes first, then the composition, then the list.
+        assertCode(() -> rules.checked("Ab1!"), "request.password_too_short");
+        assertCode(() -> rules.checked("qwerty123456"), "request.password_too_simple");
+        assertThat(PasswordRules.missingKinds("")).containsExactly("uppercase", "digit", "special");
+    }
+
+    private void assertMissing(String password, String... missing) {
+        assertThatThrownBy(() -> rules.checked(password)).as(password).isInstanceOfSatisfying(ApiException.class, failure -> {
+            assertThat(failure.problem().code()).isEqualTo("request.password_too_simple");
+            assertThat(failure.problem().status()).isEqualTo(400);
+            assertThat(failure.problem().params()).containsOnlyKeys("missing");
+            assertThat(failure.problem().params().get("missing")).isEqualTo(List.of(missing));
+        });
     }
 
     @Test

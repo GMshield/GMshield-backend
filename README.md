@@ -180,7 +180,8 @@ and nothing else).
   - `POST /api/v1/sign-up` (`username`, `email`, `password`, `termsAccepted`, `termsVersion`, `language`) refuses inline, in this
     order: `request.username_invalid`, `request.email_invalid` (see below),
     `request.password_too_short` (`min` 12) or `request.password_too_long` (`max` 128), both counted in code points
-    after NFC, `request.password_breached`, `request.terms_required`, `request.terms_outdated` (409, Story 10.2), then `request.username_taken` (409) whatever the
+    after NFC, `request.password_too_simple` (`missing`: the kinds lacking among `uppercase`, `digit` and `special`, in
+    that order), `request.password_breached`, `request.terms_required`, `request.terms_outdated` (409, Story 10.2), then `request.username_taken` (409) whatever the
     address, unless the username is held by the unconfirmed account at the typed address. Otherwise it answers the
     same 202 whatever the address, with the body `{pending}` (part B, below): a new address gets an `unconfirmed` account (until Story 10.5 also its starter library) and
     a confirmation mail; the address of an unconfirmed account makes that account take the typed username and
@@ -215,6 +216,14 @@ and nothing else).
   - Breach check (Q1, a local list): `accounts/breached-passwords.txt.gz`, the first 100,000 distinct passwords of 12
     to 128 code points of SecLists' `xato-net-10-million-passwords.txt` (MIT; source and license in
     `src/main/resources/accounts/NOTICE`), compared without case, read at the first sign-up. No outbound call.
+  - Composition (2026-12-11, public contract 1.95.0): Dalton asked for an uppercase letter, a number and a special
+    character. `PasswordRules` checks them on the NFC form after the length and before the breach list: uppercase is
+    Unicode `Uppercase` (`Character.isUpperCase`), a number is `Nd` (`Character.isDigit`), special is any code point
+    that is neither a letter nor an `Nd` digit, spaces included. One refusal, `request.password_too_simple` (400),
+    lists every kind lacking in `params.missing` (`uppercase`, `digit`, `special`, in that order). The rules apply
+    where a password is set (sign-up, reset, change); sign-in and the current-password check compare only, so
+    existing accounts keep their passwords. The frontend's checklist mirrors these definitions. Deploy order: the
+    backend first, then the frontend (which requires 1.95.0).
   - Passwords are hashed by `Vault.hashPassword`: Argon2id from spring-security-crypto (Bouncy Castle), 19 MiB, 2
     passes, 1 lane, a 16-byte salt and a 32-byte hash, stored in its encoded form (`$argon2id$v=19$m=19456,t=2,p=1$…`).
   - A link is 32 random bytes; only `vault.tokenHash("account-confirmation", token)` is stored, in
@@ -344,7 +353,7 @@ and nothing else).
     older link). It changes nothing.
   - `POST /api/v1/password-recovery/reset` (`{token, password}`): a token that is not 43 characters of Base64url is
     `request.recovery_invalid` at once; then the 8.1 password rules (`request.password_too_short`,
-    `request.password_too_long`, `request.password_breached`), which leave the link usable; then the link check above,
+    `request.password_too_long`, `request.password_too_simple`, `request.password_breached`), which leave the link usable; then the link check above,
     then Argon2. In one transaction, as the account: the link is taken (`GETDEL`, so it works once; Redis is not part
     of the transaction, so a reset that rolls back, after a stale account or a failed audit or commit, has still used
     up the link and the visitor asks for a new one), `Accounts.resetPassword` replaces the hash at the next seal version (a compare-and-set,
@@ -377,7 +386,8 @@ and nothing else).
     value into its cookie; an absent one leaves the cookie alone.
   - `POST /api/v1/account/password` (`{currentPassword, newPassword, language?}`): an account without a password
     (Google only) is `request.password_not_set` (400); then the 8.1 rules on the new password
-    (`request.password_too_short`, `request.password_too_long`, `request.password_breached`); then the current one,
+    (`request.password_too_short`, `request.password_too_long`, `request.password_too_simple`,
+    `request.password_breached`); then the current one,
     `request.current_password_wrong` (400), with exactly one Argon2 verify whatever the case (`Accounts
     .currentPasswordMatches`; a current password over 512 UTF-16 units gets the same answer without Argon2). A
     `language` other than `pt-BR` or `en` is `request.invalid`. Then, as the account and in one transaction,
