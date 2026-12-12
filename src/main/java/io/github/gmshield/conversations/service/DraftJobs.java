@@ -139,7 +139,7 @@ public class DraftJobs implements JobHandler {
             answers.completed(job, result);
             return;
         }
-        answers.completed(job, turn -> store(job, turn, proposed));
+        answers.completed(job, result, turn -> store(job, turn, proposed));
     }
 
     /** A proposal as the worker reported it, checked but for its type's key. */

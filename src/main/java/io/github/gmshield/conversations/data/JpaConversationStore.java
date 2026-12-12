@@ -45,6 +45,10 @@ import org.springframework.stereotype.Repository;
  * <p>Story 5.4 part A: {@code turn.saved_record_id} and {@code turn.save_declined_at} are written by bulk updates only
  * ({@link #markSaved}, {@link #markSaveDeclined}, {@link #clearSaveDeclined}), each conditional on the column it guards,
  * one text per case (Sonar S2077 wants no text assembled at run time).
+ *
+ * <p>V77: a conversation's running summary is read by scalars ({@link #summaryOf}) and written by bulk updates only
+ * ({@link #storeSummary}, a compare-and-set on its epoch, and {@link #summaryTurnChanged}); deleting the conversation's
+ * row removes it.
  */
 @Repository
 class JpaConversationStore implements ConversationStore {
@@ -221,6 +225,59 @@ class JpaConversationStore implements ConversationStore {
         return em().createQuery("select count(t) from Turn t where t.conversationId = :conversation"
                         + " and t.dismissedAt is null", Long.class)
                 .setParameter("conversation", conversationId).getSingleResult();
+    }
+
+    @Override
+    public List<TurnRow> shownTurnsFrom(UUID conversationId, Instant from, int offset, int limit) {
+        if (limit < 1) {
+            return List.of();
+        }
+        List<TurnEntity> turns = em().createQuery("select t from Turn t where t.conversationId = :conversation"
+                        + " and t.dismissedAt is null and t.createdAt >= :from order by t.createdAt, t.id",
+                        TurnEntity.class).setParameter("conversation", conversationId).setParameter("from", from)
+                .setFirstResult(Math.max(offset, 0)).setMaxResults(limit).getResultList();
+        Map<UUID, Set<UUID>> off = materialsOff(turns.stream().map(TurnEntity::id).toList());
+        return turns.stream().map(turn -> turn.row(off.getOrDefault(turn.id(), Set.of()))).toList();
+    }
+
+    @Override
+    public Optional<SummaryRow> summaryOf(UUID conversationId) {
+        // Scalars, so the row is read from the database now, never from an entity loaded earlier in the session.
+        return em().createQuery("select c.summary, c.summaryThroughTurnId, c.summaryThroughAt, c.summaryEpoch"
+                        + " from Conversation c where c.id = :id", Object[].class).setParameter("id", conversationId)
+                .getResultList().stream().findFirst()
+                .map(row -> new SummaryRow((byte[]) row[0], (UUID) row[1], (Instant) row[2], (Long) row[3]));
+    }
+
+    @Override
+    public boolean storeSummary(UUID conversationId, long epoch, byte[] summary, UUID throughTurnId,
+                                Instant throughAt) {
+        if (anyState(conversationId).isEmpty()) {
+            return false;
+        }
+        // One bulk update after the owner's row was read: compare-and-set on the epoch. A dismissal or another report
+        // committed first has raised it, so this one changes nothing; one still uncommitted holds the row's lock, and
+        // the condition is checked again once it ends.
+        return em().createQuery("update Conversation c set c.summary = :summary, c.summaryThroughTurnId = :turn,"
+                        + " c.summaryThroughAt = :at, c.summaryEpoch = c.summaryEpoch + 1"
+                        + " where c.id = :id and c.summaryEpoch = :epoch").setParameter("summary", summary)
+                .setParameter("turn", throughTurnId).setParameter("at", throughAt).setParameter("id", conversationId)
+                .setParameter("epoch", epoch).executeUpdate() > 0;
+    }
+
+    @Override
+    public boolean summaryTurnChanged(UUID conversationId, Instant turnAt) {
+        if (anyState(conversationId).isEmpty()) {
+            return false;
+        }
+        EntityManager em = em();
+        // The epoch first: it takes the row's lock, so the clear below sees a summary stored by a report that committed
+        // just before, and a report that commits after finds the epoch moved.
+        em.createQuery("update Conversation c set c.summaryEpoch = c.summaryEpoch + 1 where c.id = :id")
+                .setParameter("id", conversationId).executeUpdate();
+        return em.createQuery("update Conversation c set c.summary = null, c.summaryThroughTurnId = null,"
+                        + " c.summaryThroughAt = null where c.id = :id and c.summaryThroughAt >= :at")
+                .setParameter("id", conversationId).setParameter("at", turnAt).executeUpdate() > 0;
     }
 
     @Override

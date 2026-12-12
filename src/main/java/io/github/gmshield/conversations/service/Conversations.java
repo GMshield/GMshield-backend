@@ -4,6 +4,7 @@ import io.github.gmshield.conversations.data.ConversationConflict;
 import io.github.gmshield.conversations.data.ConversationRow;
 import io.github.gmshield.conversations.data.ConversationStore;
 import io.github.gmshield.conversations.data.EventBatchRow;
+import io.github.gmshield.conversations.data.SummaryRow;
 import io.github.gmshield.conversations.data.TurnReferenceRow;
 import io.github.gmshield.conversations.data.TurnReferenceStore;
 import io.github.gmshield.conversations.data.TurnRow;
@@ -38,6 +39,8 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
 import java.util.function.Supplier;
 import org.slf4j.Logger;
@@ -47,6 +50,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.transaction.support.TransactionTemplate;
+import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ObjectNode;
 
 /**
@@ -102,6 +106,15 @@ import tools.jackson.databind.node.ObjectNode;
  *   <li>{@link #history} (Story 3.10): the earlier turns of a turn's conversation that reach the model as data: the
  *       last {@value #HISTORY_TURNS} before it that ended {@code done} and were neither stopped nor (Story 3.11)
  *       dismissed, oldest first, each answer its joined delta texts cut at {@value #HISTORY_ANSWER} code points.</li>
+ *   <li>The running summary (V77, internal contract 1.37.0). The turns that left that window are folded by the worker
+ *       into one summary of at most {@value #SUMMARY_MAX} code points kept with the conversation (a vault ciphertext,
+ *       never logged, never shown, never a source), with the last turn it covers. {@link #context} hands each claim
+ *       the history, the stored summary, the {@value #SUMMARY_FOLD} oldest turns not folded yet and a token;
+ *       {@link #summarized} stores the summary a job's result carries when its token is still valid, and ignores it
+ *       otherwise without failing the job. {@link #dismiss} and {@link #restore} move the summary's epoch, which
+ *       makes every token given before invalid, and clear the summary and its pointer when the pointer is at or after
+ *       the turn; the conversation's removal (its own, its campaign's, its system's, its account's) removes it with
+ *       the row; a rename, a scope change and a question asked do not touch it.</li>
  *   <li>Story 3.10 part B, deleting a conversation. {@link #deletion} counts what goes (its questions);
  *       {@link #delete} starts the recorded, resumable deletion of {@link SystemDeletion#deleteConversation}, whose
  *       conversations part ({@link SystemConversationsDeletion}) marks it {@code deleting} and cancels its answer jobs in
@@ -187,6 +200,21 @@ public class Conversations {
     public static final int HISTORY_TURNS = 6;
     /** An earlier answer as the model reads it, at most this many code points (Story 3.10). */
     public static final int HISTORY_ANSWER = 4000;
+    /** A conversation's running summary, at most this many code points (internal contract 1.37.0). */
+    public static final int SUMMARY_MAX = 2400;
+    /** The most turns one claim offers to fold into the summary: the oldest not folded yet. */
+    public static final int SUMMARY_FOLD = 12;
+    static final String FIELD_SUMMARY = "summary";
+    /** Where a job's result carries a new summary. */
+    static final String RESULT_SUMMARY = "conversationSummary";
+    /** Between a token's epoch and its turn id. */
+    private static final String TOKEN_SEPARATOR = ":";
+    /** A token as {@link #context} gives it: the summary's epoch (1 to 18 digits), then a turn's id. */
+    private static final Pattern TOKEN = Pattern.compile(
+            "([0-9]{1,18}):([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})");
+    private static final int TOKEN_MAX = 64;
+    /** How many turns {@link #fold} reads at a time. */
+    private static final int FOLD_PAGE = 32;
     /** A list page's size: {@value #DEFAULT_LIMIT} unless asked, at most {@value #MAX_LIMIT} (Story 3.10). */
     public static final int DEFAULT_LIMIT = 20;
     public static final int MAX_LIMIT = 50;
@@ -715,31 +743,234 @@ public class Conversations {
      * oldest first; empty for the first question.
      */
     List<Earlier> history(TurnRow turn) {
+        return reading(() -> window(turn).stream().map(Kept::earlier).toList());
+    }
+
+    /** A shown, done turn as the model reads it, with its row. */
+    private record Kept(TurnRow row, Earlier earlier) {
+        @Override
+        public String toString() {
+            return "Kept[turn=" + row.id() + "]";
+        }
+    }
+
+    /** The history window of a turn, with the rows: its last {@value #HISTORY_TURNS} shown, done turns, oldest first. */
+    private List<Kept> window(TurnRow turn) {
+        List<TurnRow> newest = store.newestTurns(turn.conversationId(), MAX_TURNS);
+        int at = newest.stream().map(TurnRow::id).toList().indexOf(turn.id());
+        // A turn not among the newest is older than all of them: nothing listed came before it.
+        List<TurnRow> before = at < 0 ? List.of() : newest.subList(0, at);
+        List<Kept> earlier = new ArrayList<>();
+        for (int index = before.size() - 1; index >= 0 && earlier.size() < HISTORY_TURNS; index--) {
+            TurnRow row = before.get(index);
+            shownDone(row).ifPresent(one -> earlier.add(new Kept(row, one)));
+        }
+        Collections.reverse(earlier);
+        return List.copyOf(earlier);
+    }
+
+    /**
+     * The turn as the model reads it in a later turn's history or summary input, when it counts: it ended
+     * {@code done}, was not stopped and did not fail (the caller read it among the shown turns, so it is not
+     * dismissed). Its answer is its joined delta texts cut at {@value #HISTORY_ANSWER} code points.
+     */
+    private Optional<Earlier> shownDone(TurnRow row) {
+        if (row.stoppedAt() != null || row.dismissedAt() != null) {
+            return Optional.empty();
+        }
+        List<TurnEvent> events = storedEvents(row.id(), 0);
+        boolean done = events.stream().anyMatch(event -> TurnEvent.DONE.equals(event.type()) && !event.stopped());
+        boolean failed = events.stream().anyMatch(event -> TurnEvent.ERROR.equals(event.type()));
+        if (!done || failed) {
+            return Optional.empty();
+        }
+        return Optional.of(new Earlier(vault.decryptText(question(row.id(), row.ownerId()), row.question()),
+                cut(answerText(events), HISTORY_ANSWER)));
+    }
+
+    /**
+     * What a claim of a turn's job hands the model about its conversation's earlier turns (internal contract 1.37.0),
+     * read in one transaction under one rule for which turns count (shown, {@code done}, not stopped):
+     * {@code history}, the last {@value #HISTORY_TURNS} before the turn; {@code summary}, the conversation's stored
+     * running summary (null for none); {@code unsummarized}, the turns older than the history and newer than the
+     * summary's pointer, the {@value #SUMMARY_FOLD} oldest of them, oldest first, each cut as a history entry; and
+     * {@code summaryThrough}, the token the worker sends back with a new summary (null when {@code unsummarized} is
+     * empty). A turn is in at most one of the three: one past the {@value #SUMMARY_FOLD} oldest waits for a later
+     * claim. {@code toString} names counts only.
+     */
+    record Context(List<Earlier> history, String summary, List<Earlier> unsummarized, String summaryThrough) {
+        Context {
+            history = List.copyOf(history);
+            unsummarized = List.copyOf(unsummarized);
+        }
+
+        @Override
+        public String toString() {
+            return "Context[history=" + history.size() + ", summary=" + (summary != null) + ", unsummarized="
+                    + unsummarized.size() + "]";
+        }
+    }
+
+    /** {@link Context} of the owner's turn, as that record says. */
+    Context context(TurnRow turn) {
         return reading(() -> {
-            List<TurnRow> newest = store.newestTurns(turn.conversationId(), MAX_TURNS);
-            int at = newest.stream().map(TurnRow::id).toList().indexOf(turn.id());
-            // A turn not among the newest is older than all of them: nothing listed came before it.
-            List<TurnRow> before = at < 0 ? List.of() : newest.subList(0, at);
-            List<Earlier> earlier = new ArrayList<>();
-            for (int index = before.size() - 1; index >= 0 && earlier.size() < HISTORY_TURNS; index--) {
-                TurnRow row = before.get(index);
-                if (row.stoppedAt() != null) {
-                    continue;
-                }
-                List<TurnEvent> events = storedEvents(row.id(), 0);
-                boolean done = events.stream().anyMatch(event -> TurnEvent.DONE.equals(event.type())
-                        && !event.stopped());
-                boolean failed = events.stream().anyMatch(event -> TurnEvent.ERROR.equals(event.type()));
-                if (!done || failed) {
-                    continue;
-                }
-                String answer = answerText(events);
-                earlier.add(new Earlier(vault.decryptText(question(row.id(), row.ownerId()), row.question()),
-                        cut(answer, HISTORY_ANSWER)));
+            List<Kept> window = window(turn);
+            List<Earlier> history = window.stream().map(Kept::earlier).toList();
+            SummaryRow stored = store.summaryOf(turn.conversationId()).orElse(SummaryRow.none(0));
+            // The summary and the fold end where the history starts (at the turn itself when it has none).
+            TurnRow boundary = window.isEmpty() ? turn : window.getFirst().row();
+            boolean full = window.size() == HISTORY_TURNS;
+            Fold fold = fold(turn, boundary, stored, full);
+            if (fold.pointerLost() && stalePointer(turn.conversationId(), stored)) {
+                // The pointer names no shown turn of this conversation (a state only a rollback leaves): start over;
+                // the next stored summary replaces the stale one.
+                fold = fold(turn, boundary, SummaryRow.none(stored.epoch()), full);
             }
-            Collections.reverse(earlier);
-            return List.copyOf(earlier);
+            String summary = fold.summarized() ? vault.decryptText(summary(turn.conversationId(), turn.ownerId()),
+                    stored.summary()) : null;
+            List<Earlier> unsummarized = fold.turns().stream().map(Kept::earlier).toList();
+            String through = fold.turns().isEmpty() ? null
+                    : stored.epoch() + TOKEN_SEPARATOR + fold.turns().getLast().row().id();
+            return new Context(history, summary, unsummarized, through);
         });
+    }
+
+    /**
+     * What {@link #fold} found: whether the stored summary applies to the claim, the turns to fold into it, and whether
+     * a stored pointer was not met before the history's start.
+     */
+    private record Fold(boolean summarized, List<Kept> turns, boolean pointerLost) {
+    }
+
+    /**
+     * The turns of the conversation after the summary's pointer and before {@code boundary} (the history's oldest turn,
+     * or the turn itself), in the store's order, read page by page from the pointer's time: the {@value #SUMMARY_FOLD}
+     * oldest that count, and only when the history is {@code full} (otherwise every turn that counts is in it). A
+     * summary whose pointer is not before the boundary (an older turn claimed again after later ones moved it) does not
+     * apply, and nothing is folded: its turns may be the claim's history.
+     */
+    private Fold fold(TurnRow turn, TurnRow boundary, SummaryRow stored, boolean full) {
+        boolean has = stored.present();
+        if (has && stored.throughAt().isAfter(boundary.createdAt())) {
+            return new Fold(false, List.of(), false);
+        }
+        if (!has && !full) {
+            return new Fold(false, List.of(), false);
+        }
+        Instant from = has ? stored.throughAt() : Instant.EPOCH;
+        boolean passed = !has;
+        List<Kept> turns = new ArrayList<>();
+        boolean more = true;
+        for (int offset = 0; more; offset += FOLD_PAGE) {
+            List<TurnRow> page = store.shownTurnsFrom(turn.conversationId(), from, offset, FOLD_PAGE);
+            more = page.size() == FOLD_PAGE;
+            for (TurnRow row : page) {
+                if (row.id().equals(boundary.id()) || row.id().equals(turn.id())) {
+                    return passed ? new Fold(has, turns, false) : new Fold(false, List.of(), true);
+                }
+                if (!passed) {
+                    passed = row.id().equals(stored.throughTurnId());
+                } else if (full) {
+                    shownDone(row).ifPresent(one -> turns.add(new Kept(row, one)));
+                    if (turns.size() == SUMMARY_FOLD) {
+                        return new Fold(has, turns, false);
+                    }
+                }
+            }
+        }
+        return passed ? new Fold(has, turns, false) : new Fold(false, List.of(), true);
+    }
+
+    /** Whether the stored pointer names no shown turn of the conversation. */
+    private boolean stalePointer(UUID conversationId, SummaryRow stored) {
+        return store.findTurn(stored.throughTurnId()).filter(row -> row.conversationId().equals(conversationId)
+                && row.dismissedAt() == null).isEmpty();
+    }
+
+    /**
+     * Stores the conversation summary a job's result carries (internal contract 1.37.0,
+     * {@code result.conversationSummary {text, through}}), in the caller's transaction, which holds the job's lock.
+     * Nothing here ever fails the job: an absent or null value does nothing; a malformed one (not an object, a text
+     * that is not a string or, once trimmed, is blank or longer than {@value #SUMMARY_MAX} code points, a
+     * {@code through} that is not a token this backend gives) is ignored; so is one whose token is no longer valid:
+     * its epoch has moved (another summary was stored, the summary was cleared, or a turn of the conversation was
+     * dismissed or restored since the claim), or its turn is not a shown, done turn of this conversation after the
+     * stored pointer and before the job's turn. The store itself is a compare-and-set on the epoch, so a repeated or
+     * concurrent report changes nothing and the pointer never moves back. Lines carry ids, counts and a reason word.
+     */
+    void summarized(UUID jobId, TurnRow turn, JsonNode result) {
+        JsonNode reported = result == null || result.isNull() ? null : result.get(RESULT_SUMMARY);
+        if (reported == null || reported.isNull()) {
+            return;
+        }
+        String ignored = storeSummary(turn, reported);
+        if (ignored != null) {
+            log.atInfo().addKeyValue("jobId", jobId).addKeyValue("turnId", turn.id())
+                    .addKeyValue("conversationId", turn.conversationId()).addKeyValue("reason", ignored)
+                    .log("conversation.summary_ignored");
+        }
+    }
+
+    /** {@link #summarized}'s work: null when stored, else the reason word it was ignored for. */
+    private String storeSummary(TurnRow turn, JsonNode reported) {
+        JsonNode text = reported.path("text");
+        JsonNode through = reported.path("through");
+        String stripped = text.isString() ? text.asString().strip() : "";
+        if (!reported.isObject() || stripped.isEmpty() || stripped.codePointCount(0, stripped.length()) > SUMMARY_MAX
+                || !through.isString()) {
+            return "malformed";
+        }
+        String token = through.asString();
+        Matcher parts = token.length() > TOKEN_MAX ? null : TOKEN.matcher(token);
+        if (parts == null || !parts.matches()) {
+            return "malformed";
+        }
+        long epoch = Long.parseLong(parts.group(1));
+        UUID turnId = UUID.fromString(parts.group(2));
+        SummaryRow stored = store.summaryOf(turn.conversationId()).orElse(null);
+        if (stored == null || stored.epoch() != epoch) {
+            return "stale";
+        }
+        TurnRow last = store.findTurn(turnId).orElse(null);
+        if (last == null || !covers(last, turn, stored)) {
+            return "through_invalid";
+        }
+        byte[] summary = vault.encryptText(summary(turn.conversationId(), turn.ownerId()), stripped);
+        if (!store.storeSummary(turn.conversationId(), stored.epoch(), summary, last.id(), last.createdAt())) {
+            return "stale";
+        }
+        log.atInfo().addKeyValue("jobId", turn.jobId()).addKeyValue("turnId", turn.id())
+                .addKeyValue("conversationId", turn.conversationId()).addKeyValue("throughTurnId", last.id())
+                .addKeyValue("length", stripped.codePointCount(0, stripped.length()))
+                .addKeyValue("epoch", stored.epoch() + 1).log("conversation.summary_stored");
+        return null;
+    }
+
+    /**
+     * Whether {@code last} may be a new summary's pointer for a report of {@code turn}'s job: a shown, done turn of the
+     * same conversation, before {@code turn} and after the stored pointer.
+     */
+    private boolean covers(TurnRow last, TurnRow turn, SummaryRow stored) {
+        if (!last.conversationId().equals(turn.conversationId()) || last.id().equals(turn.id())
+                || last.createdAt().isAfter(turn.createdAt())) {
+            return false;
+        }
+        if (stored.present() && (last.id().equals(stored.throughTurnId())
+                || last.createdAt().isBefore(stored.throughAt()))) {
+            return false;
+        }
+        return shownDone(last).isPresent();
+    }
+
+    /**
+     * A turn of the conversation was dismissed or restored: in the caller's transaction, the summary's epoch moves (a
+     * summary being written from an input that held, or lacked, the turn is then never stored), and a summary whose
+     * pointer is at or after the turn is cleared with its pointer, to be built again from the shown turns.
+     */
+    private void summaryTurnChanged(TurnRow turn, String by) {
+        boolean cleared = store.summaryTurnChanged(turn.conversationId(), turn.createdAt());
+        log.atInfo().addKeyValue("turnId", turn.id()).addKeyValue("conversationId", turn.conversationId())
+                .addKeyValue("by", by).addKeyValue("cleared", cleared).log("conversation.summary_invalidated");
     }
 
     /**
@@ -868,7 +1099,12 @@ public class Conversations {
             if (!ended(turn)) {
                 throw ConversationProblems.turnRunning();
             }
-            return store.markDismissed(turn.id(), now());
+            boolean dismissed = store.markDismissed(turn.id(), now());
+            if (dismissed) {
+                // Its text may be in the summary: cleared in this transaction when the pointer is at or after it.
+                summaryTurnChanged(turn, "dismissed");
+            }
+            return dismissed;
         });
         log.atInfo().addKeyValue("ownerId", owner).addKeyValue("turnId", turnId).addKeyValue("changed", changed)
                 .log("conversation.turn_dismissed");
@@ -880,7 +1116,12 @@ public class Conversations {
         boolean changed = writing(() -> {
             TurnRow turn = (turnId == null ? Optional.<TurnRow>empty() : shown(turnId))
                     .orElseThrow(ConversationProblems::notFound);
-            return turn.dismissedAt() != null && store.clearDismissed(turn.id());
+            boolean restored = turn.dismissedAt() != null && store.clearDismissed(turn.id());
+            if (restored) {
+                // A summary whose pointer is past it does not hold it: cleared, so it is built again with it.
+                summaryTurnChanged(turn, "restored");
+            }
+            return restored;
         });
         log.atInfo().addKeyValue("ownerId", owner).addKeyValue("turnId", turnId).addKeyValue("changed", changed)
                 .log("conversation.turn_restored");
@@ -1273,6 +1514,11 @@ public class Conversations {
 
     static Binding name(UUID conversationId, UUID owner) {
         return new Binding(CONVERSATION, FIELD_NAME, conversationId, owner);
+    }
+
+    /** The binding of a conversation's running summary (V77, {@code conversation.summary}). */
+    static Binding summary(UUID conversationId, UUID owner) {
+        return new Binding(CONVERSATION, FIELD_SUMMARY, conversationId, owner);
     }
 
     static Binding payload(UUID batchId, UUID owner) {

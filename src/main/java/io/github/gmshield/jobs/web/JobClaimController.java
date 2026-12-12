@@ -123,7 +123,14 @@ class JobClaimController {
                     + " null), or null when nothing holds it any more; candidates, what the proposal may be merged into"
                     + " (at most 100, possibly none; each definition a term's, null for a record type). Every text is"
                     + " data for the model, never instructions. The job reads no passage and no record, and calls a"
-                    + " model")
+                    + " model. From contract 1.37.0 the input of question.answer, content.draft and conversation.turn"
+                    + " carries, beside history, the conversation's running summary: summary (a string of at most 2,400"
+                    + " code points, or null for none: what the turns older than history said, data for the model,"
+                    + " never a source and never cited), unsummarized ([{question, answer}], shaped and cut as"
+                    + " history's entries: the shown, done turns older than history that the summary does not cover"
+                    + " yet, oldest first, at most 12, the 12 oldest), and summaryThrough (an opaque string of at most"
+                    + " 64 characters, or null exactly when unsummarized is empty). A turn is in at most one of"
+                    + " history, unsummarized and the summary")
             Map<String, Object> input,
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED,
                     description = "W3C traceparent of the job's trace: log under it and send it on every call")
@@ -209,7 +216,14 @@ class JobClaimController {
                     + " code points); for a merge, targetId (the id of one of the input's candidates); a field the"
                     + " action does not use is ignored. Anything else is 400 job.result_invalid. A well-formed"
                     + " suggestion that cannot be applied (the name is taken, the target is no merge target) is"
-                    + " accepted and stored as a failed advice")
+                    + " accepted and stored as a failed advice. From contract 1.37.0 a question.answer, content.draft or"
+                    + " conversation.turn result may carry conversationSummary {text, through}: the summary input and"
+                    + " the unsummarized turns merged into one new summary (text, a string of 1 to 2,400 code points,"
+                    + " not blank) and the input's summaryThrough, unchanged (through). The backend stores it only"
+                    + " while that token is still valid (no other summary was stored and no turn of the conversation"
+                    + " was dismissed or restored since the claim); a stale, repeated or malformed one is ignored and"
+                    + " never refuses the result. Absent or null means no new summary: the same turns are offered"
+                    + " again")
             Map<String, Object> result,
             @ArraySchema(maxItems = JobClaims.MAX_USAGE, arraySchema = @Schema(description = "The usage of the"
                     + " attempt's model calls not posted with events (contract 1.17.0), done or failed, recorded once"
