@@ -130,8 +130,8 @@ class AccountController {
     @Schema(name = "PasswordChange", requiredProperties = {"currentPassword", "newPassword"})
     record PasswordChange(
             @Schema(description = "The account's current password") String currentPassword,
-            @Schema(description = "The new password: 12 to 128 characters (code points, in NFC), not known from"
-                    + " breaches") String newPassword,
+            @Schema(description = "The new password: 12 to 128 characters (code points, in NFC), with an"
+                    + " uppercase letter, a digit and a special character, not known from breaches") String newPassword,
             @Schema(description = "The interface's language: the notice mail is in the account's stored language, else"
                     + " in this one. Optional, pt-BR when absent", allowableValues = {"pt-BR", "en"},
                     defaultValue = "pt-BR", example = "pt-BR") String language) {
@@ -255,7 +255,8 @@ class AccountController {
     @Operation(operationId = "changePassword", summary = "Change the password while signed in: every session of the"
             + " account ends and a new one starts, and a notice is mailed to the account's address."
             + " request.password_not_set (400) for an account that signs in only with Google; then"
-            + " request.password_too_short, request.password_too_long or request.password_breached for the new one;"
+            + " request.password_too_short, request.password_too_long, request.password_too_simple (params.missing)"
+            + " or request.password_breached for the new one;"
             + " then request.current_password_wrong (400). Nothing changes on a refusal",
             responses = {@ApiResponse(responseCode = "200", description = "Changed; the new session"),
                 @ApiResponse(responseCode = GuardDocs.TOO_MANY, description = GuardDocs.CURRENT_PASSWORD,

@@ -53,11 +53,13 @@ class AccountFlowTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     /** Low-entropy phrases of at least 12 characters, not on the breached list, so Gitleaks reads no secret. */
-    private static final String PHRASE = "aaaa bbbb cccc";
-    private static final String NEW_PHRASE = "aaaa bbbb gggg";
-    private static final String WRONG_PHRASE = "aaaa bbbb hhhh";
+    private static final String PHRASE = "Aaaa bbbb ccc1";
+    private static final String NEW_PHRASE = "Aaaa bbbb ggg1";
+    private static final String WRONG_PHRASE = "Aaaa bbbb hhh1";
+    /** A password set before the composition rules (2026-12-11): no uppercase letter and no digit. */
+    private static final String LEGACY_PHRASE = "aaaa bbbb cccc";
     /** On the list of passwords known from breaches. */
-    private static final String BREACHED = "qwerty123456";
+    private static final String BREACHED = "G00dpa$$w0rd";
     /** The address whose mails the test mailer refuses while it is refusing (see {@link SignUpFlowTest}). */
     private static final String UNDELIVERABLE = "@refused.example.test";
 
@@ -88,7 +90,7 @@ class AccountFlowTest {
     /** What must never reach the log or an audit entry: usernames and addresses (the account read answers them). */
     private final List<String> credentials = new ArrayList<>();
     /** What must never reach the log, an audit entry or any answer: passwords. */
-    private final List<String> passwords = new ArrayList<>(List.of(PHRASE, NEW_PHRASE, WRONG_PHRASE));
+    private final List<String> passwords = new ArrayList<>(List.of(PHRASE, NEW_PHRASE, WRONG_PHRASE, LEGACY_PHRASE));
     /** What must never reach the log or an audit entry, though its own answer carries it: links and session tokens. */
     private final List<String> secrets = new ArrayList<>();
     private final List<String> bodies = new ArrayList<>();
@@ -454,6 +456,24 @@ class AccountFlowTest {
     }
 
     @Test
+    void aCurrentPasswordSetBeforeTheCompositionRulesIsAccepted() throws Exception {
+        Active active = activeAccount(username("antiga"), address("antiga"));
+        AccountRow row = accounts.findById(active.id()).orElseThrow();
+        String legacyHash = vault.hashPassword(LEGACY_PHRASE);
+        HexFormat hex = HexFormat.of();
+        accounts.put(row.withPassword(legacyHash, row.state(), row.confirmed(), row.sealVersion(), vault.seal("account",
+                active.id(), row.tier(), row.state(), "", hex.formatHex(row.usernameFingerprint()),
+                hex.formatHex(row.emailFingerprint()), Boolean.toString(row.confirmed()),
+                Integer.toString(row.sealVersion()), legacyHash)));
+
+        HttpResponse<String> changed = changePassword(active.session(), LEGACY_PHRASE, NEW_PHRASE, "pt-BR");
+
+        assertThat(changed.statusCode()).as(changed.body()).isEqualTo(200);
+        secrets.add(json(changed).path("sessionToken").asString());
+        assertThat(accounts.findById(active.id()).orElseThrow().sealVersion()).isEqualTo(row.sealVersion() + 1);
+    }
+
+    @Test
     void aWrongCurrentPasswordIsRefusedUnderItsFieldAndChangesNothing() throws Exception {
         String email = address("errada");
         Active active = activeAccount(username("errada"), email);
@@ -483,6 +503,9 @@ class AccountFlowTest {
         assertThat(json(tooShort).path("params").path("min").asInt()).isEqualTo(12);
         assertProblem(changePassword(active.session(), PHRASE, BREACHED, "pt-BR"), 400,
                 "request.password_breached");
+        HttpResponse<String> tooSimple = changePassword(active.session(), PHRASE, "DragaoVerde42x", "pt-BR");
+        assertProblem(tooSimple, 400, "request.password_too_simple");
+        assertThat(json(tooSimple).path("params").toString()).isEqualTo("{\"missing\":[\"special\"]}");
         assertProblem(changePassword(active.session(), PHRASE, "x".repeat(129), "pt-BR"), 400,
                 "request.password_too_long");
         assertProblem(changePassword(active.session(), PHRASE, null, "pt-BR"), 400, "request.password_too_short");

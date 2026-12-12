@@ -57,8 +57,8 @@ class PasswordRecoveryFlowTest {
 
     private static final JsonMapper JSON = JsonMapper.builder().build();
     /** Low-entropy phrases of at least 12 characters, not on the breached list, so Gitleaks reads no secret. */
-    private static final String PHRASE = "aaaa bbbb cccc";
-    private static final String NEW_PHRASE = "aaaa bbbb eeee";
+    private static final String PHRASE = "Aaaa bbbb ccc1";
+    private static final String NEW_PHRASE = "Aaaa bbbb eee1";
     private static final String LINK_PREFIX = "/reset-password?token=";
     /** The address whose mails the test mailer refuses while it is refusing (see {@link SignUpFlowTest}). */
     private static final String UNDELIVERABLE = "@refused.example.test";
@@ -186,7 +186,7 @@ class PasswordRecoveryFlowTest {
         secrets.add(json(signedIn).path("session").path("sessionToken").asString());
         // The link works once.
         assertProblem(check(token), 400, "request.recovery_invalid");
-        assertProblem(reset(token, "aaaa bbbb ffff"), 400, "request.recovery_invalid");
+        assertProblem(reset(token, "Aaaa bbbb fff1"), 400, "request.recovery_invalid");
         assertThat(recoveries.values).doesNotContainKey(InMemoryRecoveryStore.key(linkHash));
     }
 
@@ -368,7 +368,10 @@ class PasswordRecoveryFlowTest {
         HttpResponse<String> tooShort = reset(token, "aaaa bbbb c");
         assertProblem(tooShort, 400, "request.password_too_short");
         assertThat(json(tooShort).path("params").path("min").asInt()).isEqualTo(12);
-        assertProblem(reset(token, "qwerty123456"), 400, "request.password_breached");
+        assertProblem(reset(token, "G00dpa$$w0rd"), 400, "request.password_breached");
+        HttpResponse<String> tooSimple = reset(token, "DragaoVerde-xx");
+        assertProblem(tooSimple, 400, "request.password_too_simple");
+        assertThat(json(tooSimple).path("params").toString()).isEqualTo("{\"missing\":[\"digit\"]}");
         assertProblem(reset(token, "x".repeat(129)), 400, "request.password_too_long");
         assertProblem(reset(token, null), 400, "request.password_too_short");
 
@@ -419,7 +422,7 @@ class PasswordRecoveryFlowTest {
         // The first link is still stored, but older than the reset's seal version.
         assertThat(recoveries.values).containsKey(InMemoryRecoveryStore.key(vault.tokenHash("password-recovery", first)));
         assertProblem(check(first), 400, "request.recovery_invalid");
-        assertProblem(reset(first, "aaaa bbbb ffff"), 400, "request.recovery_invalid");
+        assertProblem(reset(first, "Aaaa bbbb fff1"), 400, "request.recovery_invalid");
         HttpResponse<String> signedIn = signIn(username, NEW_PHRASE);
         assertThat(signedIn.statusCode()).isEqualTo(200);
         secrets.add(json(signedIn).path("session").path("sessionToken").asString());

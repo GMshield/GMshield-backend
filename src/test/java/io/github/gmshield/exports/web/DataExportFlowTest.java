@@ -86,7 +86,7 @@ class DataExportFlowTest {
     private static final String CREDENTIAL = "gmshield-test-mode-frontend-credential-not-a-secret";
     private static final Instant START = Instant.parse("2026-12-01T12:00:00Z");
     /** A low-entropy password of at least 12 characters, not on the breached list, so Gitleaks reads no secret. */
-    private static final String PHRASE = "aaaa bbbb cccc";
+    private static final String PHRASE = "Aaaa bbbb ccc1";
     private static final String ROLL = "{\"key\":\"%s\",\"formula\":\"2d6+%d\",\"results\":[4,5],"
             + "\"label\":\"Ataque %d\",\"rolledAt\":\"2026-12-01T11:00:00Z\"}";
 

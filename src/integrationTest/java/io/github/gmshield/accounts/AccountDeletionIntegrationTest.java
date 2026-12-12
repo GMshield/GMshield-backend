@@ -78,7 +78,7 @@ import tools.jackson.databind.node.JsonNodeFactory;
 class AccountDeletionIntegrationTest {
 
     /** Low-entropy phrases, so Gitleaks reads no secret. */
-    private static final String PHRASE = "aaaa bbbb cccc";
+    private static final String PHRASE = "Aaaa bbbb ccc1";
     private static final Pattern CONFIRM_LINK = Pattern.compile("/confirm\\?token=([A-Za-z0-9_-]{43})");
     private static final String OWNED_TABLES = """
             select c.table_name from information_schema.columns c
