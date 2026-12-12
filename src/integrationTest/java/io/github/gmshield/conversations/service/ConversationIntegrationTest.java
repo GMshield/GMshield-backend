@@ -1029,18 +1029,23 @@ class ConversationIntegrationTest {
         assertThat(turns).extracting(Conversations.StoredTurn::id, Conversations.StoredTurn::kind)
                 .containsExactly(Tuple.tuple(question.turnId(), TurnKind.QUESTION),
                         Tuple.tuple(draft.turnId(), TurnKind.DRAFT));
-        // A draft outside the questions area records nothing.
+        // Contract 1.97.0: the rules area takes a draft, and a turn the worker decides on, as every area does.
         Conversations.Asked rules = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Regras?", null,
                 Area.RULES));
-        long before = jdbc.sql("select count(*) from turn where owner_id = :owner").param("owner", owner)
-                .query(Long.class).single();
-        assertThatThrownBy(() -> OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Um item",
-                rules.conversationId(), null, TurnKind.DRAFT))).isInstanceOfSatisfying(ApiException.class, refused -> {
-                    assertThat(refused.problem().code()).isEqualTo("request.invalid");
-                    assertThat(refused.problem().params()).containsEntry("field", "kind");
-                });
-        assertThat(jdbc.sql("select count(*) from turn where owner_id = :owner").param("owner", owner)
-                .query(Long.class).single()).isEqualTo(before);
+        Conversations.Asked ruleDraft = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Uma regra",
+                rules.conversationId(), null, TurnKind.DRAFT));
+        Conversations.Asked ruleAuto = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Outra regra",
+                rules.conversationId(), Area.RULES, TurnKind.AUTO));
+        for (Tuple expected : List.of(Tuple.tuple(ruleDraft.turnId(), "draft", DraftJobs.KIND),
+                Tuple.tuple(ruleAuto.turnId(), "question", TurnJobs.KIND))) {
+            Map<String, Object> row = jdbc.sql("select t.kind as turn_kind, j.kind as job_kind, c.area as area"
+                    + " from turn t join job j on j.id = t.job_id join conversation c on c.id = t.conversation_id"
+                    + " where t.id = :id").param("id", expected.toList().get(0)).query().singleRow();
+            assertThat(row).containsEntry("turn_kind", expected.toList().get(1))
+                    .containsEntry("job_kind", expected.toList().get(2)).containsEntry("area", "rules");
+        }
+        answer(ruleDraft.turnId(), "## Regra");
+        answer(ruleAuto.turnId(), "## Outra regra");
         // Leave no job behind.
         answer(question.turnId(), "Resposta.");
         answer(rules.turnId(), "Resposta.");

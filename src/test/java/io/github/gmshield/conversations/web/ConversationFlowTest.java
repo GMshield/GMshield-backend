@@ -3585,19 +3585,84 @@ class ConversationFlowTest {
     }
 
     @Test
-    void autoInTheRulesAreaIsAQuestionWithAnAnswerJob() throws Exception {
+    void autoInTheRulesAreaIsDecidedByTheWorkerAndARuleDictatedThereBecomesADraftOfferedForSaving() throws Exception {
+        Gm gm = signUp();
+        List<UUID> passages = accepted(gm, 1);
+        String dictated = "Nova regra da mesa: quem tira 1 natural larga a arma.";
+        UUID fresh = turnId(askKind(gm, dictated, null, "rules", "auto"));
+        UUID conversation = conversations.turns.get(fresh).conversationId();
+        UUID continued = turnId(askKind(gm, QUESTION, conversation, null, "auto"));
+        // Before contract 1.97.0 both were plain questions with an answer job: the rule was never drafted.
+        for (UUID turnId : List.of(fresh, continued)) {
+            assertThat(conversations.turns.get(turnId).kind()).isEqualTo(TurnRow.QUESTION);
+            assertThat(jobs.row(jobOf(turnId)).kind()).isEqualTo("conversation.turn");
+        }
+        // The worker is told the area, with the draft's input.
+        Claim claim = claim(jobOf(fresh));
+        assertThat(claim.input().path("area").asString()).isEqualTo("rules");
+        assertThat(claim.input().path("recordTypeNames").path("rule").asString()).isEqualTo("rule");
+        assertThat(claim.input().path("question").asString()).isEqualTo(dictated);
+        postEvents(claim, 1, List.of(delta("## Falha crítica\n\n"), citation(passages.getFirst(), 0)), List.of());
+
+        assertThat(report(claim, "{\"outcome\":\"done\",\"result\":{\"kind\":\"draft\",\"proposal\":"
+                + "{\"name\":\"Falha crítica\",\"recordType\":\"rule\"}}}").statusCode()).isEqualTo(204);
+
+        // The rule is a draft with its proposal, offered for saving as one written in any other area.
+        JsonNode done = done(gm, fresh, null);
+        assertThat(done.path("kind").asString()).isEqualTo("draft");
+        assertThat(done.path("proposal").path("name").asString()).isEqualTo("Falha crítica");
+        assertThat(done.path("proposal").path("recordType").asString()).isEqualTo("rule");
+        TurnRow row = conversations.turns.get(fresh);
+        assertThat(row.kind()).isEqualTo(TurnRow.DRAFT);
+        assertThat(row.proposalType()).isEqualTo("rule");
+        assertThat(json(get(gm, "/api/v1/conversations/" + conversation + "/turns")).path("items"))
+                .filteredOn(item -> item.path("id").asString().equals(fresh.toString())).singleElement()
+                .satisfies(stored -> {
+                    assertThat(stored.path("kind").asString()).isEqualTo("draft");
+                    assertThat(stored.path("saving").path("state").asString()).isEqualTo("offered");
+                });
+        // The conversation is still a rules one, listed there.
+        assertThat(json(get(gm, conversationsPath(gm.campaign(), "rules"))).path("items").get(0).path("id")
+                .asString()).isEqualTo(conversation.toString());
+
+        // A question about the rules is still answered there: the worker says so, and the turn stays a question.
+        Claim asking = claim(jobOf(continued));
+        assertThat(asking.input().path("area").asString()).isEqualTo("rules");
+        postEvents(asking, 1, List.of(delta("O dano é 1d10. "), citation(passages.getFirst(), 0)), List.of());
+        assertThat(report(asking, "{\"outcome\":\"done\",\"result\":{\"kind\":\"question\"}}").statusCode())
+                .isEqualTo(204);
+        assertThat(done(gm, continued, null).path("kind").asString()).isEqualTo("question");
+        assertThat(conversations.turns.get(continued).kind()).isEqualTo(TurnRow.QUESTION);
+    }
+
+    @Test
+    void aDraftIsAskedInTheRulesAreaAndAQuestionThereStillGetsAnAnswerJob() throws Exception {
         Gm gm = signUp();
         accepted(gm, 1);
-        UUID fresh = turnId(askKind(gm, QUESTION, null, "rules", "auto"));
-        UUID continued = turnId(askKind(gm, QUESTION, conversations.turns.get(fresh).conversationId(), null, "auto"));
-        for (UUID turnId : List.of(fresh, continued)) {
+        UUID rules = conversationOf(askIn(gm, gm.campaign(), "Que regras existem?", null, "rules"));
+
+        // By area, by the conversation's area, and by both: refused before contract 1.97.0.
+        for (HttpResponse<String> drafted : List.of(askKind(gm, DRAFT, null, "rules", "draft"),
+                askKind(gm, DRAFT, rules, null, "draft"), askKind(gm, DRAFT, rules, "rules", "draft"))) {
+            assertThat(drafted.statusCode()).as(drafted.body()).isEqualTo(201);
+            UUID turnId = turnId(drafted);
+            assertThat(conversations.turns.get(turnId).kind()).isEqualTo(TurnRow.DRAFT);
+            assertThat(jobs.row(jobOf(turnId)).kind()).isEqualTo("content.draft");
+            assertThat(conversations.conversations.get(conversations.turns.get(turnId).conversationId()).area())
+                    .isEqualTo("rules");
+        }
+        // What an interface older than contract 1.97.0 sends there: a question, with no kind at all or by name.
+        for (HttpResponse<String> question : List.of(askIn(gm, gm.campaign(), QUESTION, rules, null),
+                askKind(gm, QUESTION, rules, "rules", "question"))) {
+            assertThat(question.statusCode()).as(question.body()).isEqualTo(201);
+            UUID turnId = turnId(question);
             assertThat(conversations.turns.get(turnId).kind()).isEqualTo(TurnRow.QUESTION);
             assertThat(jobs.row(jobOf(turnId)).kind()).isEqualTo("question.answer");
         }
     }
 
     @Test
-    void aDraftOutsideTheQuestionsAreaOrAnUnknownKindIsInvalidWithTheFieldKindAndRecordsNothing() throws Exception {
+    void anUnknownKindIsInvalidWithTheFieldKindAndRecordsNothing() throws Exception {
         Gm gm = signUp();
         accepted(gm, 1);
         UUID rules = conversationOf(askIn(gm, gm.campaign(), "Que regras existem?", null, "rules"));
@@ -3607,10 +3672,9 @@ class ConversationFlowTest {
         Instant lastAsked = conversations.conversations.get(rules).lastAskedAt();
         clock.advance(Duration.ofSeconds(1));
 
-        // By area, by the conversation's area, and a kind that is not one.
-        for (HttpResponse<String> refused : List.of(askKind(gm, DRAFT, null, "rules", "draft"),
-                askKind(gm, DRAFT, rules, null, "draft"), askKind(gm, DRAFT, rules, "rules", "draft"),
-                askKind(gm, DRAFT, null, null, "proposal"), askKind(gm, DRAFT, null, null, "DRAFT"))) {
+        for (HttpResponse<String> refused : List.of(askKind(gm, DRAFT, null, null, "proposal"),
+                askKind(gm, DRAFT, null, null, "DRAFT"), askKind(gm, DRAFT, rules, null, "Auto"),
+                askKind(gm, DRAFT, null, "rules", "rule"))) {
             assertProblem(refused, 400, "request.invalid");
             assertThat(json(refused).path("params").path("field").asString()).as(refused.body()).isEqualTo("kind");
         }
@@ -3618,8 +3682,6 @@ class ConversationFlowTest {
         assertThat(jobs.rows).hasSize(rows);
         assertThat(conversations.conversations).hasSize((int) conversationsBefore);
         assertThat(conversations.conversations.get(rules).lastAskedAt()).isEqualTo(lastAsked);
-        // A question in the rules conversation is still asked.
-        assertThat(askKind(gm, QUESTION, rules, null, "question").statusCode()).isEqualTo(201);
     }
 
     @Test

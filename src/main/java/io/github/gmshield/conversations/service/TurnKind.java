@@ -6,8 +6,8 @@ import java.util.Optional;
 
 /**
  * What the GM asked for in a turn (Story 5.3 part A, public contract 1.46.0): a question, answered by a
- * {@link AnswerJobs} job, or a draft, written by a {@link DraftJobs} job from the same sources. A draft is written only
- * in an area that takes drafts ({@link Area#drafts()}).
+ * {@link AnswerJobs} job, or a draft, written by a {@link DraftJobs} job from the same sources. Either is asked in
+ * every area ({@link Area}).
  *
  * <p>From contract 1.93.0 a turn may also be asked as {@link #AUTO}: the GM chose neither, and the worker decides which
  * of the two the request is ({@link TurnJobs}). {@code auto} is a way of asking, never a stored kind: such a turn is

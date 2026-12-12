@@ -36,8 +36,9 @@ import tools.jackson.databind.node.ObjectNode;
  *       {@code job.result_invalid}, nothing changes). A stopped turn has ended already; its kind is still set, so the
  *       turn reads as what was being written.</li>
  * </ul>
- * A turn is asked this way only in an area that takes drafts ({@link Area#drafts()}); in another, {@code auto} is a
- * question with a {@value AnswerJobs#KIND} job ({@link Conversations#ask}). Lines carry ids and the decided kind only.
+ * A turn is asked this way in every area ({@link Conversations#ask}); until public contract 1.97.0 (internal contract
+ * 1.36.0), {@code auto} in {@code rules} was a question with a {@value AnswerJobs#KIND} job, so the input's
+ * {@code area} was never {@code rules}. Lines carry ids and the decided kind only.
  */
 @Service
 public class TurnJobs implements JobHandler {

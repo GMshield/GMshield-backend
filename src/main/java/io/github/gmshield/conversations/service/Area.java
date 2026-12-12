@@ -10,9 +10,14 @@ import java.util.Optional;
  * Histórias), {@code character-creation} (Criação de Personagens: characters, classes, abilities and skills; not
  * {@code characters}, which names the library's page of the campaign's characters in the interface), {@code monsters}
  * (Criação de Monstros) and {@code encounters} (Criação de Encontros). It is fixed when the conversation is made by its
- * first question. The areas differ in where the interface lists a conversation and in whether a draft may be written
- * there ({@link #drafts()}); a turn the worker decides on ({@link TurnKind#AUTO}) tells it the area ({@link TurnJobs}),
- * and an answer is searched the same way in all of them.
+ * first question. The areas differ only in where the interface lists a conversation and in what the worker is told: a
+ * turn it decides on ({@link TurnKind#AUTO}) carries the area ({@link TurnJobs}). An answer is searched the same way
+ * in all of them, and a draft (Story 5.3: content the agent writes for the GM to save) may be written in every one.
+ *
+ * <p>Until contract 1.97.0 {@code rules} took no draft: a draft asked there was refused and {@code auto} was a plain
+ * question, so a rule the GM dictated was answered from the sources and never offered for saving. A rule is now
+ * drafted there as content is anywhere, and it is checked against the rules in play when it is saved as an artifact
+ * of type {@code rule} (Story 7.5: the check of a rule not saved yet, linked by the save).
  */
 public enum Area {
     QUESTIONS(ConversationRow.QUESTIONS),
@@ -31,15 +36,6 @@ public enum Area {
     /** The word stored and sent for it. */
     public String word() {
         return word;
-    }
-
-    /**
-     * Whether a draft (Story 5.3: content the agent writes for the GM to save) may be written in this area: in
-     * Consultas and in every creation assistant but Criação de Regras, whose rules are checked against the rules in
-     * play instead.
-     */
-    public boolean drafts() {
-        return this != RULES;
     }
 
     /** The area this word names; empty for anything else (case matters). */
