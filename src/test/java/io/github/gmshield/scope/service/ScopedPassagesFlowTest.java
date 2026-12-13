@@ -18,6 +18,7 @@ import io.github.gmshield.jobs.data.InMemoryJobStorage;
 import io.github.gmshield.jobs.data.JobMemoryStores;
 import io.github.gmshield.jobs.service.JobHandler;
 import io.github.gmshield.jobs.service.JobPassage;
+import io.github.gmshield.jobs.service.JobPassageSection;
 import io.github.gmshield.jobs.service.JobRef;
 import io.github.gmshield.jobs.service.Jobs;
 import io.github.gmshield.jobs.service.Lane;
@@ -154,6 +155,16 @@ class ScopedPassagesFlowTest extends HttpTestSupport {
             ResolvedScope scope = scopes.resolve(campaigns.get(job.id()), ScopeSettings.STARTING);
             return scopes.passages(scope, ids).stream().map(passage -> new JobPassage(passage.id(),
                     passage.tier().word(), passage.text(), passage.sectionPath(), passage.page())).toList();
+        }
+
+        @Override
+        public List<JobPassageSection> passageSections(JobRef job, List<UUID> ids) {
+            readOnly.add(TransactionSynchronizationManager.isActualTransactionActive()
+                    && TransactionSynchronizationManager.isCurrentTransactionReadOnly());
+            ResolvedScope scope = scopes.resolve(campaigns.get(job.id()), ScopeSettings.STARTING);
+            return scopes.passageSections(scope, ids).stream().map(section -> new JobPassageSection(section.id(),
+                    section.passages().stream().map(passage -> new JobPassage(passage.id(), passage.tier().word(),
+                            passage.text(), passage.sectionPath(), passage.page())).toList())).toList();
         }
 
         @Override
@@ -403,6 +414,94 @@ class ScopedPassagesFlowTest extends HttpTestSupport {
         assertProblem(passages(claim, List.of(lib.aPassages().getFirst())), 403, "job.grant_refused");
     }
 
+    // --- Internal contract 1.39.0: the sections of passages
+
+    /** A chapter's filler, then a stat block in four passages, then filler: the stat block's ids. */
+    private List<UUID> statBlock(UUID owner, UUID versionId) {
+        List<ScopeFixture.Cut> cuts = new java.util.ArrayList<>();
+        IntStream.range(0, 12).forEach(i -> cuts.add(new ScopeFixture.Cut(List.of("Capítulo", "Antes " + i),
+                "Texto " + "a".repeat(1000))));
+        cuts.add(new ScopeFixture.Cut(List.of("Capítulo", "Troll"), "Texto CA 15 PV 94"));
+        cuts.add(new ScopeFixture.Cut(List.of("Capítulo", "Troll"), "Texto Sentidos"));
+        cuts.add(new ScopeFixture.Cut(List.of("Capítulo", "Troll", "Traços"), "Texto Regeneração"));
+        cuts.add(new ScopeFixture.Cut(List.of("Capítulo", "Troll", "Ações"), "Texto Garra"));
+        IntStream.range(0, 12).forEach(i -> cuts.add(new ScopeFixture.Cut(List.of("Capítulo", "Depois " + i),
+                "Texto " + "d".repeat(1000))));
+        return fixture.cuts(owner, versionId, cuts).subList(12, 16);
+    }
+
+    @Test
+    void theSectionOfAPassageIsItsWholeStatBlockInReadingOrder() throws Exception {
+        ScopeFixture.Starter gm = fixture.starter();
+        UUID book = fixture.material(gm.owner(), null, gm.system(), "ready").getFirst();
+        List<UUID> troll = statBlock(gm.owner(), book);
+        UUID house = fixture.material(gm.owner(), gm.campaign(), null, "ready").getFirst();
+        UUID rule = fixture.cuts(gm.owner(), house, List.of(new ScopeFixture.Cut(List.of(), "Texto da regra")))
+                .getFirst();
+        Claim claim = scopedClaim(gm, gm.campaign());
+        handler.readOnly.clear();
+
+        HttpResponse<String> answer = sections(claim, List.of(troll.get(3), rule, troll.getFirst(), troll.get(3)));
+
+        assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+        assertThat(answer.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        JsonNode read = json(answer).path("sections");
+        assertThat(read).extracting(section -> section.path("id").asString())
+                .containsExactly(troll.get(3).toString(), rule.toString(), troll.getFirst().toString());
+        for (int at : new int[] {0, 2}) {
+            assertThat(read.get(at).path("passages")).extracting(passage -> passage.path("id").asString())
+                    .containsExactlyElementsOf(troll.stream().map(UUID::toString).toList());
+        }
+        JsonNode first = read.get(0).path("passages").get(0);
+        assertThat(first.path("text").asString()).isEqualTo("Texto CA 15 PV 94");
+        assertThat(first.path("tier").asString()).isEqualTo("system");
+        assertThat(first.path("sectionPath")).extracting(JsonNode::asString).containsExactly("Capítulo", "Troll");
+        assertThat(first.path("page").asInt()).isEqualTo(1);
+        assertThat(read.get(1).path("passages")).hasSize(1);
+        assertThat(read.get(1).path("passages").get(0).path("tier").asString()).isEqualTo("campaign");
+        assertThat(handler.readOnly).containsExactly(true);
+        assertNoTextLogged();
+        assertThat(logged.list).anySatisfy(event -> assertThat(event.getFormattedMessage())
+                .isEqualTo("job.passage_sections_read"));
+        assertThat(logged.list).anySatisfy(event -> assertThat(event.getFormattedMessage())
+                .isEqualTo("scope.passage_sections_read"));
+    }
+
+    @Test
+    void sectionsAreRefusedExactlyAsPassagesAre() throws Exception {
+        Matrix lib = matrix();
+        Claim claim = scopedClaim(lib.gm(), lib.gm().campaign());
+        Claim other = scopedClaim(lib.gm(), lib.gm().campaign());
+        UUID good = lib.aPassages().getFirst();
+        UUID discarded = fixture.material(lib.gm().owner(), lib.gm().campaign(), null, "ready").getFirst();
+        UUID discardedPassage = fixture.passages(lib.gm().owner(), discarded, "Texto D", 1).getFirst();
+        fixture.state(lib.gm().owner(), discarded, "discarded");
+
+        for (UUID outside : List.of(lib.cPassages().getFirst(), discardedPassage, Ids.newId())) {
+            HttpResponse<String> answer = sections(claim, List.of(good, outside));
+            assertProblem(answer, 403, "scope.passage_refused");
+            assertThat(answer.body()).doesNotContain(outside.toString()).doesNotContain("Texto");
+        }
+        String body = "{\"ids\":[\"" + good + "\"]}";
+        for (String[] headers : new String[][] {{}, {"X-Job-Grant", other.grant()}, {"X-Job-Grant", "not a grant"}}) {
+            assertProblem(sendAsWorker("POST", claim.passages() + "/sections", body, headers), 403,
+                    "job.grant_refused");
+        }
+        assertProblem(sections(claim, List.of()), 400, "job.passages_invalid");
+        assertProblem(sections(claim, IntStream.range(0, 101).mapToObj(i -> good).toList()), 400,
+                "job.passages_invalid");
+        assertProblem(sendAsWorker("POST", claim.passages() + "/sections", "{\"ids\":[\"not-an-id\"]}",
+                "X-Job-Grant", claim.grant()), 400, "request.invalid");
+        assertProblem(sections(scopedClaim(fixture.starter(), lib.gm().campaign()), List.of(good)), 404,
+                "request.not_found");
+        // A kind that keeps the default reads no section.
+        UUID question = OwnerContext.callAs(lib.gm().owner(), () -> new TransactionTemplate(transactions).execute(
+                status -> jobs.create(QuestionHandler.KIND, job -> questions.asked.put(job.id(),
+                        new QuestionHandler.Asked(lib.gm().campaign(), "Qual?"))).id()));
+        assertProblem(sections(claim(question), List.of(good)), 403, "job.passages_refused");
+        assertNoTextLogged();
+    }
+
     // --- Story 2.3: a job that carries a question
 
     @Test
@@ -493,6 +592,11 @@ class ScopedPassagesFlowTest extends HttpTestSupport {
     private HttpResponse<String> passages(Claim claim, List<UUID> ids) throws Exception {
         String body = ids.stream().map(id -> "\"" + id + "\"").collect(Collectors.joining(",", "{\"ids\":[", "]}"));
         return sendAsWorker("POST", claim.passages(), body, "X-Job-Grant", claim.grant());
+    }
+
+    private HttpResponse<String> sections(Claim claim, List<UUID> ids) throws Exception {
+        String body = ids.stream().map(id -> "\"" + id + "\"").collect(Collectors.joining(",", "{\"ids\":[", "]}"));
+        return sendAsWorker("POST", claim.passages() + "/sections", body, "X-Job-Grant", claim.grant());
     }
 
     private static void assertProblem(HttpResponse<String> answer, int status, String code) {

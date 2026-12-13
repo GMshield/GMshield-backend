@@ -11,6 +11,9 @@ import org.springframework.stereotype.Service;
  * in a read transaction of its own; a kind without one, or whose handler keeps the default, is
  * {@code job.passages_refused} (403). Lines carry ids, counts and codes only, never a text or the grant
  * ({@link JobClaimReads}, shared with {@link JobRecordReads}).
+ *
+ * <p>Internal contract 1.39.0: {@link #sections} answers, for the same ids under the same checks and refusals, the
+ * section of its material each passage belongs to ({@link JobHandler#passageSections}).
  */
 @Service
 public class JobPassageReads {
@@ -20,6 +23,9 @@ public class JobPassageReads {
     private static final JobClaimReads.Kind<JobPassage> PASSAGES = new JobClaimReads.Kind<>(
             JobProblems::passagesInvalid, JobProblems::passagesRefused, JobHandler::passages, "job.passages_read",
             "passages");
+    private static final JobClaimReads.Kind<JobPassageSection> SECTIONS = new JobClaimReads.Kind<>(
+            JobProblems::passagesInvalid, JobProblems::passagesRefused, JobHandler::passageSections,
+            "job.passage_sections_read", "sections");
 
     private final JobClaimReads reads;
 
@@ -30,5 +36,10 @@ public class JobPassageReads {
     /** The passages with these ids for the claimed job, in the order asked, each once. */
     public List<JobPassage> read(UUID jobId, UUID claimId, String grant, List<UUID> ids) {
         return reads.read(jobId, claimId, grant, ids, PASSAGES);
+    }
+
+    /** The sections of the passages with these ids for the claimed job, in the order asked, each id once. */
+    public List<JobPassageSection> sections(UUID jobId, UUID claimId, String grant, List<UUID> ids) {
+        return reads.read(jobId, claimId, grant, ids, SECTIONS);
     }
 }

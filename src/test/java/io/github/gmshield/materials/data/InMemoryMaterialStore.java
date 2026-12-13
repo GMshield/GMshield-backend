@@ -611,6 +611,11 @@ public class InMemoryMaterialStore implements MaterialStore {
     }
 
     @Override
+    public List<PassageRow> passagesAt(UUID versionId, Collection<Integer> ordinals) {
+        return passages(versionId).stream().filter(row -> ordinals.contains(row.ordinal())).toList();
+    }
+
+    @Override
     public synchronized int deletePassages(UUID versionId) {
         List<PassageRow> found = passages(versionId);
         for (PassageRow row : found) {

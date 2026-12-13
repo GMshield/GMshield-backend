@@ -6,6 +6,7 @@ import io.github.gmshield.conversations.data.TurnRow;
 import io.github.gmshield.jobs.service.JobEventBatch;
 import io.github.gmshield.jobs.service.JobHandler;
 import io.github.gmshield.jobs.service.JobPassage;
+import io.github.gmshield.jobs.service.JobPassageSection;
 import io.github.gmshield.jobs.service.JobRecord;
 import io.github.gmshield.jobs.service.JobRef;
 import io.github.gmshield.jobs.service.JobResultInvalid;
@@ -86,6 +87,11 @@ public class TurnJobs implements JobHandler {
     @Override
     public List<JobPassage> passages(JobRef job, List<UUID> ids) {
         return drafts.passages(job, ids);
+    }
+
+    @Override
+    public List<JobPassageSection> passageSections(JobRef job, List<UUID> ids) {
+        return drafts.passageSections(job, ids);
     }
 
     @Override

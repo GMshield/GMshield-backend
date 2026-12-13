@@ -243,6 +243,12 @@ public interface MaterialStore {
     /** The current owner's passages of a version from ordinal {@code first} to {@code last}, in order (Story 2.1). */
     List<PassageRow> passages(UUID versionId, int first, int last);
 
+    /**
+     * The current owner's passages of a version at these ordinals, in reading order, in one query; an ordinal with no
+     * passage is left out.
+     */
+    List<PassageRow> passagesAt(UUID versionId, Collection<Integer> ordinals);
+
     /** Deletes the current owner's passages of a version; answers how many went. */
     int deletePassages(UUID versionId);
 

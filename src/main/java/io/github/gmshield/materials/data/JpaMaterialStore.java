@@ -654,6 +654,16 @@ class JpaMaterialStore implements MaterialStore {
     }
 
     @Override
+    public List<PassageRow> passagesAt(UUID versionId, Collection<Integer> ordinals) {
+        if (ordinals.isEmpty()) {
+            return List.of();
+        }
+        return em().createQuery("select p from Passage p where p.versionId = :version and p.ordinal in :ordinals"
+                        + " order by p.ordinal", PassageEntity.class).setParameter("version", versionId)
+                .setParameter("ordinals", ordinals).getResultList().stream().map(PassageEntity::row).toList();
+    }
+
+    @Override
     public int deletePassages(UUID versionId) {
         List<PassageEntity> found = passageEntities(versionId);
         found.forEach(em()::remove);

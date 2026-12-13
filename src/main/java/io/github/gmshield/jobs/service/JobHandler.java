@@ -55,6 +55,17 @@ public interface JobHandler {
     }
 
     /**
+     * The sections the passages with these ids (1 to 100, none null) belong to, for the job's live claim (internal
+     * contract 1.39.0), served to the worker by {@code POST .../passages/sections}: every id is checked, and refused,
+     * exactly as {@link #passages} does, before anything is decrypted; one section per id, in the order asked, each
+     * once. Runs as the owner, in a read transaction of its own. A kind whose jobs read no section keeps this default:
+     * {@code job.passages_refused} (403).
+     */
+    default List<JobPassageSection> passageSections(JobRef job, List<UUID> ids) {
+        throw JobProblems.passagesRefused();
+    }
+
+    /**
      * The records with these ids (1 to 100, none null), for the job's live claim (Story 4.3 part C), served to the
      * worker by {@code POST .../records}: as {@link #passages}, the handler checks every id against what its job may
      * read before anything is decrypted, and answers them in the order asked, each once. Runs as the owner, in a read

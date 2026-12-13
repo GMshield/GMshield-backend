@@ -2,6 +2,7 @@ package io.github.gmshield.jobs.web;
 
 import io.github.gmshield.jobs.service.JobPassage;
 import io.github.gmshield.jobs.service.JobPassageReads;
+import io.github.gmshield.jobs.service.JobPassageSection;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.Parameter;
 import io.swagger.v3.oas.annotations.enums.ParameterIn;
@@ -23,7 +24,8 @@ import org.springframework.web.bind.annotation.RestController;
 /**
  * Passage text by id for a claimed job (Story 2.2, internal contract 1.8.0), behind the worker's credential like all of
  * {@code /internal/v1}, and the live claim's grant in {@code X-Job-Grant}. The job's handler checks every id against
- * what the job may read before anything is decrypted; the answer is never cached.
+ * what the job may read before anything is decrypted; the answer is never cached. Internal contract 1.39.0: the
+ * sections the passages belong to, by the same ids, under the same checks.
  */
 @RestController
 @Tag(name = "jobs")
@@ -77,6 +79,34 @@ class JobPassageController {
                     schema = @Schema(implementation = JobPassageView.class)) List<JobPassageView> passages) {
     }
 
+    @Schema(name = "JobPassageSection", requiredProperties = {"id", "passages"},
+            description = "The section of its material a passage belongs to (contract 1.39.0)")
+    record JobPassageSectionView(
+            @Schema(format = "uuid", description = "The id asked") UUID id,
+            @ArraySchema(minItems = 1, arraySchema = @Schema(description = "The section's passages, in reading order:"
+                    + " neighbours in the material, with no gap, the id's own passage among them"),
+                    schema = @Schema(implementation = JobPassageView.class)) List<JobPassageView> passages) {
+
+        static JobPassageSectionView of(JobPassageSection section) {
+            return new JobPassageSectionView(section.id(), section.passages().stream().map(JobPassageView::of)
+                    .toList());
+        }
+
+        @Override
+        public String toString() {
+            return "JobPassageSectionView[id=" + id + ", passages=" + passages.size() + "]";
+        }
+    }
+
+    @Schema(name = "JobPassageSections", requiredProperties = "sections",
+            description = "The sections of the passages, in the order asked (contract 1.39.0)")
+    record JobPassageSectionsView(
+            @ArraySchema(arraySchema = @Schema(description = "One per distinct id asked, in the order asked; two ids of"
+                    + " one section each carry it"),
+                    schema = @Schema(implementation = JobPassageSectionView.class))
+            List<JobPassageSectionView> sections) {
+    }
+
     @PostMapping(path = "/passages", consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "readJobPassages", summary = "Read passages by id within the claimed job's scope, each"
@@ -94,5 +124,30 @@ class JobPassageController {
         List<JobPassage> read = reads.read(jobId, claimId, grant, body.ids());
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(new JobPassagesView(read.stream().map(JobPassageView::of).toList()));
+    }
+
+    @PostMapping(path = "/passages/sections", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "readJobPassageSections", summary = "Read the sections these passages belong to, within"
+            + " the claimed job's scope (contract 1.39.0), so that a stat block or a chapter part cut into several"
+            + " passages is read whole. A passage's section is the run of neighbouring passages of its material whose"
+            + " section path starts with a given path, for the largest path that encloses the passage (its own, its"
+            + " parent, up to its first title) whose whole run is at most 8000 code points of text; when even its own"
+            + " path's run is larger (or reaches 32 passages from it), the passage with its nearest neighbours of that"
+            + " path within that limit; a passage with no section path is its own section. Each passage is labelled"
+            + " with its tier, as readJobPassages does. The same refusals as readJobPassages (400 request.invalid, 403"
+            + " job.grant_refused, 400 job.passages_invalid, 403 job.passages_refused for a job whose kind reads no"
+            + " section, library.search among them, 404 request.not_found, 403 scope.passage_refused, with nothing read,"
+            + " when any id is outside the job's scope)")
+    ResponseEntity<JobPassageSectionsView> sections(@PathVariable UUID jobId, @PathVariable UUID claimId,
+                                                    @Parameter(in = ParameterIn.HEADER,
+                                                            name = JobClaimController.GRANT_HEADER, required = true,
+                                                            description = "The claim's grant")
+                                                    @RequestHeader(name = JobClaimController.GRANT_HEADER,
+                                                            required = false) String grant,
+                                                    @RequestBody JobPassagesRequest body) {
+        List<JobPassageSection> read = reads.sections(jobId, claimId, grant, body.ids());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(new JobPassageSectionsView(read.stream().map(JobPassageSectionView::of).toList()));
     }
 }
