@@ -5,6 +5,7 @@ import io.github.gmshield.accounts.service.TestAccounts;
 import io.github.gmshield.artifacts.data.InMemoryArtifactIndexStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactReferenceStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactShareStore;
+import io.github.gmshield.artifacts.data.InMemoryArtifactSystemScopeStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactVersionStore;
 import io.github.gmshield.conversations.data.InMemoryConversationStore;
 import io.github.gmshield.conversations.data.InMemoryBalanceCheckStore;
@@ -53,7 +54,8 @@ final class InMemoryCrossOwnerAuditStores implements CrossOwnerAuditStores {
                  InMemoryKnowledgeStore knowledge, InMemoryRecordStore records, InMemoryOntologyStore ontology,
                  InMemoryArtifactVersionStore artifactVersions, InMemoryArtifactIndexStore artifactIndex,
                  InMemoryArtifactReferenceStore artifactReferences, InMemoryRecordRelationStore recordRelations,
-                 InMemoryArtifactShareStore artifactShares, InMemoryMaterialStore materials,
+                 InMemoryArtifactShareStore artifactShares, InMemoryArtifactSystemScopeStore artifactSystemScopes,
+                 InMemoryMaterialStore materials,
                  InMemoryUploadStorage uploads, InMemoryIndexStore index,
                  InMemoryConversationStore conversations, InMemoryTurnReferenceStore references,
                  InMemorySearchStore searches, InMemoryRuleCheckStore ruleChecks,
@@ -129,7 +131,7 @@ final class InMemoryCrossOwnerAuditStores implements CrossOwnerAuditStores {
      * record (Story 4.2, its passage links inside each row), proposal, its advice (V76), term and term alias (Story 4.4), artifact (a
      * record of a campaign, kept apart in memory) and record version (Story 5.1), artifact index and artifact index
      * removal (Story 5.1 part B), artifact reference (Story 5.4 part A), record relation (Story 5.5 part A), artifact
-     * share (Story 5.6 part A); material, material version, material system, ingestion step, version file, page layer,
+     * share (Story 5.6 part A), artifact system scope (contract 1.99.0); material, material version, material system, ingestion step, version file, page layer,
      * page outcome, passage, outline, page view, upload, index change, index removal; conversation and its deleting
      * marks, turn, event batch, turn reference, search, search result, rule check and rule check conflict (Story 7.5
      * part A), balance check, its records and its values (Story 7.6 part A); job and job output; data export (Story 8.6
@@ -159,6 +161,7 @@ final class InMemoryCrossOwnerAuditStores implements CrossOwnerAuditStores {
         tables.put("artifact reference", copy(twins.artifactReferences().rows));
         tables.put("record relation", copy(twins.recordRelations().rows));
         tables.put("artifact share", copy(twins.artifactShares().rows));
+        tables.put("artifact system scope", copy(twins.artifactSystemScopes().rows));
         tables.put("material", copy(twins.materials().materials));
         tables.put("material version", copy(twins.materials().versions));
         tables.put("material system", copy(twins.materials().systems));

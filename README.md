@@ -174,7 +174,7 @@ section refines an earlier one, the later section is the current behaviour.
 | [scope.md](docs/scope.md) | what a campaign may use: the resolver, the three tiers, the question input |
 | [conversations.md](docs/conversations.md) | asking a question, the answer's events and references, search, conversations by area, drafts, rule and balance checks, the creation assistants, the running summary of a chat's older turns |
 | [knowledge.md](docs/knowledge.md) | record types, extraction, browsing, records in search and answers, ontology proposals (and approving them all, with advice on conflicts), corrections and deletions |
-| [artifacts.md](docs/artifacts.md) | artifacts and their versions, saving a draft, overrides and relations, sharing, exports to files, notes, the item encyclopedia |
+| [artifacts.md](docs/artifacts.md) | artifacts and their versions, saving a draft, overrides and relations, sharing, the scope of the whole system, exports to files, notes, the item encyclopedia |
 | [limits.md](docs/limits.md) | the model setting, tiers and cost, account limits, request rates, automatic blocks, administrators' settings, the spending ceiling |
 | [administration.md](docs/administration.md) | the audit log, the first administrator, the dashboard, the allowlist, blocking and deleting accounts |
 | [jobs.md](docs/jobs.md) | the job row, the claim protocol, retries, handlers, the sweep, models per job, the index count |

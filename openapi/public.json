@@ -459,7 +459,7 @@
         "type" : "object"
       },
       "Artifact" : {
-        "description" : "An artifact with its newest version, or one of its versions when asked by number (contract 1.42.0; currentVersion and versions from 1.44.0; conversationId and references from 1.48.0; overrides from 1.50.0; related from 1.51.0; sharedWith and sharedFrom from 1.52.0; shieldId from 1.57.0; ruleCheck from 1.64.0; balanceCheck from 1.66.0)",
+        "description" : "An artifact with its newest version, or one of its versions when asked by number (contract 1.42.0; currentVersion and versions from 1.44.0; conversationId and references from 1.48.0; overrides from 1.50.0; related from 1.51.0; sharedWith and sharedFrom from 1.52.0; shieldId from 1.57.0; ruleCheck from 1.64.0; balanceCheck from 1.66.0; scope from 1.99.0)",
         "properties" : {
           "balanceCheck" : {
             "anyOf" : [ {
@@ -551,16 +551,22 @@
             } ],
             "description" : "The artifact's newest rule check (contract 1.64.0): its state, the version it read and its conflicts. Not versioned: every version shows the newest check. Null for none, and in a read from another campaign (sharedFrom set)"
           },
+          "scope" : {
+            "description" : "Where the artifact is valid (contract 1.99.0): campaign for its own campaign (and those in sharedWith) only, system for every campaign of the account of its game system, those created later included: each other one reads it as one shared into it. Not versioned. In a read from another campaign (sharedFrom set) it is the artifact's own scope",
+            "enum" : [ "campaign", "system" ],
+            "example" : "campaign",
+            "type" : "string"
+          },
           "sharedFrom" : {
             "anyOf" : [ {
               "$ref" : "#/components/schemas/ArtifactSharedFrom"
             }, {
               "type" : "null"
             } ],
-            "description" : "Set when the artifact is read from a campaign it is shared into (contract 1.52.0): its own campaign, where alone it is changed. Such a read is read-only: it has no overrides, no related, no sharedWith and a null conversationId, and every other artifact route answers request.not_found there. Null in its own campaign"
+            "description" : "Set when the artifact is read from a campaign it is shared into (contract 1.52.0), or from another campaign of its system when its scope is system (contract 1.99.0): its own campaign, where alone it is changed. Such a read is read-only: it has no overrides, no related, no sharedWith and a null conversationId, and every other artifact route answers request.not_found there. Null in its own campaign"
           },
           "sharedWith" : {
-            "description" : "The account's other campaigns of the same system the artifact is shared with (contract 1.52.0), by name: in each, from the next question, it is a source of the system tier, cited under that tier. A campaign being deleted is left out. Not versioned. Empty for none, and in a read from another campaign (sharedFrom set)",
+            "description" : "The account's other campaigns of the same system the artifact is shared with (contract 1.52.0), by name: in each, from the next question, it is a source of the system tier, cited under that tier. A campaign being deleted is left out. Not versioned. Empty for none, and in a read from another campaign (sharedFrom set). Only the campaigns setArtifactSharing named: scope system adds none here, and takes none away",
             "items" : {
               "$ref" : "#/components/schemas/ArtifactSharedWith"
             },
@@ -579,7 +585,7 @@
             "type" : "integer"
           }
         },
-        "required" : [ "balanceCheck", "campaignId", "content", "conversationId", "createdAt", "currentVersion", "fields", "id", "name", "overrides", "recordType", "references", "related", "ruleCheck", "sharedFrom", "sharedWith", "shieldId", "version" ],
+        "required" : [ "balanceCheck", "campaignId", "content", "conversationId", "createdAt", "currentVersion", "fields", "id", "name", "overrides", "recordType", "references", "related", "ruleCheck", "scope", "sharedFrom", "sharedWith", "shieldId", "version" ],
         "type" : "object"
       },
       "ArtifactEdit" : {
@@ -775,6 +781,19 @@
         "required" : [ "version" ],
         "type" : "object"
       },
+      "ArtifactScope" : {
+        "description" : "Where an artifact is valid from now on (contract 1.99.0)",
+        "properties" : {
+          "scope" : {
+            "description" : "campaign for the artifact's own campaign (and those it is shared with) only, system for every campaign of the account of its game system",
+            "enum" : [ "campaign", "system" ],
+            "example" : "system",
+            "type" : "string"
+          }
+        },
+        "required" : [ "scope" ],
+        "type" : "object"
+      },
       "ArtifactSharedFrom" : {
         "description" : "The campaign an artifact read from another campaign is shared from: its own (contract 1.52.0)",
         "properties" : {
@@ -830,7 +849,7 @@
         "type" : "object"
       },
       "ArtifactSummary" : {
-        "description" : "An artifact in a list (contract 1.42.0; sharedFrom from 1.53.0; shieldId from 1.57.0)",
+        "description" : "An artifact in a list (contract 1.42.0; sharedFrom from 1.53.0; shieldId from 1.57.0; scope from 1.99.0)",
         "properties" : {
           "createdAt" : {
             "description" : "When it was written",
@@ -854,13 +873,19 @@
             "pattern" : "^[a-z][a-z0-9_]{0,31}$",
             "type" : "string"
           },
+          "scope" : {
+            "description" : "Where it is valid, as the artifact's scope says (contract 1.99.0): campaign or system; for one of another campaign (sharedFrom set), the artifact's own scope",
+            "enum" : [ "campaign", "system" ],
+            "example" : "campaign",
+            "type" : "string"
+          },
           "sharedFrom" : {
             "anyOf" : [ {
               "$ref" : "#/components/schemas/ArtifactSharedFrom"
             }, {
               "type" : "null"
             } ],
-            "description" : "Set for an artifact of another of the account's campaigns shared into the listed one (contract 1.53.0): its own campaign, where alone it is changed. getArtifact answers it read-only from the listed campaign. Null for the listed campaign's own artifacts"
+            "description" : "Set for an artifact of another of the account's campaigns shared into the listed one (contract 1.53.0), or valid for its whole system (contract 1.99.0): its own campaign, where alone it is changed. getArtifact answers it read-only from the listed campaign. Null for the listed campaign's own artifacts"
           },
           "shieldId" : {
             "description" : "The Shield of its campaign holding it, a note's (contract 1.57.0); null for an artifact no Shield holds and for one shared into the listed campaign",
@@ -875,7 +900,7 @@
             "type" : "integer"
           }
         },
-        "required" : [ "createdAt", "id", "name", "recordType", "sharedFrom", "shieldId", "version" ],
+        "required" : [ "createdAt", "id", "name", "recordType", "scope", "sharedFrom", "shieldId", "version" ],
         "type" : "object"
       },
       "ArtifactTypeCount" : {
@@ -1363,7 +1388,7 @@
             }, {
               "type" : "null"
             } ],
-            "description" : "For an artifact shared into the campaign, its own campaign; null otherwise"
+            "description" : "For an artifact shared into the campaign, or (contract 1.99.0) another campaign's whose scope is system, its own campaign; null otherwise"
           },
           "tier" : {
             "description" : "A record's tier in the campaign's scope; null for an artifact",
@@ -1644,7 +1669,7 @@
             "type" : "string"
           },
           "shared" : {
-            "description" : "Whether it is shared with at least one other campaign of the account (contract 1.53.0), as the artifact's sharedWith lists them; deleting it takes it out of those campaigns too",
+            "description" : "Whether it is shared with at least one other campaign of the account (contract 1.53.0), as the artifact's sharedWith lists them, or (contract 1.99.0) its scope is system and its system has another campaign; deleting it takes it out of those campaigns too",
             "type" : "boolean"
           }
         },
@@ -2756,6 +2781,12 @@
           "ruleCheckId" : {
             "description" : "A check of this rule's text made before the save (contract 1.65.0, createUnsavedRuleCheck): for a rule, it becomes the new artifact's ruleCheck, linked at version 1, when it is an unlinked check of the account in the same campaign, pending or ended. Any other id (another account's, another campaign's, linked already, unknown or malformed) is ignored, never refused. Absent or null for none",
             "format" : "uuid",
+            "type" : [ "string", "null" ]
+          },
+          "scope" : {
+            "description" : "Where the new artifact is valid (contract 1.99.0): campaign for its campaign only, system for every campaign of the account of its game system, those created later included, as setArtifactScope sets it. Absent or null is campaign; any other value is request.invalid (400) with params.field scope, and nothing is stored",
+            "enum" : [ "campaign", "system" ],
+            "example" : "campaign",
             "type" : [ "string", "null" ]
           }
         },
@@ -4657,6 +4688,12 @@
             "description" : "A check of this rule's text made before the save (contract 1.65.0, createUnsavedRuleCheck): for a rule, it becomes the new artifact's ruleCheck, linked at version 1, when it is an unlinked check of the account in the same campaign, pending or ended. Any other id (another account's, another campaign's, linked already, unknown or malformed) is ignored, never refused. Absent or null for none",
             "format" : "uuid",
             "type" : [ "string", "null" ]
+          },
+          "scope" : {
+            "description" : "Where the new artifact is valid (contract 1.99.0): campaign for its campaign only, system for every campaign of the account of its game system, those created later included, as setArtifactScope sets it. Absent or null is campaign; any other value is request.invalid (400) with params.field scope, and nothing is stored",
+            "enum" : [ "campaign", "system" ],
+            "example" : "campaign",
+            "type" : [ "string", "null" ]
           }
         },
         "required" : [ "name", "recordType" ],
@@ -5824,7 +5861,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.98.0"
+    "version" : "1.99.0"
   },
   "openapi" : "3.1.0",
   "paths" : {
@@ -8053,7 +8090,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "One of the account's campaigns' artifacts (contract 1.42.0), newest first, of one record type when recordType is given. A page starts after a cursor or at an offset (a numbered page), and names the total of the list and the record types in use in the whole campaign with their counts. From contract 1.53.0 the list also holds, whatever the campaign's tiers, the live artifacts of the account's other campaigns shared into this one (sharedFrom set), in the same order, counted in total and types. request.not_found (404) for a campaign that is not the account's (unknown, another account's, malformed or being deleted); request.invalid (400) for a recordType that is not a key's text, a limit outside 1 to 50, a malformed cursor, an offset outside 0 to 100000 or a cursor together with an offset above 0; session.required (401) without a session.",
+        "summary" : "One of the account's campaigns' artifacts (contract 1.42.0), newest first, of one record type when recordType is given. A page starts after a cursor or at an offset (a numbered page), and names the total of the list and the record types in use in the whole campaign with their counts. From contract 1.53.0 the list also holds, whatever the campaign's tiers, the live artifacts of the account's other campaigns shared into this one (sharedFrom set), in the same order, counted in total and types; from contract 1.99.0 also those of its system whose scope is system, each once. request.not_found (404) for a campaign that is not the account's (unknown, another account's, malformed or being deleted); request.invalid (400) for a recordType that is not a key's text, a limit outside 1 to 50, a malformed cursor, an offset outside 0 to 100000 or a cursor together with an offset above 0; session.required (401) without a session.",
         "tags" : [ "artifacts" ]
       },
       "post" : {
@@ -8126,7 +8163,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "A new artifact of one of the account's campaigns, written by hand (contract 1.42.0; 201): its record type, name, fields and optional content become its version 1, as getArtifact answers it. A character sheet stores what was written: nothing is calculated. From contract 1.65.0 the body may name a check of the rule made before the save (ruleCheckId, linked or ignored, never refused) and a record the artifact overrides (overrides, refused as setArtifactOverride refuses it, and then nothing is stored). request.invalid (400) with params.field naming the value outside its limits (and its min and max): recordType (not a key of the campaign's system's record types, core or approved), name (1 to 200 code points after trimming), fields (at most 64), fieldName or fieldValue (with index, from 0: a name of 1 to 200, a value of 1 to 8,000, after trimming) or content (at most 20,000 after trimming); request.invalid (400) without a field for a malformed body; request.not_found (404) for a campaign that is not the account's (unknown, another account's, malformed or being deleted); nothing is stored then; session.required (401) without a session.",
+        "summary" : "A new artifact of one of the account's campaigns, written by hand (contract 1.42.0; 201): its record type, name, fields and optional content become its version 1, as getArtifact answers it. A character sheet stores what was written: nothing is calculated. From contract 1.65.0 the body may name a check of the rule made before the save (ruleCheckId, linked or ignored, never refused) and a record the artifact overrides (overrides, refused as setArtifactOverride refuses it, and then nothing is stored). From contract 1.99.0 the body may give its scope (scope, campaign when absent; any other value than campaign or system is request.invalid (400) naming it). request.invalid (400) with params.field naming the value outside its limits (and its min and max): recordType (not a key of the campaign's system's record types, core or approved), name (1 to 200 code points after trimming), fields (at most 64), fieldName or fieldValue (with index, from 0: a name of 1 to 200, a value of 1 to 8,000, after trimming) or content (at most 20,000 after trimming); request.invalid (400) without a field for a malformed body; request.not_found (404) for a campaign that is not the account's (unknown, another account's, malformed or being deleted); nothing is stored then; session.required (401) without a session.",
         "tags" : [ "artifacts" ]
       }
     },
@@ -8382,7 +8419,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "One artifact of one of the account's campaigns with its newest version (contract 1.42.0). From contract 1.52.0 also, read-only, a live artifact of another of the account's campaigns shared into this one (sharedFrom set), whatever this campaign's tiers. request.not_found (404) for a campaign that is not the account's, and for an artifact that is not this campaign's nor shared into it (unknown, another account's, another campaign's, deleting or malformed); none is told apart; session.required (401) without a session.",
+        "summary" : "One artifact of one of the account's campaigns with its newest version (contract 1.42.0). From contract 1.52.0 also, read-only, a live artifact of another of the account's campaigns shared into this one (sharedFrom set), whatever this campaign's tiers; from contract 1.99.0 also one of this campaign's system whose scope is system. request.not_found (404) for a campaign that is not the account's, and for an artifact that is not this campaign's nor shared into it (unknown, another account's, another campaign's, deleting or malformed); none is told apart; session.required (401) without a session.",
         "tags" : [ "artifacts" ]
       },
       "patch" : {
@@ -9038,6 +9075,90 @@
         "tags" : [ "artifacts" ]
       }
     },
+    "/api/v1/campaigns/{campaignId}/artifacts/{artifactId}/scope" : {
+      "put" : {
+        "operationId" : "setArtifactScope",
+        "parameters" : [ {
+          "description" : "The session token",
+          "in" : "header",
+          "name" : "X-Session-Token",
+          "schema" : {
+            "type" : "string"
+          }
+        }, {
+          "description" : "The campaign's id",
+          "in" : "path",
+          "name" : "campaignId",
+          "required" : true,
+          "schema" : {
+            "format" : "uuid",
+            "type" : "string"
+          }
+        }, {
+          "description" : "The artifact's id",
+          "in" : "path",
+          "name" : "artifactId",
+          "required" : true,
+          "schema" : {
+            "format" : "uuid",
+            "type" : "string"
+          }
+        } ],
+        "requestBody" : {
+          "content" : {
+            "application/json" : {
+              "schema" : {
+                "$ref" : "#/components/schemas/ArtifactScope"
+              }
+            }
+          },
+          "required" : true
+        },
+        "responses" : {
+          "200" : {
+            "content" : {
+              "application/json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Artifact"
+                }
+              }
+            },
+            "description" : "OK"
+          },
+          "429" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "limit.request_rate: too many requests from this account or this visitor's address (contract 1.80.0). params.limit is request_rate, params.retryAfterSeconds and Retry-After say when to try again; the answer does not say which of the two counts was passed",
+            "headers" : {
+              "Retry-After" : {
+                "description" : "Whole seconds to wait before trying again; the same as params.retryAfterSeconds",
+                "schema" : {
+                  "format" : "int32",
+                  "type" : "integer"
+                }
+              }
+            }
+          },
+          "default" : {
+            "content" : {
+              "application/problem+json" : {
+                "schema" : {
+                  "$ref" : "#/components/schemas/Problem"
+                }
+              }
+            },
+            "description" : "Any error"
+          }
+        },
+        "summary" : "The GM makes one of the account's campaigns' artifacts valid for its whole game system, or for its campaign only (contract 1.99.0), answering the artifact as getArtifact does, with its scope. With system, from the next question, every other campaign of the account of the artifact's system, those created later included, reads it exactly as one shared with it (setArtifactSharing): a source of the system tier while that tier is on, cited under that tier, in its lists and opened read-only there. It stays one artifact, with no new version; in its own campaign nothing changes. sharedWith is kept as it is: back to campaign, the artifact is shared with the same campaigns as before, and in any other a reference stored there reads as removed. Setting the scope it has changes nothing. request.invalid (400) with params.field scope for any other value or none, and without a field for a malformed body; request.not_found (404) for a campaign that is not the account's, and for an artifact that is not this campaign's (unknown, another account's, another campaign's or malformed); none is told apart; request.not_found (404) too from any campaign but the artifact's own; nothing changes then; session.required (401) without a session.",
+        "tags" : [ "artifacts" ]
+      }
+    },
     "/api/v1/campaigns/{campaignId}/artifacts/{artifactId}/sharing" : {
       "put" : {
         "operationId" : "setArtifactSharing",
@@ -9118,7 +9239,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "The GM shares one of the account's campaigns' artifacts with exactly these other campaigns of its system (contract 1.52.0), answering the artifact as getArtifact does, with sharedWith. It stays one artifact: an edit shows everywhere. From the next question, in each campaign it is shared with, it is a source of the system tier while that tier is on, cited under that tier, and it opens read-only there; its override and relations apply in its own campaign only. A campaign it no longer names stops at once: a reference stored there reads as removed. artifact.share_target (400) when any id is not another of the account's campaigns of the artifact's system (its own campaign, another system's, another account's, one being deleted, unknown or malformed); request.invalid (400) for a malformed body or more than 200 ids; nothing is stored then; request.not_found (404) for a campaign that is not the account's, and for an artifact that is not this campaign's (unknown, another account's, another campaign's or malformed); none is told apart; request.not_found (404) too from any campaign but the artifact's own; session.required (401) without a session.",
+        "summary" : "The GM shares one of the account's campaigns' artifacts with exactly these other campaigns of its system (contract 1.52.0), answering the artifact as getArtifact does, with sharedWith. It stays one artifact: an edit shows everywhere. From the next question, in each campaign it is shared with, it is a source of the system tier while that tier is on, cited under that tier, and it opens read-only there; its override and relations apply in its own campaign only. A campaign it no longer names stops at once: a reference stored there reads as removed (unless the artifact's scope is system, contract 1.99.0, which this route does not change). artifact.share_target (400) when any id is not another of the account's campaigns of the artifact's system (its own campaign, another system's, another account's, one being deleted, unknown or malformed); request.invalid (400) for a malformed body or more than 200 ids; nothing is stored then; request.not_found (404) for a campaign that is not the account's, and for an artifact that is not this campaign's (unknown, another account's, another campaign's or malformed); none is told apart; request.not_found (404) too from any campaign but the artifact's own; session.required (401) without a session.",
         "tags" : [ "artifacts" ]
       }
     },
@@ -9391,7 +9512,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "One version of one of the account's campaigns' artifacts, by its number (contract 1.44.0), as a reference that cited it opens it; currentVersion names the newest. From contract 1.52.0 also, read-only, a version of a live artifact shared into this campaign. request.not_found (404) for a campaign that is not the account's, and for an artifact that is not this campaign's (unknown, another account's, another campaign's or malformed); none is told apart; request.not_found (404) too for a number the artifact does not have, or a malformed one; session.required (401) without a session.",
+        "summary" : "One version of one of the account's campaigns' artifacts, by its number (contract 1.44.0), as a reference that cited it opens it; currentVersion names the newest. From contract 1.52.0 also, read-only, a version of a live artifact shared into this campaign; from contract 1.99.0 also of one of its system whose scope is system. request.not_found (404) for a campaign that is not the account's, and for an artifact that is not this campaign's (unknown, another account's, another campaign's or malformed); none is told apart; request.not_found (404) too for a number the artifact does not have, or a malformed one; session.required (401) without a session.",
         "tags" : [ "artifacts" ]
       }
     },
@@ -9892,7 +10013,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "The item encyclopedia of one of the account's campaigns (contract 1.62.0): every entry of the record type item its scope (its stored settings) holds, as answers see them, in one list alphabetical by name (ties by id), a page at a time with the total. The live extracted item records of every allowed source, each with its tier, material and first page (a switched-off tier or material lists none); the campaign's live item artifacts while its campaign tier is on; and the live item artifacts shared into it while its system tier is on, each naming its own campaign. A system record an artifact of the campaign overrides is not listed by itself: that artifact's entry names it in overrides. Model knowledge is never an entry. q keeps the entries whose name contains it, case and accents ignored. request.not_found (404) for a campaign that is not the account's (unknown, another account's, malformed or being deleted); request.invalid (400) for a q over 200 characters, a limit outside 1 to 50 or an offset outside 0 to 100000; session.required (401) without a session.",
+        "summary" : "The item encyclopedia of one of the account's campaigns (contract 1.62.0): every entry of the record type item its scope (its stored settings) holds, as answers see them, in one list alphabetical by name (ties by id), a page at a time with the total. The live extracted item records of every allowed source, each with its tier, material and first page (a switched-off tier or material lists none); the campaign's live item artifacts while its campaign tier is on; and the live item artifacts shared into it (from contract 1.99.0 also those of its system whose scope is system) while its system tier is on, each naming its own campaign. A system record an artifact of the campaign overrides is not listed by itself: that artifact's entry names it in overrides. Model knowledge is never an entry. q keeps the entries whose name contains it, case and accents ignored. request.not_found (404) for a campaign that is not the account's (unknown, another account's, malformed or being deleted); request.invalid (400) for a q over 200 characters, a limit outside 1 to 50 or an offset outside 0 to 100000; session.required (401) without a session.",
         "tags" : [ "artifacts" ]
       }
     },
@@ -16919,7 +17040,7 @@
             "description" : "Any error"
           }
         },
-        "summary" : "Saves a draft as an artifact of its conversation's campaign (contract 1.48.0; 201). Only a draft that is done and neither stopped nor silent is offered. In one transaction the artifact's version 1 is written (its name, record type and content, with no fields), with its index job, its conversation and the draft's source references copied by value, and the turn's saving reads saved from then on; one draft makes at most one artifact. The turn's events are unchanged. request.invalid (400) with params.field naming the value outside its limits: recordType (not a key of the campaign's system's record types, core or approved, or absent), name (1 to 200 code points after trimming) or content (at most 20,000 after trimming); request.invalid (400) without a field for a malformed body; conversation.turn_not_saveable (409) for a turn that is not offered for saving (an answer, or a draft still running, stopped, failed or silent); conversation.turn_saved (409) for a draft saved already (as from another tab); request.not_found (404) for a turn that is not the account's (unknown, another account's or malformed) or of a conversation being deleted; nothing is stored then. From contract 1.65.0 the body may name a check of the rule made before the save (ruleCheckId, linked or ignored, never refused) and a record the artifact overrides (overrides, refused as setArtifactOverride refuses it: artifact.override_target (400) or artifact.override_taken (409), and then nothing is stored). From contract 1.67.0 it may name a balance check of the draft made before the save (balanceCheckId, linked when it is of the saved type and text, else ignored, never refused). session.required (401) without a session.",
+        "summary" : "Saves a draft as an artifact of its conversation's campaign (contract 1.48.0; 201). Only a draft that is done and neither stopped nor silent is offered. In one transaction the artifact's version 1 is written (its name, record type and content, with no fields), with its index job, its conversation and the draft's source references copied by value, and the turn's saving reads saved from then on; one draft makes at most one artifact. The turn's events are unchanged. request.invalid (400) with params.field naming the value outside its limits: recordType (not a key of the campaign's system's record types, core or approved, or absent), name (1 to 200 code points after trimming) or content (at most 20,000 after trimming); request.invalid (400) without a field for a malformed body; conversation.turn_not_saveable (409) for a turn that is not offered for saving (an answer, or a draft still running, stopped, failed or silent); conversation.turn_saved (409) for a draft saved already (as from another tab); request.not_found (404) for a turn that is not the account's (unknown, another account's or malformed) or of a conversation being deleted; nothing is stored then. From contract 1.65.0 the body may name a check of the rule made before the save (ruleCheckId, linked or ignored, never refused) and a record the artifact overrides (overrides, refused as setArtifactOverride refuses it: artifact.override_target (400) or artifact.override_taken (409), and then nothing is stored). From contract 1.67.0 it may name a balance check of the draft made before the save (balanceCheckId, linked when it is of the saved type and text, else ignored, never refused). From contract 1.99.0 it may give the artifact's scope (scope, campaign when absent; any other value than campaign or system is request.invalid (400) naming it). session.required (401) without a session.",
         "tags" : [ "artifacts" ]
       }
     },

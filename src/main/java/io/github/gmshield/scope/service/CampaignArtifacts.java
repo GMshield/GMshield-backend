@@ -15,7 +15,9 @@ import java.util.UUID;
  *
  * <p>Story 5.6 part A: an artifact can be shared with the owner's other campaigns of its system. {@link #shared} and
  * {@link #readShared} answer the live artifacts shared into a campaign, kept apart from {@link #ids}, {@link #live} and
- * {@link #read}, which stay the campaign's own artifacts (overrides and relations read those only).
+ * {@link #read}, which stay the campaign's own artifacts (overrides and relations read those only). From contract
+ * 1.99.0 an artifact can be valid for its whole system instead: {@link #shared} and {@link #readShared} answer it in
+ * every other readable campaign of that system, as if it were shared with each, and nothing here tells the two apart.
  */
 public interface CampaignArtifacts {
 
@@ -41,8 +43,8 @@ public interface CampaignArtifacts {
     List<Artifact> read(UUID campaignId, Collection<UUID> ids);
 
     /**
-     * The ids of the owner's live artifacts shared into the campaign {@code campaignId} (Story 5.6 part A): each of
-     * another campaign of the owner that is still readable (archived or not, never one being deleted); none for an
+     * The ids of the owner's live artifacts shared into the campaign {@code campaignId} (Story 5.6 part A), or valid
+     * for its whole system (contract 1.99.0): each of another campaign of the owner that is still readable (archived or not, never one being deleted); none for an
      * unknown campaign or another owner's.
      */
     Set<UUID> shared(UUID campaignId);

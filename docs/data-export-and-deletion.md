@@ -115,7 +115,7 @@ LGPD's right to erasure: no grace period, no undo, no mail.
   owner, every step safe to repeat). It prepares again (waiting for the claims of what it cancelled, and while another
   deletion of the owner is still in its pass here); then every handler removes all of the owner's rows of its module
   by JPQL bulk statements that name the owner (`shared.service.OwnedRows`, each module's own `*OwnerRows` store, a
-  row's children first): `artifacts` (index rows and removals, copied references, shares, versions),
+  row's children first): `artifacts` (index rows and removals, copied references, shares, system scopes, versions),
   `conversations` (rule and balance checks, turns with their parts, searches, conversations, each with its running
   summary, which is a column of its row), `exports` (the export's
   file, then its row), `jobs` (every job but the account's index removal, with their outputs' rows), `knowledge`

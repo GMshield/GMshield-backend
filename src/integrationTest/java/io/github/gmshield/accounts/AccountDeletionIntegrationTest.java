@@ -173,6 +173,8 @@ class AccountDeletionIntegrationTest {
         UUID otherCampaign = as(a.id(), () -> library.createCampaign(system, "Mesa de quinta")).orElseThrow().id();
         as(a.id(), () -> artifacts.share(campaign, artifact, List.of(otherCampaign))).orElseThrow();
         assertThat(count("artifact_share", a.id())).isOne();
+        as(a.id(), () -> artifacts.setSystemWide(campaign, artifact, true)).orElseThrow();
+        assertThat(count("artifact_system_scope", a.id())).isOne();
         UUID export = as(a.id(), () -> exports.request(Language.PT_BR)).id();
         assertThat(exports.run(a.id(), export)).isTrue();
         jdbc.sql("insert into model_call_usage (call_id, owner_id, job_id, provider, model, tier, input_tokens,"

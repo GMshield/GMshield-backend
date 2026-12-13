@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
@@ -152,6 +153,15 @@ import org.springframework.web.bind.annotation.RestController;
  * ({@code no-store}). A saved draft's body ({@link DraftSaveController}) may name it ({@code balanceCheckId}), which
  * becomes the new artifact's {@code balanceCheck} when it is an unlinked check of the account in the same campaign, of
  * the saved type and text; any other id is ignored. A new artifact's body written by hand does not take it.
+ *
+ * <p>Contract 1.99.0: every artifact answer and list row carries {@code scope}, {@code campaign} or {@code system}. A
+ * {@code PUT} on {@code .../scope} sets it, from the next question, with no new version and no index job; a new
+ * artifact's body (and a saved draft's, {@link DraftSaveController}) may name it, {@code campaign} when it does not. An
+ * artifact of the {@code system} scope is read in every other campaign of the account of its system, those created later
+ * included, exactly as one shared into it ({@code sharedFrom} set); {@code sharedWith} still lists the sharing's
+ * campaigns only, which a change of scope keeps. Any other value is {@code request.invalid} (400) with
+ * {@code params.field} {@code scope}; from any campaign but the artifact's own the route is
+ * {@code request.not_found} (404).
  */
 @RestController
 @Tag(name = "artifacts")
@@ -170,6 +180,8 @@ class ArtifactController {
     static final String RELATION = RELATIONS + "/{recordId}";
     static final String RELATION_TARGETS = ARTIFACT + "/relation-targets";
     static final String SHARING = ARTIFACT + "/sharing";
+    /** Contract 1.99.0: an artifact's scope, its campaign or its whole system. */
+    static final String SCOPE = ARTIFACT + "/scope";
     /** Story 6.2 part B: the Shield holding a note. */
     static final String SHIELD = ARTIFACT + "/shield";
     /** Story 7.2: the campaign's item encyclopedia. */
@@ -211,6 +223,16 @@ class ArtifactController {
     static final String OVERRIDES = "A record the new artifact overrides (contract 1.65.0), marked in the same"
             + " transaction as setArtifactOverride marks it: artifact.override_target (400) or artifact.override_taken"
             + " (409) refuses the whole save, and nothing is stored. Absent or null for none";
+    /** Contract 1.99.0: the two scopes of an artifact, as the contract names them. */
+    static final String CAMPAIGN_SCOPE = "campaign";
+    static final String SYSTEM_SCOPE = "system";
+    /** The problem's {@code field} for the scope. */
+    private static final String SCOPE_FIELD = "scope";
+    /** Contract 1.99.0: the save body's scope. */
+    static final String NEW_SCOPE = "Where the new artifact is valid (contract 1.99.0): campaign for its campaign only,"
+            + " system for every campaign of the account of its game system, those created later included, as"
+            + " setArtifactScope sets it. Absent or null is campaign; any other value is request.invalid (400) with"
+            + " params.field scope, and nothing is stored";
     private static final String SESSION_SUMMARY = " session.required (401) without a session.";
     private static final String ID_EXAMPLE = "0190a0b0-0000-7000-8000-000000000030";
     private static final String LIMITS = " request.invalid (400) with params.field naming the value outside its limits"
@@ -495,11 +517,11 @@ class ArtifactController {
 
     @Schema(name = "Artifact", requiredProperties = {"id", "campaignId", "recordType", "name", "fields", "content",
         "version", "currentVersion", "createdAt", "conversationId", "references", "overrides", "related", "sharedWith",
-        "sharedFrom", "shieldId", "ruleCheck", "balanceCheck"},
+        "sharedFrom", "shieldId", "ruleCheck", "balanceCheck", "scope"},
             description = "An artifact with its newest version, or one of its versions when asked by number (contract"
             + " 1.42.0; currentVersion and versions from 1.44.0; conversationId and references from 1.48.0; overrides"
             + " from 1.50.0; related from 1.51.0; sharedWith and sharedFrom from 1.52.0; shieldId from 1.57.0;"
-            + " ruleCheck from 1.64.0; balanceCheck from 1.66.0)")
+            + " ruleCheck from 1.64.0; balanceCheck from 1.66.0; scope from 1.99.0)")
     record ArtifactView(
             @Schema(description = "The artifact's id", format = "uuid", example = ID_EXAMPLE) String id,
             @Schema(description = "Its campaign's id", format = "uuid", example = "0190a0b0-0000-7000-8000-000000000002")
@@ -541,9 +563,11 @@ class ArtifactController {
             @ArraySchema(arraySchema = @Schema(description = "The account's other campaigns of the same system the"
                     + " artifact is shared with (contract 1.52.0), by name: in each, from the next question, it is a"
                     + " source of the system tier, cited under that tier. A campaign being deleted is left out. Not"
-                    + " versioned. Empty for none, and in a read from another campaign (sharedFrom set)"),
+                    + " versioned. Empty for none, and in a read from another campaign (sharedFrom set). Only the"
+                    + " campaigns setArtifactSharing named: scope system adds none here, and takes none away"),
                     schema = @Schema(implementation = SharedWithView.class)) List<SharedWithView> sharedWith,
-            @Schema(description = "Set when the artifact is read from a campaign it is shared into (contract 1.52.0):"
+            @Schema(description = "Set when the artifact is read from a campaign it is shared into (contract 1.52.0),"
+                    + " or from another campaign of its system when its scope is system (contract 1.99.0):"
                     + " its own campaign, where alone it is changed. Such a read is read-only: it has no overrides, no"
                     + " related, no sharedWith and a null conversationId, and every other artifact route answers"
                     + " request.not_found there. Null in its own campaign",
@@ -561,7 +585,12 @@ class ArtifactController {
                     + " newest check. Null for none, for a type the check is not offered for (only item, spell,"
                     + " creature and approved types), and in a read from another campaign (sharedFrom set)",
                     types = {"object", "null"}, implementation = BalanceCheckView.class)
-            BalanceCheckView balanceCheck) {
+            BalanceCheckView balanceCheck,
+            @Schema(description = "Where the artifact is valid (contract 1.99.0): campaign for its own campaign (and"
+                    + " those in sharedWith) only, system for every campaign of the account of its game system, those"
+                    + " created later included: each other one reads it as one shared into it. Not versioned. In a read"
+                    + " from another campaign (sharedFrom set) it is the artifact's own scope",
+                    allowableValues = {CAMPAIGN_SCOPE, SYSTEM_SCOPE}, example = CAMPAIGN_SCOPE) String scope) {
 
         static ArtifactView of(Artifacts.Artifact artifact) {
             return new ArtifactView(artifact.id().toString(), artifact.campaignId().toString(), artifact.recordType(),
@@ -575,13 +604,14 @@ class ArtifactController {
                     artifact.sharedWith().stream().map(SharedWithView::of).toList(),
                     SharedFromView.of(artifact.sharedFrom()),
                     artifact.shieldId() == null ? null : artifact.shieldId().toString(),
-                    RuleCheckView.of(artifact.ruleCheck()), BalanceCheckView.of(artifact.balanceCheck()));
+                    RuleCheckView.of(artifact.ruleCheck()), BalanceCheckView.of(artifact.balanceCheck()),
+                    scopeOf(artifact.systemWide()));
         }
 
         @Override
         public String toString() {
             return "ArtifactView[id=" + id + ", recordType=" + recordType + ", fields=" + fields.size() + ", version="
-                    + version + ", currentVersion=" + currentVersion + "]";
+                    + version + ", currentVersion=" + currentVersion + ", scope=" + scope + "]";
         }
     }
 
@@ -652,8 +682,8 @@ class ArtifactController {
     }
 
     @Schema(name = "ArtifactSummary", requiredProperties = {"id", "recordType", "name", "version", "createdAt",
-        "sharedFrom", "shieldId"}, description = "An artifact in a list (contract 1.42.0; sharedFrom from 1.53.0;"
-            + " shieldId from 1.57.0)")
+        "sharedFrom", "shieldId", "scope"}, description = "An artifact in a list (contract 1.42.0; sharedFrom from"
+            + " 1.53.0; shieldId from 1.57.0; scope from 1.99.0)")
     record SummaryView(
             @Schema(description = "The artifact's id", format = "uuid", example = ID_EXAMPLE) String id,
             @Schema(description = "The key of its record type", pattern = "^[a-z][a-z0-9_]{0,31}$", example = "item")
@@ -663,22 +693,26 @@ class ArtifactController {
                     example = "1") int version,
             @Schema(description = "When it was written", format = "date-time") String createdAt,
             @Schema(description = "Set for an artifact of another of the account's campaigns shared into the listed"
-                    + " one (contract 1.53.0): its own campaign, where alone it is changed. getArtifact answers it"
-                    + " read-only from the listed campaign. Null for the listed campaign's own artifacts",
+                    + " one (contract 1.53.0), or valid for its whole system (contract 1.99.0): its own"
+                    + " campaign, where alone it is changed. getArtifact answers it read-only from the listed campaign. Null for the listed campaign's own artifacts",
                     types = {"object", "null"}, implementation = SharedFromView.class) SharedFromView sharedFrom,
             @Schema(description = "The Shield of its campaign holding it, a note's (contract 1.57.0); null for an"
                     + " artifact no Shield holds and for one shared into the listed campaign",
-                    types = {"string", "null"}, format = "uuid") String shieldId) {
+                    types = {"string", "null"}, format = "uuid") String shieldId,
+            @Schema(description = "Where it is valid, as the artifact's scope says (contract 1.99.0): campaign or"
+                    + " system; for one of another campaign (sharedFrom set), the artifact's own scope",
+                    allowableValues = {CAMPAIGN_SCOPE, SYSTEM_SCOPE}, example = CAMPAIGN_SCOPE) String scope) {
 
         static SummaryView of(Artifacts.Summary summary) {
             return new SummaryView(summary.id().toString(), summary.recordType(), summary.name(), summary.version(),
                     summary.createdAt().toString(), SharedFromView.of(summary.sharedFrom()),
-                    summary.shieldId() == null ? null : summary.shieldId().toString());
+                    summary.shieldId() == null ? null : summary.shieldId().toString(), scopeOf(summary.systemWide()));
         }
 
         @Override
         public String toString() {
-            return "SummaryView[id=" + id + ", recordType=" + recordType + ", shared=" + (sharedFrom != null) + "]";
+            return "SummaryView[id=" + id + ", recordType=" + recordType + ", shared=" + (sharedFrom != null)
+                    + ", scope=" + scope + "]";
         }
     }
 
@@ -731,7 +765,9 @@ class ArtifactController {
                     + " or blank for none", types = {"string", "null"}, maxLength = 20000,
                     example = "Forjada nas montanhas do norte.") String content,
             @Schema(description = RULE_CHECK_ID, types = {"string", "null"}, format = "uuid") String ruleCheckId,
-            @Schema(description = OVERRIDES, types = {"string", "null"}, format = "uuid") String overrides) {
+            @Schema(description = OVERRIDES, types = {"string", "null"}, format = "uuid") String overrides,
+            @Schema(description = NEW_SCOPE, types = {"string", "null"},
+                    allowableValues = {CAMPAIGN_SCOPE, SYSTEM_SCOPE}, example = CAMPAIGN_SCOPE) String scope) {
 
         @Override
         public String toString() {
@@ -739,9 +775,9 @@ class ArtifactController {
                     + ", ruleCheck=" + (ruleCheckId != null) + ", overrides=" + (overrides != null) + "]";
         }
 
-        /** What the save names besides (Story 7.5 part B). */
+        /** What the save names besides (Story 7.5 part B), or {@code request.invalid} for a scope that is none. */
         Artifacts.AtSave atSave() {
-            return atSaveOf(ruleCheckId, overrides, null);
+            return atSaveOf(ruleCheckId, overrides, null, scope);
         }
 
         /** What the GM wrote, or {@code request.invalid} for a body without a type, a name or fields. */
@@ -782,17 +818,35 @@ class ArtifactController {
 
         /** What the GM wrote, as a new artifact's body says it. */
         Artifacts.Written written() {
-            return new NewArtifact(recordType, name, fields, content, null, null).written();
+            return new NewArtifact(recordType, name, fields, content, null, null, null).written();
         }
     }
 
     /**
      * What a save names besides (Story 7.5 part B; Story 7.6 part B: a draft's balance check, null for the hand-written
-     * form): a malformed check id is ignored, a malformed record refused.
+     * form): a malformed check id is ignored, a malformed record refused, and (contract 1.99.0) a scope that is neither
+     * {@value #CAMPAIGN_SCOPE} nor {@value #SYSTEM_SCOPE} is {@code request.invalid}, an absent one its campaign.
      */
-    static Artifacts.AtSave atSaveOf(String ruleCheckId, String overrides, String balanceCheckId) {
+    static Artifacts.AtSave atSaveOf(String ruleCheckId, String overrides, String balanceCheckId, String scope) {
         return new Artifacts.AtSave(parse(ruleCheckId).orElse(null), overrides != null,
-                parse(overrides).orElse(null), parse(balanceCheckId).orElse(null));
+                parse(overrides).orElse(null), parse(balanceCheckId).orElse(null),
+                scope != null && systemWide(scope));
+    }
+
+    /** The contract's name of an artifact's scope (contract 1.99.0). */
+    private static String scopeOf(boolean systemWide) {
+        return systemWide ? SYSTEM_SCOPE : CAMPAIGN_SCOPE;
+    }
+
+    /**
+     * Whether a body's scope is the whole system (contract 1.99.0); {@code request.invalid} naming the field for any
+     * value but the two, null included.
+     */
+    private static boolean systemWide(String scope) {
+        if (!SYSTEM_SCOPE.equals(scope) && !CAMPAIGN_SCOPE.equals(scope)) {
+            throw new ApiException(ApiProblem.forStatus(400).withParams(Map.of("field", SCOPE_FIELD)));
+        }
+        return SYSTEM_SCOPE.equals(scope);
     }
 
     @Schema(name = "NewBalanceCheck", requiredProperties = {"name", "recordType", "fields"},
@@ -867,7 +921,9 @@ class ArtifactController {
             + " as getArtifact answers it. A character sheet stores what was written: nothing is calculated. From"
             + " contract 1.65.0 the body may name a check of the rule made before the save (ruleCheckId, linked or"
             + " ignored, never refused) and a record the artifact overrides (overrides, refused as setArtifactOverride"
-            + " refuses it, and then nothing is stored)." + LIMITS + " request.not_found (404) for a campaign that is not the account's (unknown, another account's,"
+            + " refuses it, and then nothing is stored). From contract 1.99.0 the body may give its scope (scope,"
+            + " campaign when absent; any other value than campaign or system is request.invalid (400) naming it)."
+            + LIMITS + " request.not_found (404) for a campaign that is not the account's (unknown, another account's,"
             + " malformed or being deleted); nothing is stored then;" + SESSION_SUMMARY,
             parameters = @Parameter(name = SESSION, in = ParameterIn.HEADER, description = "The session token",
                     schema = @Schema(type = "string")))
@@ -891,7 +947,8 @@ class ArtifactController {
             + " offset (a numbered page), and names the total of the list and the record types in use in the whole"
             + " campaign with their counts. From contract 1.53.0 the list also holds, whatever the campaign's tiers, the"
             + " live artifacts of the account's other campaigns shared into this one (sharedFrom set), in the same"
-            + " order, counted in total and types. request.not_found (404) for a campaign that is not the account's (unknown,"
+            + " order, counted in total and types; from contract 1.99.0 also those of its system whose scope is system,"
+            + " each once. request.not_found (404) for a campaign that is not the account's (unknown,"
             + " another account's, malformed or being deleted); request.invalid (400) for a recordType that is not a"
             + " key's text, a limit outside 1 to 50, a malformed cursor, an offset outside 0 to 100000 or a cursor"
             + " together with an offset above 0;" + SESSION_SUMMARY,
@@ -935,7 +992,8 @@ class ArtifactController {
     @GetMapping(path = ARTIFACT, produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "getArtifact", summary = "One artifact of one of the account's campaigns with its newest"
             + " version (contract 1.42.0). From contract 1.52.0 also, read-only, a live artifact of another of the"
-            + " account's campaigns shared into this one (sharedFrom set), whatever this campaign's tiers."
+            + " account's campaigns shared into this one (sharedFrom set), whatever this campaign's tiers; from"
+            + " contract 1.99.0 also one of this campaign's system whose scope is system."
             + " request.not_found (404) for a campaign that is not the account's, and for an artifact that is not this"
             + " campaign's nor shared into it (unknown, another account's, another campaign's, deleting or malformed);"
             + " none is told apart;" + SESSION_SUMMARY,
@@ -1040,7 +1098,8 @@ class ArtifactController {
     @GetMapping(path = VERSION, produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "getArtifactVersion", summary = "One version of one of the account's campaigns' artifacts,"
             + " by its number (contract 1.44.0), as a reference that cited it opens it; currentVersion names the newest."
-            + " From contract 1.52.0 also, read-only, a version of a live artifact shared into this campaign."
+            + " From contract 1.52.0 also, read-only, a version of a live artifact shared into this campaign; from"
+            + " contract 1.99.0 also of one of its system whose scope is system."
             + NOT_FOUND + " request.not_found (404) too for a number the artifact does not have, or a malformed one;"
             + SESSION_SUMMARY,
             parameters = @Parameter(name = SESSION, in = ParameterIn.HEADER, description = "The session token",
@@ -1640,7 +1699,8 @@ class ArtifactController {
                     types = {"string", "null"}, example = "Livro do Jogador") String materialName,
             @Schema(description = "A record's first page in its material; null for an artifact",
                     types = {"integer", "null"}, format = "int32", minimum = "1", example = "150") Integer page,
-            @Schema(description = "For an artifact shared into the campaign, its own campaign; null otherwise",
+            @Schema(description = "For an artifact shared into the campaign, or (contract 1.99.0) another campaign's"
+                    + " whose scope is system, its own campaign; null otherwise",
                     types = {"object", "null"}, implementation = SharedFromView.class) SharedFromView sharedFrom,
             @Schema(description = "For an artifact of the campaign that overrides a system record of its scope, that"
                     + " record (not listed by itself); null otherwise", types = {"object", "null"},
@@ -1674,9 +1734,9 @@ class ArtifactController {
             + " answers see them, in one list alphabetical by name (ties by id), a page at a time with the total. The"
             + " live extracted item records of every allowed source, each with its tier, material and first page (a"
             + " switched-off tier or material lists none); the campaign's live item artifacts while its campaign tier"
-            + " is on; and the live item artifacts shared into it while its system tier is on, each naming its own"
-            + " campaign. A system record an artifact of the campaign overrides is not listed by itself: that"
-            + " artifact's entry names it in overrides. Model knowledge is never an entry. q keeps the entries whose"
+            + " is on; and the live item artifacts shared into it (from contract 1.99.0 also those of its system whose"
+            + " scope is system) while its system tier is on, each naming its own campaign. A system record"
+            + " an artifact of the campaign overrides is not listed by itself: that artifact's entry names it in overrides. Model knowledge is never an entry. q keeps the entries whose"
             + " name contains it, case and accents ignored. request.not_found (404) for a campaign that is not the"
             + " account's (unknown, another account's, malformed or being deleted); request.invalid (400) for a q"
             + " over 200 characters, a limit outside 1 to 50 or an offset outside 0 to 100000;" + SESSION_SUMMARY,
@@ -1726,7 +1786,8 @@ class ArtifactController {
             + " getArtifact does, with sharedWith. It stays one artifact: an edit shows everywhere. From the next"
             + " question, in each campaign it is shared with, it is a source of the system tier while that tier is on,"
             + " cited under that tier, and it opens read-only there; its override and relations apply in its own"
-            + " campaign only. A campaign it no longer names stops at once: a reference stored there reads as removed."
+            + " campaign only. A campaign it no longer names stops at once: a reference stored there reads as removed"
+            + " (unless the artifact's scope is system, contract 1.99.0, which this route does not change)."
             + " artifact.share_target (400) when any id is not another of the account's campaigns of the artifact's"
             + " system (its own campaign, another system's, another account's, one being deleted, unknown or"
             + " malformed); request.invalid (400) for a malformed body or more than 200 ids; nothing is stored then;"
@@ -1749,6 +1810,44 @@ class ArtifactController {
         Artifacts.Artifact shared = artifacts.share(campaign, artifact, targets)
                 .orElseThrow(ArtifactController::notFound);
         return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ArtifactView.of(shared));
+    }
+
+    @Schema(name = "ArtifactScope", requiredProperties = "scope",
+            description = "Where an artifact is valid from now on (contract 1.99.0)")
+    record ScopeBody(
+            @Schema(description = "campaign for the artifact's own campaign (and those it is shared with) only, system"
+                    + " for every campaign of the account of its game system", allowableValues = {CAMPAIGN_SCOPE,
+                    SYSTEM_SCOPE}, example = SYSTEM_SCOPE) String scope) {
+    }
+
+    @PutMapping(path = SCOPE, consumes = MediaType.APPLICATION_JSON_VALUE, produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "setArtifactScope", summary = "The GM makes one of the account's campaigns' artifacts valid"
+            + " for its whole game system, or for its campaign only (contract 1.99.0), answering the artifact as"
+            + " getArtifact does, with its scope. With system, from the next question, every other campaign of the"
+            + " account of the artifact's system, those created later included, reads it exactly as one shared with it"
+            + " (setArtifactSharing): a source of the system tier while that tier is on, cited under that tier, in its"
+            + " lists and opened read-only there. It stays one artifact, with no new version; in its own campaign"
+            + " nothing changes. sharedWith is kept as it is: back to campaign, the artifact is shared with the same"
+            + " campaigns as before, and in any other a reference stored there reads as removed. Setting the scope it"
+            + " has changes nothing. request.invalid (400) with params.field scope for any other value or none, and"
+            + " without a field for a malformed body;" + NOT_FOUND + " request.not_found (404) too from any campaign"
+            + " but the artifact's own; nothing changes then;" + SESSION_SUMMARY,
+            parameters = @Parameter(name = SESSION, in = ParameterIn.HEADER, description = "The session token",
+                    schema = @Schema(type = "string")))
+    ResponseEntity<ArtifactView> setArtifactScope(
+            @Parameter(description = "The campaign's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("campaignId") String campaignId,
+            @Parameter(description = "The artifact's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("artifactId") String artifactId,
+            @RequestBody ScopeBody body) {
+        UUID campaign = parse(campaignId).orElseThrow(ArtifactController::notFound);
+        UUID artifact = parse(artifactId).orElseThrow(ArtifactController::notFound);
+        if (body == null) {
+            throw invalid();
+        }
+        Artifacts.Artifact changed = artifacts.setSystemWide(campaign, artifact, systemWide(body.scope()))
+                .orElseThrow(ArtifactController::notFound);
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(ArtifactView.of(changed));
     }
 
     @Schema(name = "NoteShield", requiredProperties = "shieldId",

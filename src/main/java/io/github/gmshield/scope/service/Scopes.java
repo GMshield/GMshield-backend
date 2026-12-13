@@ -166,7 +166,8 @@ import tools.jackson.databind.node.ObjectNode;
  *       {@link #status} counts them as a source. Its overrides apply in its own campaign only: neither side of a mark
  *       is set for a shared artifact, since the port answers the marks of the campaign's own artifacts alone.
  *       {@link #removedArtifacts} counts an artifact shared into the campaign as live, whatever the tiers, until it is
- *       unshared or deleting.</li>
+ *       unshared or deleting. An artifact valid for its whole system (contract 1.99.0) is one shared into every other
+ *       campaign of it, and the port answers it so: the scope never tells the two apart.</li>
  * </ul>
  *
  * Lines carry ids and counts, never a text, a section title or a question.
