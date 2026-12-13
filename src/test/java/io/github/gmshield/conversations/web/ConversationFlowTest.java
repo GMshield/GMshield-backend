@@ -4216,6 +4216,35 @@ class ConversationFlowTest {
     }
 
     @Test
+    void aDraftSavedWithTheSystemScopeIsReadInTheSystemsOtherCampaignsAndAnotherValueIsRefused() throws Exception {
+        Gm gm = signUp();
+        UUID turnId = doneDraft(gm, source(gm, gm.campaign(), List.of(1)));
+        String system = json(get(gm, "/api/v1/campaigns/" + gm.campaign())).path("system").path("id").asString();
+        String other = json(send(gm, "POST", "/api/v1/campaigns", "{\"name\":\"Mesa de quinta\",\"systemId\":\""
+                + system + "\"}")).path("id").asString();
+        String body = "{\"name\":\"Cripta\",\"recordType\":\"encounter\",\"scope\":%s}";
+
+        HttpResponse<String> refused = saveDraft(gm, turnId, body.formatted("\"everywhere\""));
+        assertProblem(refused, 400, "request.invalid");
+        assertThat(json(refused).path("params").path("field").asString()).isEqualTo("scope");
+        assertThat(saving(gm, turnId).path("state").asString()).isEqualTo("offered");
+
+        HttpResponse<String> saved = saveDraft(gm, turnId, body.formatted("\"system\""));
+        assertThat(saved.statusCode()).as(saved.body()).isEqualTo(201);
+        assertThat(json(saved).path("scope").asString()).isEqualTo("system");
+        assertThat(json(saved).path("references")).hasSize(1);
+        String id = json(saved).path("id").asString();
+        JsonNode there = json(get(gm, "/api/v1/campaigns/" + other + "/artifacts/" + id));
+        assertThat(there.path("scope").asString()).isEqualTo("system");
+        assertThat(there.path("sharedFrom").path("campaignId").asString()).isEqualTo(gm.campaign().toString());
+        assertThat(there.path("conversationId").isNull()).isTrue();
+
+        // Null, as no scope at all, is the campaign's.
+        UUID next = doneDraft(gm, source(gm, gm.campaign(), List.of(1)));
+        assertThat(json(saveDraft(gm, next, body.formatted("null"))).path("scope").asString()).isEqualTo("campaign");
+    }
+
+    @Test
     void aSaveOutsideItsLimitsIsRefusedOnItsFieldAndStoresNothing() throws Exception {
         Gm gm = signUp();
         UUID turnId = doneDraft(gm, source(gm, gm.campaign(), List.of(1)));

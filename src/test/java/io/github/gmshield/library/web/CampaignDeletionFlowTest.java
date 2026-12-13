@@ -10,6 +10,7 @@ import io.github.gmshield.accounts.data.InMemorySignInAttemptStore;
 import io.github.gmshield.accounts.data.SessionStore;
 import io.github.gmshield.accounts.data.SignInAttemptStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactShareStore;
+import io.github.gmshield.artifacts.data.InMemoryArtifactSystemScopeStore;
 import io.github.gmshield.audit.data.AuditStore;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
 import io.github.gmshield.conversations.data.ConversationTestStores;
@@ -144,6 +145,8 @@ class CampaignDeletionFlowTest {
     private InMemoryLibraryStore library;
     @Autowired
     private InMemoryArtifactShareStore shares;
+    @Autowired
+    private InMemoryArtifactSystemScopeStore systemScopes;
     @Autowired
     private InMemoryDeletionStore deletions;
     @Autowired
@@ -455,6 +458,33 @@ class CampaignDeletionFlowTest {
         assertThat(deletion.sweep()).isEqualTo(1);
         assertThat(shares.rows.values()).noneMatch(row -> row.artifactId().toString().equals(kael));
         assertThat(get(gm, arcoPath).statusCode()).isEqualTo(200);
+    }
+
+    /** Contract 1.99.0: an artifact of the system's scope goes with its own campaign only, and leaves nothing behind. */
+    @Test
+    void deletingACampaignThatReadsASystemWideArtifactKeepsItAndDeletingItsOwnCampaignRemovesItEverywhere()
+            throws Exception {
+        Gm gm = signUp();
+        UUID quinta = createCampaign(gm, gm.system(), "Mesa de quinta");
+        UUID domingo = createCampaign(gm, gm.system(), "Mesa de domingo");
+        String kael = artifactIn(gm, gm.campaign(), "Espada de Kael");
+        String path = "/api/v1/campaigns/" + gm.campaign() + "/artifacts/" + kael;
+        String there = "/api/v1/campaigns/" + domingo + "/artifacts/" + kael;
+        assertThat(send(gm, "PUT", path + "/scope", "{\"scope\":\"system\"}").statusCode()).isEqualTo(200);
+
+        assertThat(send(gm, "DELETE", "/api/v1/campaigns/" + quinta).statusCode()).isEqualTo(202);
+        assertNotFound(get(gm, "/api/v1/campaigns/" + quinta + "/artifacts/" + kael));
+        assertThat(deletion.sweep()).isEqualTo(1);
+        assertThat(json(get(gm, path)).path("scope").asString()).isEqualTo("system");
+        assertThat(get(gm, there).statusCode()).isEqualTo(200);
+
+        // Never from a campaign being deleted: gone from the mark on, its row with the pass.
+        assertThat(send(gm, "DELETE", "/api/v1/campaigns/" + gm.campaign()).statusCode()).isEqualTo(202);
+        assertNotFound(get(gm, there));
+        assertThat(json(get(gm, "/api/v1/campaigns/" + domingo + "/artifacts")).path("total").asLong()).isZero();
+        assertThat(systemScopes.rows).containsKey(UUID.fromString(kael));
+        assertThat(deletion.sweep()).isEqualTo(1);
+        assertThat(systemScopes.rows).doesNotContainKey(UUID.fromString(kael));
     }
 
     // --- helpers

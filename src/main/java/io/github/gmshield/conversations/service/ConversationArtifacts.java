@@ -32,7 +32,8 @@ public interface ConversationArtifacts {
     /**
      * An artifact saved from a conversation as its deletion's dialog lists it: its id, its newest version's name, its
      * record type's key, (Story 5.5 part A) whether it overrides a record and (Story 5.6 part B) whether it is shared
-     * with at least one readable campaign. {@code toString} names the id and the type only.
+     * with at least one readable campaign, or (contract 1.99.0) valid for its whole system while that has another one.
+     * {@code toString} names the id and the type only.
      */
     record SavedArtifact(UUID id, String name, String recordType, boolean overrides, boolean shared) {
 

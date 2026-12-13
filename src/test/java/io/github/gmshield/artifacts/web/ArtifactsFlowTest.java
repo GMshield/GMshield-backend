@@ -13,6 +13,7 @@ import io.github.gmshield.artifacts.data.ArtifactReferenceRow;
 import io.github.gmshield.artifacts.data.ArtifactVersionRow;
 import io.github.gmshield.artifacts.data.InMemoryArtifactReferenceStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactShareStore;
+import io.github.gmshield.artifacts.data.InMemoryArtifactSystemScopeStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactIndexStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactVersionStore;
 import io.github.gmshield.audit.data.AuditStore;
@@ -120,6 +121,12 @@ import tools.jackson.databind.json.JsonMapper;
  * and Markdown still work (the busy gate is {@code ArtifactExportsTest}'s). Besides the matrix: a name is made safe
  * for the file (a name beyond ASCII sent in both forms), an approved type prints its name, and Markdown prints the text
  * as text. That nothing is written to disk is {@code ArtifactExportsTest}'s.
+ *
+ * <p>Contract 1.99.0, the scope: an artifact is its campaign's until its scope is its system; then every other campaign
+ * of its system reads and lists it as one shared into it, one created later included, never another system's nor another
+ * owner's, with no version, share or index job; back to its campaign, the shares it had are as they were; shared and
+ * system-wide it appears once; a new artifact can name its scope; any other value is {@code request.invalid} naming it;
+ * and its deletion's pass takes its row. The scope rows, with answers, are {@code RecordsFlowTest}'s.
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT, properties = "GMSHIELD_MODE=test")
 @ActiveProfiles({"test-mode", "unit"})
@@ -181,6 +188,8 @@ class ArtifactsFlowTest {
     private InMemoryArtifactReferenceStore references;
     @Autowired
     private InMemoryArtifactShareStore shares;
+    @Autowired
+    private InMemoryArtifactSystemScopeStore systemScopes;
     @Autowired
     private InMemoryLibraryStore library;
     @Autowired
@@ -1323,6 +1332,176 @@ class ArtifactsFlowTest {
         assertThat(shares.rows.values()).noneMatch(row -> row.ownerId().equals(them.id()));
     }
 
+    // --- the scope: one campaign or its whole system (contract 1.99.0)
+
+    @Test
+    void anArtifactOfTheSystemScopeIsReadInEveryOtherCampaignOfItsSystemOneCreatedLaterIncluded() throws Exception {
+        Gm gm = signUp();
+        UUID quinta = campaign(gm, "Mesa de quinta");
+        String kael = create(gm, gm.campaign(), "item", "Espada de Kael");
+        String own = artifacts(gm.campaign()) + "/" + kael;
+        assertThat(json(get(gm, own)).path("scope").asString()).isEqualTo("campaign");
+        assertNotFound(get(gm, artifacts(quinta) + "/" + kael));
+
+        HttpResponse<String> set = scope(gm, own, "system");
+        assertThat(set.statusCode()).as(set.body()).isEqualTo(200);
+        assertThat(set.headers().firstValue("Cache-Control")).hasValue("no-store");
+        JsonNode changed = json(set);
+        assertThat(changed.path("scope").asString()).isEqualTo("system");
+        assertThat(changed.path("sharedWith")).isEmpty();
+        assertThat(changed.path("sharedFrom").isNull()).isTrue();
+        assertThat(changed).isEqualTo(json(get(gm, own)));
+        // One row, whatever the campaigns: no share, no version and no index job.
+        assertThat(systemScopes.rows.get(UUID.fromString(kael)).ownerId()).isEqualTo(gm.id());
+        assertThat(shares.rows.values()).noneMatch(row -> row.artifactId().toString().equals(kael));
+        assertThat(versionsOf(kael)).isOne();
+        assertThat(index.rows.values()).filteredOn(row -> row.recordId().toString().equals(kael)).hasSize(1);
+
+        // Every other campaign of the system, one created after it too: read-only, as one shared into it.
+        UUID later = campaign(gm, "Mesa de sexta");
+        for (UUID campaign : List.of(quinta, later)) {
+            String there = artifacts(campaign) + "/" + kael;
+            JsonNode read = json(get(gm, there));
+            assertThat(read.path("scope").asString()).isEqualTo("system");
+            assertThat(read.path("campaignId").asString()).isEqualTo(gm.campaign().toString());
+            assertThat(read.path("sharedFrom").path("campaignId").asString()).isEqualTo(gm.campaign().toString());
+            assertThat(read.path("sharedWith")).isEmpty();
+            assertThat(json(get(gm, there + "/versions/1")).path("name").asString()).isEqualTo("Espada de Kael");
+            JsonNode page = json(get(gm, artifacts(campaign)));
+            assertThat(ids(page)).containsExactly(kael);
+            assertThat(page.path("total").asLong()).isOne();
+            assertThat(page.path("items").get(0).path("scope").asString()).isEqualTo("system");
+            assertThat(page.path("items").get(0).path("sharedFrom").path("campaignId").asString())
+                    .isEqualTo(gm.campaign().toString());
+            assertNotFound(scope(gm, there, "campaign"));
+            assertNotFound(send(gm, "PUT", there + "/sharing", "{\"campaignIds\":[]}"));
+            assertNotFound(send(gm, "DELETE", there, null));
+        }
+        // Its own list names it once, as its own; an artifact beside it stays its campaign's.
+        String arco = create(gm, gm.campaign(), "item", "Arco de Lia");
+        JsonNode ownList = json(get(gm, artifacts(gm.campaign())));
+        assertThat(ids(ownList)).containsExactly(arco, kael);
+        assertThat(ownList.path("items")).extracting(item -> item.path("scope").asString())
+                .containsExactly("campaign", "system");
+        assertThat(ownList.path("items")).allMatch(item -> item.path("sharedFrom").isNull());
+        // The same scope again changes nothing; an edit and a restore keep it.
+        assertThat(scope(gm, own, "system").statusCode()).isEqualTo(200);
+        edit(gm, kael, 1, "item", "Espada Rubra de Kael");
+        assertThat(json(get(gm, own)).path("scope").asString()).isEqualTo("system");
+        assertThat(json(get(gm, artifacts(later) + "/" + kael)).path("name").asString())
+                .isEqualTo("Espada Rubra de Kael");
+    }
+
+    @Test
+    void neitherAnotherSystemNorAnotherOwnerReadsAnArtifactOfTheSystemScope() throws Exception {
+        Gm gm = signUp();
+        UUID farSystem = UUID.fromString(json(send(gm, "POST", "/api/v1/systems", "{\"name\":\"Outro sistema\"}"))
+                .path("id").asString());
+        UUID far = UUID.fromString(json(send(gm, "POST", "/api/v1/campaigns", "{\"name\":\"Mesa distante\","
+                + "\"systemId\":\"" + farSystem + "\"}")).path("id").asString());
+        Gm them = signUp();
+        String kael = create(gm, gm.campaign(), "item", "Espada de Kael");
+        String own = artifacts(gm.campaign()) + "/" + kael;
+        assertThat(scope(gm, own, "system").statusCode()).isEqualTo(200);
+
+        assertNotFound(get(gm, artifacts(far) + "/" + kael));
+        assertThat(json(get(gm, artifacts(far))).path("total").asLong()).isZero();
+        for (String path : List.of(own, artifacts(far) + "/" + kael, artifacts(them.campaign()) + "/" + kael)) {
+            assertNotFound(get(them, path));
+            assertNotFound(scope(them, path, "campaign"));
+            assertNotFound(scope(them, path, "system"));
+        }
+        assertThat(json(get(them, artifacts(them.campaign()))).path("total").asLong()).isZero();
+        assertThat(json(get(gm, own)).path("scope").asString()).isEqualTo("system");
+        assertThat(systemScopes.rows.values()).noneMatch(row -> row.ownerId().equals(them.id()));
+    }
+
+    @Test
+    void backInItsCampaignsScopeAnArtifactIsSharedWithExactlyTheCampaignsNamedBeforeAndWithBothItAppearsOnce()
+            throws Exception {
+        Gm gm = signUp();
+        UUID quinta = campaign(gm, "Mesa de quinta");
+        UUID domingo = campaign(gm, "Mesa de domingo");
+        String kael = create(gm, gm.campaign(), "item", "Espada de Kael");
+        String own = artifacts(gm.campaign()) + "/" + kael;
+        assertThat(share(gm, own, quinta).statusCode()).isEqualTo(200);
+
+        JsonNode both = json(scope(gm, own, "system"));
+        assertThat(both.path("sharedWith")).extracting(one -> one.path("campaignId").asString())
+                .containsExactly(quinta.toString());
+        for (UUID campaign : List.of(quinta, domingo)) {
+            JsonNode page = json(get(gm, artifacts(campaign)));
+            assertThat(ids(page)).containsExactly(kael);
+            assertThat(page.path("total").asLong()).isOne();
+            assertThat(page.path("types").get(0).path("count").asLong()).isOne();
+        }
+        // A sharing changed meanwhile is the sharing it goes back to.
+        assertThat(json(share(gm, own, quinta)).path("scope").asString()).isEqualTo("system");
+
+        JsonNode back = json(scope(gm, own, "campaign"));
+        assertThat(back.path("scope").asString()).isEqualTo("campaign");
+        assertThat(back.path("sharedWith")).extracting(one -> one.path("campaignId").asString())
+                .containsExactly(quinta.toString());
+        JsonNode there = json(get(gm, artifacts(quinta) + "/" + kael));
+        assertThat(there.path("scope").asString()).isEqualTo("campaign");
+        assertThat(there.path("sharedFrom").path("campaignId").asString()).isEqualTo(gm.campaign().toString());
+        assertThat(json(get(gm, artifacts(quinta))).path("items").get(0).path("scope").asString())
+                .isEqualTo("campaign");
+        assertNotFound(get(gm, artifacts(domingo) + "/" + kael));
+        assertThat(json(get(gm, artifacts(domingo))).path("total").asLong()).isZero();
+        assertThat(systemScopes.rows).doesNotContainKey(UUID.fromString(kael));
+        assertThat(scope(gm, own, "campaign").statusCode()).isEqualTo(200);
+    }
+
+    @Test
+    void aNewArtifactCanNameItsScopeAndAnyOtherValueIsInvalidNamingIt() throws Exception {
+        Gm gm = signUp();
+        UUID quinta = campaign(gm, "Mesa de quinta");
+        String body = "{\"recordType\":\"item\",\"name\":\"%s\",\"fields\":[],\"scope\":%s}";
+        HttpResponse<String> wide = send(gm, "POST", artifacts(gm.campaign()), body.formatted("Arco", "\"system\""));
+        assertThat(wide.statusCode()).as(wide.body()).isEqualTo(201);
+        assertThat(json(wide).path("scope").asString()).isEqualTo("system");
+        for (String narrow : List.of("null", "\"campaign\"")) {
+            HttpResponse<String> created = send(gm, "POST", artifacts(gm.campaign()), body.formatted("Adaga", narrow));
+            assertThat(created.statusCode()).as(created.body()).isEqualTo(201);
+            assertThat(json(created).path("scope").asString()).isEqualTo("campaign");
+        }
+        assertThat(ids(json(get(gm, artifacts(quinta))))).containsExactly(json(wide).path("id").asString());
+
+        String path = artifacts(gm.campaign()) + "/" + json(wide).path("id").asString();
+        for (String wrong : List.of("\"SYSTEM\"", "\"\"", "\" system\"", "\"other\"", "7")) {
+            assertInvalid(gm, body.formatted("Adaga", wrong), "scope", null, null, null);
+            assertInvalidScope(send(gm, "PUT", path + "/scope", "{\"scope\":" + wrong + "}"));
+        }
+        assertInvalidScope(send(gm, "PUT", path + "/scope", "{}"));
+        assertInvalidScope(send(gm, "PUT", path + "/scope", "{\"scope\":null}"));
+        HttpResponse<String> malformed = send(gm, "PUT", path + "/scope", "nope");
+        assertThat(malformed.statusCode()).isEqualTo(400);
+        assertThat(json(malformed).path("code").asString()).isEqualTo("request.invalid");
+        assertThat(json(get(gm, path)).path("scope").asString()).isEqualTo("system");
+        assertThat(json(get(gm, artifacts(gm.campaign()))).path("total").asLong()).isEqualTo(3);
+        // An id that is no artifact of the campaign, or no id, is not found.
+        assertNotFound(scope(gm, artifacts(gm.campaign()) + "/" + Ids.newId(), "system"));
+        assertNotFound(scope(gm, artifacts(gm.campaign()) + "/x", "system"));
+        assertNotFound(scope(gm, artifacts(Ids.newId()) + "/" + json(wide).path("id").asString(), "system"));
+    }
+
+    @Test
+    void aDeletedArtifactOfTheSystemScopeLeavesEveryCampaignAtOnceAndItsRowGoesWithThePass() throws Exception {
+        Gm gm = signUp();
+        UUID quinta = campaign(gm, "Mesa de quinta");
+        String kael = create(gm, gm.campaign(), "item", "Espada de Kael");
+        String own = artifacts(gm.campaign()) + "/" + kael;
+        assertThat(scope(gm, own, "system").statusCode()).isEqualTo(200);
+
+        assertThat(send(gm, "DELETE", own, null).statusCode()).isEqualTo(202);
+        assertNotFound(get(gm, artifacts(quinta) + "/" + kael));
+        assertThat(json(get(gm, artifacts(quinta))).path("total").asLong()).isZero();
+        assertNotFound(scope(gm, own, "campaign"));
+        deletion.sweep();
+        assertThat(systemScopes.rows).doesNotContainKey(UUID.fromString(kael));
+    }
+
     // --- the list in the other campaigns (Story 5.6 part B)
 
     @Test
@@ -1798,6 +1977,17 @@ class ArtifactsFlowTest {
     private HttpResponse<String> share(Gm gm, String path, UUID... campaigns) throws Exception {
         return send(gm, "PUT", path + "/sharing", JSON.writeValueAsString(Map.of("campaignIds",
                 Arrays.stream(campaigns).map(UUID::toString).toList())));
+    }
+
+    /** The GM's change of the scope of the artifact at {@code path} (contract 1.99.0). */
+    private HttpResponse<String> scope(Gm gm, String path, String scope) throws Exception {
+        return send(gm, "PUT", path + "/scope", "{\"scope\":\"" + scope + "\"}");
+    }
+
+    private static void assertInvalidScope(HttpResponse<String> response) {
+        assertThat(response.statusCode()).as(response.body()).isEqualTo(400);
+        assertThat(JSON.readTree(response.body()).path("code").asString()).isEqualTo("request.invalid");
+        assertThat(JSON.readTree(response.body()).path("params").path("field").asString()).isEqualTo("scope");
     }
 
     private static List<String> ids(JsonNode page) {

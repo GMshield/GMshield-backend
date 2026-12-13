@@ -21,7 +21,9 @@
  * relates an artifact to records of its campaign's scope and to the campaign's other artifacts the same way; every
  * artifact answer carries its relations. Story 5.6 part A shares an artifact with the owner's other campaigns of its
  * system ({@code artifact_share}, this module's): it stays one artifact, a source of their system tier through the
- * {@code CampaignArtifacts} port, readable there read-only.
+ * {@code CampaignArtifacts} port, readable there read-only. From contract 1.99.0 an artifact's scope can be its whole
+ * system ({@code artifact_system_scope}): it is then read as shared with every other campaign of that system, those
+ * created later included.
  */
 @org.springframework.modulith.ApplicationModule(displayName = "Artifacts",
         allowedDependencies = {"shared :: service", "vault :: service", "library :: service", "knowledge :: service",

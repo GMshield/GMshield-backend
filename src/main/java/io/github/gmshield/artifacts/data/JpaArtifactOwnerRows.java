@@ -19,6 +19,7 @@ class JpaArtifactOwnerRows implements ArtifactOwnerRows {
             "delete from ArtifactIndexRemoval e where e.ownerId = :owner",
             "delete from ArtifactReference e where e.ownerId = :owner",
             "delete from ArtifactShare e where e.ownerId = :owner",
+            "delete from ArtifactSystemScope e where e.ownerId = :owner",
             "delete from RecordVersion e where e.ownerId = :owner");
 
     private final OwnedRows rows;

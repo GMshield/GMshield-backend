@@ -2,6 +2,7 @@ package io.github.gmshield.artifacts.service;
 
 import io.github.gmshield.artifacts.data.ArtifactShareRow;
 import io.github.gmshield.artifacts.data.ArtifactShareStore;
+import io.github.gmshield.artifacts.data.ArtifactSystemScopeStore;
 import io.github.gmshield.artifacts.data.ArtifactVersionRow;
 import io.github.gmshield.artifacts.data.ArtifactVersionStore;
 import io.github.gmshield.knowledge.service.ArtifactRecords;
@@ -13,6 +14,7 @@ import io.github.gmshield.shared.service.OwnerContext;
 import io.github.gmshield.vault.service.Vault;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -37,6 +39,11 @@ import org.springframework.transaction.support.TransactionTemplate;
  * <p>Story 5.6 part A: {@link #shared} and {@link #readShared} answer the artifacts shared into a campaign
  * ({@code artifact_share}): a share applies while its artifact is live and its artifact's campaign is readable
  * ({@link Library#places}: archived or not, never one being deleted), worked out when it is read.
+ *
+ * <p>Contract 1.99.0: an artifact whose scope is its system ({@code artifact_system_scope}) is answered by the same two
+ * calls, and by every read here of what is shared into a campaign, exactly as if it were shared with each other readable
+ * campaign of its system, one created since included. Which campaigns those are is worked out at each read, from the
+ * systems of the two campaigns; one that is shared and system-wide is answered once.
  */
 @Service
 class ArtifactSources implements CampaignArtifacts {
@@ -44,17 +51,20 @@ class ArtifactSources implements CampaignArtifacts {
     private final ArtifactRecords records;
     private final ArtifactVersionStore versions;
     private final ArtifactShareStore shares;
+    private final ArtifactSystemScopeStore systemScopes;
     private final Library library;
     private final Vault vault;
     private final ObjectProvider<SystemDeletion> deletions;
     private final ObjectProvider<PlatformTransactionManager> transactions;
 
-    ArtifactSources(ArtifactRecords records, ArtifactVersionStore versions, ArtifactShareStore shares, Library library,
-                    Vault vault, ObjectProvider<SystemDeletion> deletions,
+    ArtifactSources(ArtifactRecords records, ArtifactVersionStore versions, ArtifactShareStore shares,
+                    ArtifactSystemScopeStore systemScopes, Library library, Vault vault,
+                    ObjectProvider<SystemDeletion> deletions,
                     ObjectProvider<PlatformTransactionManager> transactions) {
         this.records = records;
         this.versions = versions;
         this.shares = shares;
+        this.systemScopes = systemScopes;
         this.library = library;
         this.vault = vault;
         this.deletions = deletions;
@@ -110,8 +120,9 @@ class ArtifactSources implements CampaignArtifacts {
     }
 
     /**
-     * The owner's live artifacts shared into the campaign {@code campaignId}, among {@code among} when it is not null:
-     * each of another campaign that is still readable. Runs in the caller's transaction.
+     * The owner's live artifacts shared into the campaign {@code campaignId}, or valid for its whole system (contract
+     * 1.99.0), among {@code among} when it is not null: each of another campaign that is still readable. Runs in the
+     * caller's transaction.
      */
     List<ArtifactRecords.Identity> sharedInto(UUID campaignId, Set<UUID> among) {
         return origins(campaignId, among).stream().map(Origin::identity).toList();
@@ -119,11 +130,16 @@ class ArtifactSources implements CampaignArtifacts {
 
     /**
      * {@link #sharedInto}, each with its own readable campaign (Story 5.6 part B: a list in the campaign it is shared
-     * into names it), in the order of the shares. Runs in the caller's transaction.
+     * into names it), each once. One read finds the owner's system-wide artifacts; the campaigns and their systems come
+     * from the one read of the places, the reading campaign's among them, so an artifact of another system, or a reading
+     * campaign that is not readable, never matches. Runs in the caller's transaction.
      */
     List<Origin> origins(UUID campaignId, Set<UUID> among) {
-        List<UUID> ids = shares.into(campaignId).stream().map(ArtifactShareRow::artifactId)
-                .filter(id -> among == null || among.contains(id)).distinct().toList();
+        Set<UUID> shared = shares.into(campaignId).stream().map(ArtifactShareRow::artifactId)
+                .filter(id -> among == null || among.contains(id)).collect(Collectors.toUnmodifiableSet());
+        Set<UUID> systemWide = among == null ? systemScopes.all() : systemScopes.among(among);
+        Set<UUID> ids = new HashSet<>(shared);
+        ids.addAll(systemWide);
         if (ids.isEmpty()) {
             return List.of();
         }
@@ -132,13 +148,27 @@ class ArtifactSources implements CampaignArtifacts {
         if (found.isEmpty()) {
             return List.of();
         }
-        Map<UUID, Library.Campaign> readable = library.places(found.stream().map(ArtifactRecords.Identity::campaignId)
-                .collect(Collectors.toSet()), List.of()).campaigns();
-        return found.stream().filter(identity -> readable.containsKey(identity.campaignId()))
-                .map(identity -> new Origin(identity, readable.get(identity.campaignId()))).toList();
+        Set<UUID> places = found.stream().map(ArtifactRecords.Identity::campaignId)
+                .collect(Collectors.toCollection(HashSet::new));
+        places.add(campaignId);
+        Map<UUID, Library.Campaign> readable = library.places(places, List.of()).campaigns();
+        Library.Campaign reading = readable.get(campaignId);
+        List<Origin> origins = new ArrayList<>(found.size());
+        for (ArtifactRecords.Identity identity : found) {
+            Library.Campaign from = readable.get(identity.campaignId());
+            // One that is not shared with this campaign is here because its scope is its system: it must be this one's.
+            if (from != null && (shared.contains(identity.id())
+                    || reading != null && from.system().id().equals(reading.system().id()))) {
+                origins.add(new Origin(identity, from));
+            }
+        }
+        return List.copyOf(origins);
     }
 
-    /** A live artifact shared into a campaign and its own campaign, readable (Story 5.6 part B). */
+    /**
+     * A live artifact shared into a campaign, or valid for its whole system, and its own campaign, readable (Story 5.6
+     * part B).
+     */
     record Origin(ArtifactRecords.Identity identity, Library.Campaign from) {
     }
 
