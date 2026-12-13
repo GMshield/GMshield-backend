@@ -28,6 +28,12 @@ public class ArtifactTestStores {
 
     @Bean
     @Primary
+    InMemoryArtifactSystemScopeStore inMemoryArtifactSystemScopes() {
+        return new InMemoryArtifactSystemScopeStore();
+    }
+
+    @Bean
+    @Primary
     InMemoryArtifactIndexStore inMemoryArtifactIndex(InMemoryArtifactVersionStore versions) {
         return new InMemoryArtifactIndexStore(versions);
     }

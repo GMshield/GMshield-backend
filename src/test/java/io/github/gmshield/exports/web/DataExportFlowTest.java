@@ -225,6 +225,10 @@ class DataExportFlowTest {
         HttpResponse<String> shared = send(gm, "PUT", "/api/v1/campaigns/" + gm.campaign() + "/artifacts/" + artifact
                 + "/sharing", "{\"campaignIds\":[\"" + otherCampaign + "\"]}");
         assertThat(shared.statusCode()).as(shared.body()).isEqualTo(200);
+        // Contract 1.99.0: valid for its whole system too, it is still exported once, under its own campaign.
+        HttpResponse<String> wide = send(gm, "PUT", "/api/v1/campaigns/" + gm.campaign() + "/artifacts/" + artifact
+                + "/scope", "{\"scope\":\"system\"}");
+        assertThat(wide.statusCode()).as(wide.body()).isEqualTo(200);
         assertThat(json(get(gm, "/api/v1/campaigns/" + otherCampaign + "/artifacts")).path("total").asLong())
                 .isEqualTo(1);
 

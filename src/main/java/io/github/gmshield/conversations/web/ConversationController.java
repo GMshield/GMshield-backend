@@ -328,8 +328,9 @@ class ConversationController {
             @Schema(description = "Whether it overrides a record of its campaign's system (contract 1.50.0); deleting"
                     + " it ends that override") boolean overrides,
             @Schema(description = "Whether it is shared with at least one other campaign of the account (contract"
-                    + " 1.53.0), as the artifact's sharedWith lists them; deleting it takes it out of those campaigns"
-                    + " too") boolean shared) {
+                    + " 1.53.0), as the artifact's sharedWith lists them, or (contract 1.99.0) its scope is system and"
+                    + " its system has another campaign; deleting it takes it out of those campaigns too")
+            boolean shared) {
 
         @Override
         public String toString() {

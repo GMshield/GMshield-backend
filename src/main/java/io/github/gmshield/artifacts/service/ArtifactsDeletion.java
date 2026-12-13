@@ -4,6 +4,7 @@ import io.github.gmshield.artifacts.data.ArtifactIndexStore;
 import io.github.gmshield.artifacts.data.ArtifactOwnerRows;
 import io.github.gmshield.artifacts.data.ArtifactReferenceStore;
 import io.github.gmshield.artifacts.data.ArtifactShareStore;
+import io.github.gmshield.artifacts.data.ArtifactSystemScopeStore;
 import io.github.gmshield.artifacts.data.ArtifactVersionRow;
 import io.github.gmshield.artifacts.data.ArtifactVersionStore;
 import io.github.gmshield.conversations.service.BalanceChecks;
@@ -75,6 +76,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  * {@code index.artifact_removal}: the owner's points go with the account's one {@code index.owner_removal}, and the
  * artifacts' identities with {@code knowledge}'s rows. A share into another GM's campaign is the owner's own row, so
  * the shared artifact is gone from there too.
+ *
+ * <p>Contract 1.99.0: the system scope of the artifacts going ({@code artifact_system_scope}) goes with their shares,
+ * before their identities (an account's with its other rows). Nothing is stored in the campaigns such an artifact
+ * reaches, so a campaign's deletion has nothing else to remove; from the mark on it is no source and no read there.
  */
 @Service
 @Order(SystemDeletionHandler.ORDER_ARTIFACTS)
@@ -88,6 +93,7 @@ class ArtifactsDeletion implements SystemDeletionHandler {
     private final ArtifactVersionStore versions;
     private final ArtifactReferenceStore references;
     private final ArtifactShareStore shares;
+    private final ArtifactSystemScopeStore systemScopes;
     private final ArtifactIndexStore index;
     private final ArtifactIndexing indexing;
     private final ArtifactIndexRemovals removals;
@@ -99,8 +105,8 @@ class ArtifactsDeletion implements SystemDeletionHandler {
     private final ArtifactOwnerRows ownerRows;
 
     ArtifactsDeletion(ArtifactRecords records, ArtifactVersionStore versions, ArtifactReferenceStore references,
-                      ArtifactShareStore shares, ArtifactIndexStore index, ArtifactIndexing indexing,
-                      ArtifactIndexRemovals removals, Jobs jobs, ObjectProvider<RuleChecks> ruleChecks,
+                      ArtifactShareStore shares, ArtifactSystemScopeStore systemScopes, ArtifactIndexStore index,
+                      ArtifactIndexing indexing, ArtifactIndexRemovals removals, Jobs jobs, ObjectProvider<RuleChecks> ruleChecks,
                       ObjectProvider<BalanceChecks> balanceChecks,
                       ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock,
                       ArtifactOwnerRows ownerRows) {
@@ -109,6 +115,7 @@ class ArtifactsDeletion implements SystemDeletionHandler {
         this.versions = versions;
         this.references = references;
         this.shares = shares;
+        this.systemScopes = systemScopes;
         this.index = index;
         this.indexing = indexing;
         this.removals = removals;
@@ -198,7 +205,7 @@ class ArtifactsDeletion implements SystemDeletionHandler {
         if (!acts(going)) {
             return;
         }
-        int[] unshared = {0};
+        int[] unshared = {0, 0};
         Integer removed = new TransactionTemplate(transactions.getObject()).execute(status -> {
             List<UUID> ids = going(going);
             // Story 5.1 part B: one removal of each artifact's points, then its index rows before its versions.
@@ -208,11 +215,14 @@ class ArtifactsDeletion implements SystemDeletionHandler {
             // Story 5.6 part A: the shares of the artifacts going, and the shares into the campaigns going.
             unshared[0] = shares.deleteOf(ids)
                     + (going.ofOneArtifact() || going.ofOneShield() ? 0 : shares.deleteInto(going.campaignIds()));
+            // Contract 1.99.0: the system scope of the artifacts going.
+            unshared[1] = systemScopes.deleteOf(ids);
             versions.deleteOf(ids);
             return records.delete(ids);
         });
         going.about(log.atInfo().addKeyValue("ownerId", owner)).addKeyValue("artifacts", removed)
-                .addKeyValue("shares", unshared[0]).log("artifacts.deletion_removed");
+                .addKeyValue("shares", unshared[0]).addKeyValue("systemScopes", unshared[1])
+                .log("artifacts.deletion_removed");
     }
 
     /**

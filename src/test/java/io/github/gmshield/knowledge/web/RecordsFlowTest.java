@@ -3008,6 +3008,16 @@ class RecordsFlowTest {
         // Then unshared.
         ok(share(gm, saved));
         assertThat(ok(get(deletion, gm.session())).path("artifacts").get(0).path("shared").asBoolean()).isFalse();
+
+        // Contract 1.99.0: valid for its whole system, it is in the system's other campaign, so it is shared too, until
+        // the system has no other one (that campaign is being deleted) or its scope is its campaign again.
+        ok(artifactScope(gm, saved, "system"));
+        assertThat(ok(get(deletion, gm.session())).path("artifacts").get(0).path("shared").asBoolean()).isTrue();
+        ok(artifactScope(gm, saved, "campaign"));
+        assertThat(ok(get(deletion, gm.session())).path("artifacts").get(0).path("shared").asBoolean()).isFalse();
+        ok(artifactScope(gm, saved, "system"));
+        assertThat(send("DELETE", "/api/v1/campaigns/" + domingo, gm.session(), null).statusCode()).isEqualTo(202);
+        assertThat(ok(get(deletion, gm.session())).path("artifacts").get(0).path("shared").asBoolean()).isFalse();
     }
 
     // --- Story 5.5 part B: relate records
@@ -3429,6 +3439,103 @@ class RecordsFlowTest {
         assertThat(references(gm, next).get(0).path("artifactVersion").asInt()).isEqualTo(2);
         assertThat(records.artifacts.values()).filteredOn(row -> row.ownerId().equals(gm.id())).hasSize(1);
         assertNoLineNames("Espada de Kael", "Espada Rubra", "1d8 cortante", "Forjada", "Mesa de quinta");
+    }
+
+    /**
+     * Contract 1.99.0: an artifact of the system's scope is a source of every other campaign of its system exactly as a
+     * shared one, one created later included: listed once under the system tier, read, cited and opened there; out with
+     * that tier off; and, back in its campaign's scope, a source only where the GM had shared it, its other citations
+     * reading as removed.
+     */
+    @Test
+    void anArtifactOfTheSystemScopeIsASystemSourceOfEveryOtherCampaignOfItsSystemUntilItsScopeIsItsCampaign()
+            throws Exception {
+        Gm gm = signUp();
+        UUID quinta = campaignOf(gm, "Mesa de quinta");
+        String kael = artifact(gm, gm.campaign(), KAEL);
+        ok(share(gm, kael, quinta));
+        ok(artifactScope(gm, kael, "system"));
+        UUID later = campaignOf(gm, "Mesa de sexta");
+        endIngestion();
+
+        // Shared and of the system's scope, it is there once; in its own campaign it is still the campaign tier's.
+        Answer both = askedIn(gm, quinta, "O que faz a Espada de Kael?");
+        assertThat(strings(both.claim().path("input").path("tiers").get(1).path("sources"))).containsOnlyOnce(kael);
+        done(both);
+        endIngestion();
+        Answer own = asked(gm, "O que faz a Espada de Kael?");
+        assertThat(strings(own.claim().path("input").path("tiers").get(0).path("sources"))).contains(kael);
+        assertThat(own.claim().path("input").path("tiers").get(1).path("sources").toString()).doesNotContain(kael);
+        assertThat(ok(readRecords(own, List.of(kael))).path("records").get(0).path("tier").asString())
+                .isEqualTo("campaign");
+        done(own);
+        endIngestion();
+
+        // The campaign created later, with nothing stored for it: its source, read, cited and opened.
+        Answer answer = askedIn(gm, later, "O que faz a Espada de Kael?");
+        JsonNode tiers = answer.claim().path("input").path("tiers");
+        assertThat(strings(tiers.get(1).path("sources"))).contains(kael);
+        assertThat(strings(tiers.get(0).path("sources"))).doesNotContain(kael);
+        assertThat(ok(readRecords(answer, List.of(kael))).path("records").get(0).path("tier").asString())
+                .isEqualTo("system");
+        events(answer, List.of(delta("Causa 1d8 cortante."), recordCitation(kael, 5)));
+        done(answer);
+        JsonNode reference = references(gm, answer).get(0);
+        assertThat(reference.path("artifactId").asString()).isEqualTo(kael);
+        assertThat(reference.path("tier").asString()).isEqualTo("system");
+        assertThat(reference.path("removed").asBoolean()).isFalse();
+        ok(get("/api/v1/campaigns/" + later + "/artifacts/" + kael + "/versions/1", gm.session()));
+        JsonNode items = ok(get("/api/v1/campaigns/" + later + "/items", gm.session()));
+        assertThat(values(items, "id")).containsExactly(kael);
+        assertThat(items.path("items").get(0).path("sharedFrom").path("campaignId").asString())
+                .isEqualTo(gm.campaign().toString());
+
+        // The system tier off: no source there, though the old citation still opens it.
+        scopeOf(gm, later, true, false);
+        endIngestion();
+        Answer off = askedIn(gm, later, "E agora?");
+        assertThat(off.claim().path("input").toString()).doesNotContain(kael);
+        assertProblem(readRecords(off, List.of(kael)), 403, "scope.passage_refused");
+        done(off);
+        assertThat(ok(get("/api/v1/campaigns/" + later + "/items", gm.session())).path("total").asLong()).isZero();
+        assertThat(references(gm, answer).get(0).path("removed").asBoolean()).isFalse();
+        scopeOf(gm, later, true, true);
+
+        // Its campaign's scope again: out of the later campaign, its citation there removed, still in the shared one.
+        ok(artifactScope(gm, kael, "campaign"));
+        endIngestion();
+        Answer after = askedIn(gm, later, "E agora?");
+        assertThat(after.claim().path("input").toString()).doesNotContain(kael);
+        assertProblem(readRecords(after, List.of(kael)), 403, "scope.passage_refused");
+        done(after);
+        assertThat(references(gm, answer).get(0).path("removed").asBoolean()).isTrue();
+        assertThat(get("/api/v1/campaigns/" + later + "/artifacts/" + kael, gm.session()).statusCode())
+                .isEqualTo(404);
+        endIngestion();
+        Answer shared = askedIn(gm, quinta, "E agora?");
+        assertThat(strings(shared.claim().path("input").path("tiers").get(1).path("sources"))).contains(kael);
+        done(shared);
+        assertNoLineNames("Espada de Kael", "1d8 cortante", "Forjada", "Mesa de sexta");
+    }
+
+    /** Contract 1.99.0: a check in another campaign compares with a rule of the system's scope, and can cite it. */
+    @Test
+    void aRuleCheckInAnotherCampaignReadsARuleOfTheSystemScopeAndKeepsItAsAConflict() throws Exception {
+        Gm gm = signUp();
+        UUID quinta = campaignOf(gm, "Mesa de quinta");
+        String criticals = artifact(gm, gm.campaign(), Map.of("recordType", "rule", "name", "Críticos dobrados",
+                "fields", List.of(), "scope", "system"));
+
+        RuleCheck check = claimedCheck(unsavedCheck(gm, quinta, TYPED_RULE));
+        assertThat(strings(check.claim().path("input").path("tiers").get(1).path("sources"))).contains(criticals);
+        assertThat(ok(readRuleRecords(check, List.of(criticals))).path("records").get(0).path("tier").asString())
+                .isEqualTo("system");
+        assertThat(reportConflicts(check, List.of(conflict(criticals, "As duas mudam o crítico."))).statusCode())
+                .isEqualTo(204);
+        JsonNode found = ok(readCheck(gm, check.id())).path("conflicts").get(0);
+        assertThat(found.path("recordId").asString()).isEqualTo(criticals);
+        assertThat(found.path("reference").path("tier").asString()).isEqualTo("system");
+        assertThat(found.path("reference").path("removed").asBoolean()).isFalse();
     }
 
     @Test
@@ -5088,6 +5195,11 @@ class RecordsFlowTest {
         assertThat(send("DELETE", "/api/v1/campaigns/" + other, gm.session(), null).statusCode()).isEqualTo(202);
         deletion.sweep();
         assertThat(jobs.rows.get(jobId).state()).isEqualTo("cancelled");
+    }
+
+    /** The GM's change of the artifact's scope, {@code campaign} or {@code system} (contract 1.99.0). */
+    private HttpResponse<String> artifactScope(Gm gm, String artifact, String scope) throws Exception {
+        return send("PUT", artifactPath(gm, artifact) + "/scope", gm.session(), Map.of("scope", scope));
     }
 
     private HttpResponse<String> share(Gm gm, String artifact, UUID... campaigns) throws Exception {

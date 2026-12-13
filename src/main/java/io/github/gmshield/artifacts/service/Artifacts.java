@@ -4,6 +4,8 @@ import io.github.gmshield.artifacts.data.ArtifactReferenceRow;
 import io.github.gmshield.artifacts.data.ArtifactReferenceStore;
 import io.github.gmshield.artifacts.data.ArtifactShareRow;
 import io.github.gmshield.artifacts.data.ArtifactShareStore;
+import io.github.gmshield.artifacts.data.ArtifactSystemScopeRow;
+import io.github.gmshield.artifacts.data.ArtifactSystemScopeStore;
 import io.github.gmshield.artifacts.data.ArtifactVersionRow;
 import io.github.gmshield.artifacts.data.ArtifactVersionStore;
 import io.github.gmshield.artifacts.data.VersionTaken;
@@ -146,6 +148,14 @@ import tools.jackson.databind.node.JsonNodeFactory;
  * of its resolved scope with their tier, and its item artifacts as answers see them, an overriding one in its record's
  * place), each artifact shared in naming its own campaign, from the same read.
  *
+ * <p>Contract 1.99.0: an artifact's scope is its campaign, as it always was, or its campaign's whole game system
+ * ({@link Artifact#systemWide}, {@code artifact_system_scope}). {@link #setSystemWide} changes it, behind the lock a
+ * sharing takes, with no new version and no index job, and a new artifact or a saved draft can be given it at once
+ * ({@link AtSave#systemWide}). A system-wide artifact is read in every other readable campaign of its system, those
+ * created later included, exactly as if it were shared with each: whatever is said here of an artifact shared into a
+ * campaign holds for it. The shares ({@link Artifact#sharedWith}) are another thing and are kept: back in its campaign's
+ * scope, the artifact is shared with the campaigns the GM had named.
+ *
  * Names, fields and content leave only in these answers; logs carry ids and counts only.
  */
 @Service
@@ -195,6 +205,7 @@ public class Artifacts {
     private final ArtifactVersionStore versions;
     private final ArtifactReferenceStore references;
     private final ArtifactShareStore shares;
+    private final ArtifactSystemScopeStore systemScopes;
     private final ArtifactSources sources;
     private final Library library;
     private final Shields shields;
@@ -209,9 +220,9 @@ public class Artifacts {
     private final Clock clock;
 
     Artifacts(ArtifactRecords records, RecordRelations relations, ArtifactVersionStore versions,
-              ArtifactReferenceStore references, ArtifactShareStore shares, ArtifactSources sources,
-              Library library, Shields shields, Vault vault, ArtifactIndexing indexing, Scopes scopes,
-              ObjectProvider<Conversations> conversations, ObjectProvider<RuleChecks> ruleChecks,
+              ArtifactReferenceStore references, ArtifactShareStore shares, ArtifactSystemScopeStore systemScopes,
+              ArtifactSources sources, Library library, Shields shields, Vault vault, ArtifactIndexing indexing,
+              Scopes scopes, ObjectProvider<Conversations> conversations, ObjectProvider<RuleChecks> ruleChecks,
               ObjectProvider<BalanceChecks> balanceChecks, ObjectProvider<SystemDeletion> deletions,
               ObjectProvider<PlatformTransactionManager> transactions, ObjectProvider<Clock> clock) {
         this.records = records;
@@ -219,6 +230,7 @@ public class Artifacts {
         this.versions = versions;
         this.references = references;
         this.shares = shares;
+        this.systemScopes = systemScopes;
         this.sources = sources;
         this.library = library;
         this.shields = shields;
@@ -266,14 +278,15 @@ public class Artifacts {
      * with, by name (empty for none, and in a read from a campaign it is shared into) and, in such a read, the campaign
      * it is shared from (null otherwise), and (Story 7.5 part A) its newest rule check ({@link RuleChecks#latest}; null
      * for none, and in a read from a campaign it is shared into), and (Story 7.6 part A) its newest balance check
-     * ({@link BalanceChecks#latest}; null for none, for a type it is not offered for, and in such a read).
+     * ({@link BalanceChecks#latest}; null for none, for a type it is not offered for, and in such a read), and (contract
+     * 1.99.0) whether its scope is its whole system, its own in such a read too.
      * {@code toString} names ids and counts only.
      */
     public record Artifact(UUID id, UUID campaignId, String recordType, String name, List<Field> fields,
                            String content, int version, int currentVersion, Instant createdAt, UUID conversationId,
                            List<TurnReference> references, Overridden overrides, List<RecordRelations.Related> related,
                            List<SharedWith> sharedWith, SharedFrom sharedFrom, UUID shieldId,
-                           RuleChecks.Check ruleCheck, BalanceChecks.Check balanceCheck) {
+                           RuleChecks.Check ruleCheck, BalanceChecks.Check balanceCheck, boolean systemWide) {
         public Artifact {
             fields = List.copyOf(fields);
             references = List.copyOf(references);
@@ -282,69 +295,81 @@ public class Artifacts {
         }
 
         /**
-         * An artifact that overrides nothing, is related to nothing and is shared with no campaign, held by the Shield
-         * {@code shieldId} (Story 6.2 part A; null for none).
+         * An artifact that overrides nothing, is related to nothing, is shared with no campaign and is its campaign's
+         * only, held by the Shield {@code shieldId} (Story 6.2 part A; null for none).
          */
         public Artifact(UUID id, UUID campaignId, String recordType, String name, List<Field> fields, String content,
                         int version, int currentVersion, Instant createdAt, UUID conversationId,
                         List<TurnReference> references, UUID shieldId) {
             this(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt, conversationId,
-                    references, null, List.of(), List.of(), null, shieldId, null, null);
+                    references, null, List.of(), List.of(), null, shieldId, null, null, false);
         }
 
         /** This artifact with no conversation (Story 5.4 part B: the one it was saved from is not ready). */
         Artifact unlinked() {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    null, references, overrides, related, sharedWith, sharedFrom, shieldId, ruleCheck, balanceCheck);
+                    null, references, overrides, related, sharedWith, sharedFrom, shieldId, ruleCheck, balanceCheck,
+                    systemWide);
         }
 
         /** This artifact with its references (Story 5.4 part A). */
         Artifact withReferences(List<TurnReference> found) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    conversationId, found, overrides, related, sharedWith, sharedFrom, shieldId, ruleCheck, balanceCheck);
+                    conversationId, found, overrides, related, sharedWith, sharedFrom, shieldId, ruleCheck, balanceCheck,
+                    systemWide);
         }
 
         /** This artifact with the record it overrides (Story 5.5 part A; null for none). */
         Artifact withOverride(Overridden mark) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    conversationId, references, mark, related, sharedWith, sharedFrom, shieldId, ruleCheck, balanceCheck);
+                    conversationId, references, mark, related, sharedWith, sharedFrom, shieldId, ruleCheck, balanceCheck,
+                    systemWide);
         }
 
         /** This artifact with the records it is related to (Story 5.5 part B). */
         Artifact withRelated(List<RecordRelations.Related> found) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    conversationId, references, overrides, found, sharedWith, sharedFrom, shieldId, ruleCheck, balanceCheck);
+                    conversationId, references, overrides, found, sharedWith, sharedFrom, shieldId, ruleCheck, balanceCheck,
+                    systemWide);
         }
 
         /** This artifact with the campaigns it is shared with (Story 5.6 part A). */
         Artifact withSharedWith(List<SharedWith> found) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
-                    conversationId, references, overrides, related, found, sharedFrom, shieldId, ruleCheck, balanceCheck);
+                    conversationId, references, overrides, related, found, sharedFrom, shieldId, ruleCheck, balanceCheck,
+                    systemWide);
         }
 
         /** This artifact with its newest rule check (Story 7.5 part A; null for none). */
         Artifact withRuleCheck(RuleChecks.Check check) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
                     conversationId, references, overrides, related, sharedWith, sharedFrom, shieldId, check,
-                    balanceCheck);
+                    balanceCheck, systemWide);
         }
 
         /** This artifact with its newest balance check (Story 7.6 part A; null for none). */
         Artifact withBalanceCheck(BalanceChecks.Check check) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
                     conversationId, references, overrides, related, sharedWith, sharedFrom, shieldId, ruleCheck,
-                    check);
+                    check, systemWide);
+        }
+
+        /** This artifact with its scope (contract 1.99.0): its whole system, or its campaign only. */
+        Artifact withSystemWide(boolean wide) {
+            return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
+                    conversationId, references, overrides, related, sharedWith, sharedFrom, shieldId, ruleCheck,
+                    balanceCheck, wide);
         }
 
         /**
          * This artifact as a campaign it is shared into reads it (Story 5.6 part A): shared from {@code from}, with no
          * conversation, no mark, no relation and no sharing of its own campaign's, and (Story 6.2 part A) no Shield,
-         * which is its own campaign's too.
+         * which is its own campaign's too. Its scope (contract 1.99.0) stays the artifact's own.
          */
         Artifact sharedFrom(SharedFrom from) {
             return new Artifact(id, campaignId, recordType, name, fields, content, version, currentVersion, createdAt,
                     null, references, null, List.of(), List.of(), Objects.requireNonNull(from, "from"), null, null,
-                    null);
+                    null, systemWide);
         }
 
         @Override
@@ -352,7 +377,7 @@ public class Artifacts {
             return "Artifact[id=" + id + ", recordType=" + recordType + ", fields=" + fields.size() + ", version="
                     + version + ", currentVersion=" + currentVersion + ", references=" + references.size()
                     + ", related=" + related.size() + ", sharedWith=" + sharedWith.size() + ", shared="
-                    + (sharedFrom != null) + ", shieldId=" + shieldId + "]";
+                    + (sharedFrom != null) + ", shieldId=" + shieldId + ", systemWide=" + systemWide + "]";
         }
     }
 
@@ -395,14 +420,15 @@ public class Artifacts {
     /**
      * An artifact as a list shows it: its id, type key, name, version and when it was written; from Story 5.6 part B,
      * for an artifact shared into the listed campaign, its own campaign (null for one of the listed campaign's own);
-     * from Story 6.2 part A the Shield holding it (null for none, and for one shared into the listed campaign).
+     * from Story 6.2 part A the Shield holding it (null for none, and for one shared into the listed campaign); from
+     * contract 1.99.0 whether its scope is its whole system.
      */
     public record Summary(UUID id, String recordType, String name, int version, Instant createdAt,
-                          SharedFrom sharedFrom, UUID shieldId) {
+                          SharedFrom sharedFrom, UUID shieldId, boolean systemWide) {
         @Override
         public String toString() {
             return "Summary[id=" + id + ", recordType=" + recordType + ", shared=" + (sharedFrom != null) + ", shieldId="
-                    + shieldId + "]";
+                    + shieldId + ", systemWide=" + systemWide + "]";
         }
     }
 
@@ -470,6 +496,7 @@ public class Artifacts {
                 .addKeyValue("found", created.isPresent())
                 .addKeyValue("ruleCheck", atSave.ruleCheckId() != null)
                 .addKeyValue("overrides", atSave.overrides() != null)
+                .addKeyValue("systemWide", atSave.systemWide())
                 .addKeyValue("artifactId", created.map(Artifact::id).orElse(null))
                 .addKeyValue("fields", created.map(artifact -> artifact.fields().size()).orElse(0))
                 .addKeyValue("content", created.map(artifact -> artifact.content() != null).orElse(false))
@@ -518,8 +545,9 @@ public class Artifacts {
                     List<ArtifactRecords.Identity> rows = records.notesOf(campaign.id(), shield.id(), cursor, offset,
                             limit + 1);
                     List<ArtifactRecords.Identity> shown = rows.subList(0, Math.min(limit, rows.size()));
-                    Map<UUID, ArtifactVersionRow> latest = versions.latest(shown.stream()
-                            .map(ArtifactRecords.Identity::id).toList());
+                    List<UUID> ids = shown.stream().map(ArtifactRecords.Identity::id).toList();
+                    Map<UUID, ArtifactVersionRow> latest = versions.latest(ids);
+                    Set<UUID> systemWide = systemScopes.among(ids);
                     List<Summary> items = new ArrayList<>(shown.size());
                     for (ArtifactRecords.Identity identity : shown) {
                         ArtifactVersionRow version = latest.get(identity.id());
@@ -528,7 +556,8 @@ public class Artifacts {
                         }
                         items.add(new Summary(identity.id(), identity.recordType(),
                                 vault.decryptText(binding(FIELD_NAME, identity.id(), owner), version.name()),
-                                version.number(), identity.createdAt(), null, identity.shieldId()));
+                                version.number(), identity.createdAt(), null, identity.shieldId(),
+                                systemWide.contains(identity.id())));
                     }
                     UUID next = rows.size() > limit ? shown.getLast().id() : null;
                     return new NotePage(items, next, records.noteCount(campaign.id(), shield.id()));
@@ -572,6 +601,7 @@ public class Artifacts {
                 .addKeyValue("ruleCheck", atSave.ruleCheckId() != null)
                 .addKeyValue("balanceCheck", atSave.balanceCheckId() != null)
                 .addKeyValue("overrides", atSave.overrides() != null)
+                .addKeyValue("systemWide", atSave.systemWide())
                 .addKeyValue("references", saved.map(artifact -> artifact.references().size()).orElse(0))
                 .log("artifacts.draft_saved");
         return saved;
@@ -581,17 +611,24 @@ public class Artifacts {
      * What a save names besides the artifact (Story 7.5 part B): the rule check of its text to link to it
      * ({@code ruleCheckId}; null for none) and whether it overrides a record ({@code override}, then {@code overrides}
      * the record's id, null for a malformed one, which is refused as any other target), and from Story 7.6 part B the
-     * balance check of its content to link to it ({@code balanceCheckId}; null for none; a draft's save only).
+     * balance check of its content to link to it ({@code balanceCheckId}; null for none; a draft's save only), and from
+     * contract 1.99.0 whether the artifact's scope is its whole system ({@code systemWide}; false: its campaign only).
      * {@code toString} names ids only.
      */
-    public record AtSave(UUID ruleCheckId, boolean override, UUID overrides, UUID balanceCheckId) {
+    public record AtSave(UUID ruleCheckId, boolean override, UUID overrides, UUID balanceCheckId,
+                         boolean systemWide) {
 
         /** A save that names nothing besides. */
-        public static final AtSave NONE = new AtSave(null, false, null, null);
+        public static final AtSave NONE = new AtSave(null, false, null, null, false);
 
-        /** A save that names no balance check (the hand-written form never does). */
+        /** A save in its campaign's scope. */
+        public AtSave(UUID ruleCheckId, boolean override, UUID overrides, UUID balanceCheckId) {
+            this(ruleCheckId, override, overrides, balanceCheckId, false);
+        }
+
+        /** A save in its campaign's scope that names no balance check (the hand-written form never does). */
         public AtSave(UUID ruleCheckId, boolean override, UUID overrides) {
-            this(ruleCheckId, override, overrides, null);
+            this(ruleCheckId, override, overrides, null, false);
         }
     }
 
@@ -601,7 +638,8 @@ public class Artifacts {
      * a rule, its check linked at version 1 ({@link RuleChecks#link}: a check that is not an unlinked one of the owner
      * and of this campaign, made of this rule's own text, is ignored, never refused), and (Story 7.6 part B), for an
      * offered type, its balance check linked the same way ({@link BalanceChecks#link}: it must be of the saved type and
-     * text too). Answers the artifact with its mark and its checks.
+     * text too), and (contract 1.99.0) its system's scope when the save asks for it. Answers the artifact with its mark,
+     * its checks and its scope.
      */
     private Artifact atSave(Artifact created, AtSave atSave) {
         Artifact saved = created;
@@ -625,6 +663,10 @@ public class Artifacts {
                 saved = saved.withBalanceCheck(checks.latest(created.campaignId(), created.id(), created.recordType())
                         .orElse(null));
             }
+        }
+        if (atSave.systemWide()) {
+            systemScopes.insert(new ArtifactSystemScopeRow(created.id(), OwnerContext.require(), created.createdAt()));
+            saved = saved.withSystemWide(true);
         }
         return saved;
     }
@@ -684,8 +726,9 @@ public class Artifacts {
             List<ArtifactRecords.Identity> rows = records.list(campaign.id(), shared, recordType, cursor, offset,
                     limit + 1);
             List<ArtifactRecords.Identity> shown = rows.subList(0, Math.min(limit, rows.size()));
-            Map<UUID, ArtifactVersionRow> latest = versions.latest(shown.stream().map(ArtifactRecords.Identity::id)
-                    .toList());
+            List<UUID> ids = shown.stream().map(ArtifactRecords.Identity::id).toList();
+            Map<UUID, ArtifactVersionRow> latest = versions.latest(ids);
+            Set<UUID> systemWide = systemScopes.among(ids);
             List<Summary> items = new ArrayList<>(shown.size());
             for (ArtifactRecords.Identity identity : shown) {
                 ArtifactVersionRow version = latest.get(identity.id());
@@ -696,7 +739,7 @@ public class Artifacts {
                 items.add(new Summary(identity.id(), identity.recordType(),
                         vault.decryptText(binding(FIELD_NAME, identity.id(), owner), version.name()), version.number(),
                         identity.createdAt(), own ? null : sharedFrom.get(identity.id()), own ? identity.shieldId()
-                        : null));
+                        : null, systemWide.contains(identity.id())));
             }
             UUID next = rows.size() > limit ? shown.getLast().id() : null;
             return new Page(items, next, records.count(campaign.id(), shared, recordType),
@@ -738,7 +781,8 @@ public class Artifacts {
                     .flatMap(identity -> library.campaign(identity.campaignId()).flatMap(from ->
                             version(identity, number, campaign.id(), owner).map(artifact -> {
                                 shared[0] = true;
-                                return artifact.sharedFrom(new SharedFrom(from.id(), from.name()));
+                                return artifact.withSystemWide(systemWide(identity.id()))
+                                        .sharedFrom(new SharedFrom(from.id(), from.name()));
                             })));
         }));
         log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
@@ -1271,6 +1315,49 @@ public class Artifacts {
     }
 
     /**
+     * The GM gives the owner's artifact {@code artifactId} of the campaign {@code campaignId} the scope of its whole
+     * system, or its campaign's only when {@code systemWide} is false (contract 1.99.0), as the class says: no version,
+     * no index job and no change to its shares; the scope it already has is answered unchanged. Answers the artifact with
+     * its newest version and its scope, or empty when the campaign is not the owner's or not readable, or the artifact
+     * is not the campaign's (nothing changes then).
+     */
+    public Optional<Artifact> setSystemWide(UUID campaignId, UUID artifactId, boolean systemWide) {
+        UUID owner = OwnerContext.require();
+        boolean[] changed = {false};
+        Optional<Artifact> found = writing(() -> library.campaign(campaignId).flatMap(campaign ->
+                records.find(campaign.id(), artifactId).flatMap(identity -> {
+                    UUID id = identity.id();
+                    // The lock a sharing, an edit and a delete take: two changes of one artifact's scope take turns, and
+                    // one that waited on a delete finds the artifact gone, its versions too once that pass ran.
+                    Optional<ArtifactVersionRow> newest = versions.latest(id);
+                    if (newest.isEmpty()) {
+                        return Optional.<Artifact>empty();
+                    }
+                    versions.lock(id, newest.get().number());
+                    if (records.find(campaign.id(), id).isEmpty()) {
+                        return Optional.<Artifact>empty();
+                    }
+                    if (!systemWide) {
+                        changed[0] = systemScopes.deleteOf(List.of(id)) > 0;
+                    } else if (!systemWide(id)) {
+                        systemScopes.insert(new ArtifactSystemScopeRow(id, owner,
+                                clock.instant().truncatedTo(ChronoUnit.MICROS)));
+                        changed[0] = true;
+                    }
+                    return Optional.of(newest(identity, owner));
+                })));
+        log.atInfo().addKeyValue("ownerId", owner).addKeyValue("campaignId", campaignId)
+                .addKeyValue("artifactId", artifactId).addKeyValue("found", found.isPresent())
+                .addKeyValue("systemWide", systemWide).addKeyValue("changed", changed[0]).log("artifacts.scope_set");
+        return found;
+    }
+
+    /** Whether the scope of the owner's artifact {@code id} is its whole system, in the caller's transaction. */
+    private boolean systemWide(UUID id) {
+        return !systemScopes.among(List.of(id)).isEmpty();
+    }
+
+    /**
      * Moves the owner's note {@code artifactId} of the campaign {@code campaignId}, which a Shield holds, to the
      * campaign's Shield {@code shieldId} (Story 6.2 part B), as the class says: no version, no index job and no change
      * to its content; moving it to its own Shield answers it unchanged. Answers the note with its newest version, or
@@ -1395,13 +1482,14 @@ public class Artifacts {
      * part A with its mark ({@link RecordRelations#mark}), null for none, from part B with its relations
      * ({@link RecordRelations#related}), from Story 5.6 part A with the campaigns it is shared with, and from Story 7.5
      * part A with its newest rule check ({@link RuleChecks#latest}), and from Story 7.6 part A with its newest balance
-     * check ({@link BalanceChecks#latest}).
+     * check ({@link BalanceChecks#latest}), and from contract 1.99.0 with its scope.
      */
     private Artifact linked(Artifact artifact) {
         Overridden mark = relations.mark(artifact.campaignId(), artifact.id()).map(Overridden::of).orElse(null);
         Artifact marked = artifact.withOverride(mark)
                 .withRelated(relations.related(artifact.campaignId(), artifact.id()))
                 .withSharedWith(sharedWith(artifact.id()))
+                .withSystemWide(systemWide(artifact.id()))
                 // Story 7.5 part A: only a rule has a check; one retyped since shows none. Part B: a conflict with the
                 // record it overrides now is left out.
                 .withRuleCheck(RuleChecks.RULE.equals(artifact.recordType())

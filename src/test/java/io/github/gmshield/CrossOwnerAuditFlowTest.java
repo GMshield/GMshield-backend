@@ -12,6 +12,7 @@ import io.github.gmshield.accounts.data.SignInAttemptStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactIndexStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactReferenceStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactShareStore;
+import io.github.gmshield.artifacts.data.InMemoryArtifactSystemScopeStore;
 import io.github.gmshield.artifacts.data.InMemoryArtifactVersionStore;
 import io.github.gmshield.audit.data.AuditStore;
 import io.github.gmshield.audit.data.InMemoryAuditStore;
@@ -329,6 +330,9 @@ class CrossOwnerAuditFlowTest {
             // an artifact's sharing with other campaigns of its system (Story 5.6 part A)
             route("PUT", "/api/v1/campaigns/{campaignId}/artifacts/{artifactId}/sharing", "campaignId", "campaign",
                     "artifactId", "artifact").json("{\"campaignIds\":[]}").own("campaignId"),
+            // an artifact's scope: its campaign or its whole system (contract 1.99.0)
+            route("PUT", "/api/v1/campaigns/{campaignId}/artifacts/{artifactId}/scope", "campaignId", "campaign",
+                    "artifactId", "artifact").json("{\"scope\":\"system\"}").own("campaignId"),
             // an export of a campaign's artifacts (Story 5.7 part A): the artifact is named in the query
             route("GET", "/api/v1/campaigns/{campaignId}/artifacts/export", "campaignId", "campaign")
                     .query("ids={artifact}&format=txt").own("campaignId"),
@@ -498,6 +502,8 @@ class CrossOwnerAuditFlowTest {
     @Autowired
     private InMemoryArtifactShareStore artifactShares;
     @Autowired
+    private InMemoryArtifactSystemScopeStore artifactSystemScopes;
+    @Autowired
     private InMemoryRecordRelationStore recordRelations;
     @Autowired
     private InMemoryMaterialStore materials;
@@ -580,7 +586,7 @@ class CrossOwnerAuditFlowTest {
         if (stores == null) {
             stores = new InMemoryCrossOwnerAuditStores(new InMemoryCrossOwnerAuditStores.Twins(accounts, jobs, stream,
                     library, deletions, scopes, knowledge, records, ontology, artifactVersions, artifactIndex,
-                    artifactReferences, recordRelations, artifactShares, materials,
+                    artifactReferences, recordRelations, artifactShares, artifactSystemScopes, materials,
                     uploads, index, conversations, references, searches, ruleChecks, balanceChecks, clock,
                     vault, dataExports, exports), START);
         }
@@ -1049,6 +1055,27 @@ class CrossOwnerAuditFlowTest {
         HttpResponse<String> random = get(b, "/api/v1/campaigns/" + UUID.randomUUID() + "/artifacts");
         assertThat(foreign.statusCode()).isEqualTo(random.statusCode()).isEqualTo(404);
         assertThat(foreign.body()).doesNotContain("Kael");
+    }
+
+    /**
+     * Contract 1.99.0: an artifact of A valid for A's whole system is in A's other campaign, never in B's list, nor read
+     * from B's campaign, which is of another system whatever its name.
+     */
+    @Test
+    void anotherAccountsSystemWideArtifactIsInNoCampaignOfTheirs() throws Exception {
+        Gm a = signUp();
+        Gm b = signUp();
+        String theirs = artifact(a, "Espada de Kael");
+        String path = "/api/v1/campaigns/" + a.campaign() + "/artifacts/" + theirs;
+        HttpResponse<String> set = send(a, "PUT", path + "/scope", "{\"scope\":\"system\"}");
+        assertThat(set.statusCode()).as(set.body()).isEqualTo(200);
+
+        assertThat(json(get(b, "/api/v1/campaigns/" + b.campaign() + "/artifacts")).path("total").asLong()).isZero();
+        assertThat(json(get(b, "/api/v1/campaigns/" + b.campaign() + "/items")).toString()).doesNotContain(theirs);
+        assertThat(get(b, "/api/v1/campaigns/" + b.campaign() + "/artifacts/" + theirs).statusCode()).isEqualTo(404);
+        assertThat(get(b, path).statusCode()).isEqualTo(404);
+        assertThat(send(b, "PUT", path + "/scope", "{\"scope\":\"campaign\"}").statusCode()).isEqualTo(404);
+        assertThat(json(get(a, path)).path("scope").asString()).isEqualTo("system");
     }
 
     /** A worker call's response as the audit compares answers. */
