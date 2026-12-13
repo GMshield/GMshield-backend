@@ -289,10 +289,11 @@ public class Conversations {
      * What a turn's {@code done} event says beside {@code stopped} (Story 3.8): its source references, its frozen
      * model-knowledge switch, and whether a {@code model} tier event was stored with it. From Story 5.3 part B, a
      * draft's stored proposal, decrypted (null when it has none). From contract 1.93.0, the turn's kind as stored now
-     * (a turn asked as {@code auto} learns it from its {@code done}).
+     * (a turn asked as {@code auto} learns it from its {@code done}). From contract 1.98.0, whether an {@code own} tier
+     * event was stored with it ({@code ownContent}: its text holds the GM's own content, so it is not silent).
      */
     public record Ending(List<TurnReference> references, boolean modelKnowledge, boolean modelTier,
-                         Proposal proposal, TurnKind kind) {
+                         Proposal proposal, TurnKind kind, boolean ownContent) {
 
         public Ending {
             references = List.copyOf(references);
@@ -1011,8 +1012,8 @@ public class Conversations {
         for (TurnEvent event : events) {
             ObjectNode data = TurnEvent.DONE.equals(event.type())
                     ? TurnEvents.doneData(new Ending(references, row.modelKnowledge(), row.modelKnowledge()
-                            && events.stream().anyMatch(Conversations::modelTier), proposal(row),
-                            TurnKind.ofStored(row.kind())), event.stopped())
+                            && TurnEvents.modelTier(events), proposal(row),
+                            TurnKind.ofStored(row.kind()), TurnEvents.ownContent(events)), event.stopped())
                     : TurnEvents.data(event);
             stored.add(new StoredEvent(event.sequence(), event.type(), data));
         }
@@ -1042,10 +1043,6 @@ public class Conversations {
     private Proposal proposal(TurnRow row) {
         return row.proposed() ? new Proposal(vault.decryptText(proposalName(row.id(), row.ownerId()),
                 row.proposalName()), row.proposalType()) : null;
-    }
-
-    private static boolean modelTier(TurnEvent event) {
-        return TurnEvent.TIER.equals(event.type()) && TurnEvent.MODEL.equals(event.tier());
     }
 
     /** {@code text}'s first {@code max} code points. */
@@ -1220,8 +1217,9 @@ public class Conversations {
 
     /**
      * Whether the turn is done and can be saved (Story 3.12): not stopped, its last stored event a {@code done} event
-     * that is not marked stopped, and not silent (it has a source reference, or a {@code model} tier part on a turn whose
-     * model knowledge was on: the same rule as the {@code done} event's {@code silent}, {@link TurnEvents#doneData}).
+     * that is not marked stopped, and not silent (it has a source reference, a {@code model} tier part on a turn whose
+     * model knowledge was on, or, from contract 1.98.0, an {@code own} tier part, the GM's own content: the one rule
+     * of the {@code done} event's {@code silent}, {@link TurnEvents#silent}).
      */
     private boolean done(TurnRow turn) {
         if (turn.stoppedAt() != null) {
@@ -1236,7 +1234,7 @@ public class Conversations {
                 || events.getLast().stopped()) {
             return false;
         }
-        return !references.isEmpty() || turn.modelKnowledge() && events.stream().anyMatch(Conversations::modelTier);
+        return !TurnEvents.silent(false, !references.isEmpty(), turn.modelKnowledge(), events);
     }
 
     /**
@@ -1433,15 +1431,17 @@ public class Conversations {
     /**
      * The owner's turn's {@link Ending}: its references ({@link #references}), the model-knowledge switch frozen with
      * it (false for an unknown turn or another owner's), whether one of its stored events is a {@code model} tier
-     * marker, and (Story 5.3 part B) its stored proposal.
+     * marker, (Story 5.3 part B) its stored proposal, and (contract 1.98.0) whether one of its stored events is an
+     * {@code own} tier marker.
      */
     public Ending ending(UUID turnId) {
         return reading(() -> {
             Optional<TurnRow> row = turnId == null ? Optional.empty() : store.findTurn(turnId);
             boolean modelKnowledge = row.map(TurnRow::modelKnowledge).orElse(false);
-            boolean modelTier = modelKnowledge && storedEvents(turnId, 0).stream().anyMatch(Conversations::modelTier);
+            List<TurnEvent> events = storedEvents(turnId, 0);
+            boolean modelTier = modelKnowledge && TurnEvents.modelTier(events);
             return new Ending(references(turnId), modelKnowledge, modelTier, row.map(this::proposal).orElse(null),
-                    TurnKind.ofStored(row.map(TurnRow::kind).orElse(null)));
+                    TurnKind.ofStored(row.map(TurnRow::kind).orElse(null)), TurnEvents.ownContent(events));
         });
     }
 

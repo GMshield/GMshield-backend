@@ -5604,7 +5604,7 @@
             "type" : "array"
           },
           "silent" : {
-            "description" : "True exactly when the answer was not stopped, references is empty and the turn has no model tier event: the sources say nothing about the question",
+            "description" : "True exactly when the answer was not stopped, references is empty and the turn has no model tier event and (contract 1.98.0) no own tier event: the sources say nothing about the question, and the turn's text holds nothing of the GM's own. A turn with an own tier event is shown, bookmarked and, when a draft, saved as any done turn, with no reference at all",
             "type" : "boolean"
           },
           "stopped" : {
@@ -5762,7 +5762,7 @@
         "type" : "object"
       },
       "TurnTierEvent" : {
-        "description" : "The data of a tier event (Story 3.7): the sources disagree, and the version of this tier of the scope starts at a place of the answer's text. The campaign's version comes first; each other tier's follows as an alternative. Only a tier with a source in the turn's scope. From contract 1.27.0 the tier model (Story 3.8) starts a part from the model's own knowledge, which has no reference; only on a turn whose model knowledge was on",
+        "description" : "The data of a tier event (Story 3.7): the sources disagree, and the version of this tier of the scope starts at a place of the answer's text. The campaign's version comes first; each other tier's follows as an alternative. Only a tier with a source in the turn's scope. From contract 1.27.0 the tier model (Story 3.8) starts a part from the model's own knowledge, which has no reference; only on a turn whose model knowledge was on. From contract 1.98.0 the tier own starts a part that holds the GM's own content: what the GM stated or dictated, written with no source (a draft of content the GM gave, at offset 0, or the paragraph of an answer that says what the GM said earlier in the conversation). It has no reference, depends on neither the scope nor model knowledge, and a turn with one is never silent. A client that does not know a tier word ignores the event",
         "properties" : {
           "offset" : {
             "description" : "Where the tier's version starts, in code points of the answer's text",
@@ -5771,7 +5771,7 @@
             "type" : "integer"
           },
           "tier" : {
-            "enum" : [ "campaign", "system", "other", "model" ],
+            "enum" : [ "campaign", "system", "other", "model", "own" ],
             "type" : "string"
           }
         },
@@ -5824,7 +5824,7 @@
   },
   "info" : {
     "title" : "GMshield public API",
-    "version" : "1.97.0"
+    "version" : "1.98.0"
   },
   "openapi" : "3.1.0",
   "paths" : {

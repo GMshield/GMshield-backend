@@ -7,8 +7,9 @@ import java.util.UUID;
  * {@code delta} with its text, {@code citation} with a passage id (or, Story 4.3 part C, a record id) and an offset,
  * {@code tier} with a tier word and an
  * offset (Story 3.7: that tier's version of the answer starts there; Story 3.8: {@value #MODEL} starts a part from the
- * model's own knowledge), {@code done} ({@code stopped} when the GM stopped the answer, Story 2.6), or {@code error}
- * with a code. {@code toString} never names the text.
+ * model's own knowledge; contract 1.98.0: {@value #OWN} starts a part that holds the GM's own content), {@code done}
+ * ({@code stopped} when the GM stopped the answer, Story 2.6), or {@code error} with a code. {@code toString} never
+ * names the text.
  */
 public record TurnEvent(long sequence, String type, String text, UUID passageId, UUID recordId, Integer offset,
                         String code, boolean stopped, String tier) {
@@ -20,6 +21,11 @@ public record TurnEvent(long sequence, String type, String text, UUID passageId,
     public static final String ERROR = "error";
     /** The tier word of a part from the model's own knowledge (Story 3.8): a turn-event tier, never a source's. */
     public static final String MODEL = "model";
+    /**
+     * The tier word of a part that holds the GM's own content (contract 1.98.0): what the GM stated or dictated, which
+     * the worker wrote with no source. A turn-event tier, never a source's; a turn that stored one is not silent.
+     */
+    public static final String OWN = "own";
 
     /** Whether the answer ends with this event. */
     public boolean last() {

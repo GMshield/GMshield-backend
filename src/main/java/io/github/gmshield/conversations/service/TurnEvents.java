@@ -13,7 +13,8 @@ import tools.jackson.databind.node.ObjectNode;
  * How a batch's events are stored (Story 2.4): one JSON array, encrypted as a whole, of {@code {"type": "delta",
  * "text"}}, {@code {"type": "citation", "passageId", "offset"}} (or, Story 4.3 part C, {@code "recordId"} in place of
  * {@code "passageId"}), {@code {"type": "tier", "tier", "offset"}} (Story
- * 3.7), {@code {"type": "done"}} (with {@code "stopped": true} when the GM stopped the answer, Story 2.6) and
+ * 3.7; from contract 1.98.0 the tier may be {@code own}, the GM's own content), {@code {"type": "done"}} (with
+ * {@code "stopped": true} when the GM stopped the answer, Story 2.6) and
  * {@code {"type": "error", "code"}}, in order. Their sequences are the batch row's, so they are not stored here.
  */
 final class TurnEvents {
@@ -83,8 +84,9 @@ final class TurnEvents {
      * cited artifact's reference carries {@code artifactId}, {@code artifactVersion}, {@code recordType}, {@code name},
      * {@code fields}, {@code removed} and {@code tier}, and none of {@code materialName}, {@code sectionPath},
      * {@code page} and {@code passageIds}. {@code stopped} (Story 2.6) is whether the GM stopped the
-     * answer; {@code silent} is true exactly when it was not stopped, there is no reference and (Story 3.8) no
-     * {@code model} tier event was stored: a stopped answer is never the silent one. {@code modelKnowledge} is the
+     * answer; {@code silent} is {@link #silent}: true exactly when it was not stopped, there is no reference, (Story
+     * 3.8) no {@code model} tier event was stored and (contract 1.98.0) no {@code own} tier event was stored: a stopped
+     * answer is never the silent one, and neither is one that holds the GM's own content. {@code modelKnowledge} is the
      * turn's frozen switch. {@code proposal: {name, recordType}} (Story 5.3 part B, {@code recordType} a key or null)
      * is present only when the turn has a stored proposal and is neither stopped nor silent: whether a draft is silent
      * is worked out here, so a silent draft's proposal is hidden here too, never when it is stored. {@code kind}
@@ -94,7 +96,7 @@ final class TurnEvents {
     static ObjectNode doneData(Conversations.Ending ending, boolean stopped) {
         List<TurnReference> references = ending.references();
         ObjectNode data = JsonNodeFactory.instance.objectNode();
-        boolean silent = !stopped && references.isEmpty() && !ending.modelTier();
+        boolean silent = !stopped && references.isEmpty() && !ending.modelTier() && !ending.ownContent();
         data.put("stopped", stopped);
         data.put("silent", silent);
         data.put("modelKnowledge", ending.modelKnowledge());
@@ -143,6 +145,31 @@ final class TurnEvents {
             }
         }
         return data;
+    }
+
+    /** Whether one of the events is a {@code model} tier marker (Story 3.8): a part from the model's own knowledge. */
+    static boolean modelTier(List<TurnEvent> events) {
+        return events.stream().anyMatch(event -> TurnEvent.TIER.equals(event.type())
+                && TurnEvent.MODEL.equals(event.tier()));
+    }
+
+    /**
+     * Whether one of the events is an {@code own} tier marker (contract 1.98.0): the turn's text holds the GM's own
+     * content, which the worker wrote with no source.
+     */
+    static boolean ownContent(List<TurnEvent> events) {
+        return events.stream().anyMatch(event -> TurnEvent.TIER.equals(event.type())
+                && TurnEvent.OWN.equals(event.tier()));
+    }
+
+    /**
+     * The one rule of a silent turn, for every place that asks: a turn that ended {@code done} is silent exactly when
+     * it was not stopped, has no source reference, has no {@code model} tier part while its model knowledge was on,
+     * and (contract 1.98.0) has no {@code own} tier part. A silent turn's text is the sentence that the sources say
+     * nothing: it is not shown, saved, bookmarked or counted as an answer. {@code events} are the turn's stored events.
+     */
+    static boolean silent(boolean stopped, boolean referenced, boolean modelKnowledge, List<TurnEvent> events) {
+        return !stopped && !referenced && !(modelKnowledge && modelTier(events)) && !ownContent(events);
     }
 
     /** {@link #doneData} as one line of JSON. */

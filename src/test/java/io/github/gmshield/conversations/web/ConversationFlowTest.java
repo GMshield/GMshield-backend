@@ -814,6 +814,12 @@ class ConversationFlowTest {
                 "{\"batch\":1,\"events\":[{\"type\":\"tier\",\"tier\":\"model\",\"offset\":0,"
                         + "\"text\":\"a\"}]}",
                 "{\"batch\":1,\"events\":[{\"type\":\"tier\",\"tier\":\"MODEL\",\"offset\":0}]}",
+                // Contract 1.38.0: the GM's own content is a tier word like the others, with the same fields.
+                "{\"batch\":1,\"events\":[{\"type\":\"tier\",\"tier\":\"own\"}]}",
+                "{\"batch\":1,\"events\":[{\"type\":\"tier\",\"tier\":\"OWN\",\"offset\":0}]}",
+                "{\"batch\":1,\"events\":[{\"type\":\"tier\",\"tier\":\"own\",\"offset\":0,"
+                        + "\"text\":\"a\"}]}",
+                "{\"batch\":1,\"events\":[{\"type\":\"tier\",\"tier\":\"gm\",\"offset\":0}]}",
                 "{\"batch\":1,\"events\":[{\"type\":\"tier\",\"tier\":\"campaign\",\"offset\":0,"
                         + "\"text\":\"a\"}]}",
                 "{\"batch\":1,\"events\":[{\"type\":\"tier\",\"tier\":\"campaign\",\"offset\":0,"
@@ -1307,6 +1313,138 @@ class ConversationFlowTest {
         assertThat(done.path("stopped").asBoolean()).isTrue();
         assertThat(done.path("silent").asBoolean()).isFalse();
         assertThat(done.path("modelKnowledge").asBoolean()).isTrue();
+    }
+
+    // --- Contract 1.98.0 (internal 1.38.0): the GM's own content is not silent
+
+    private static final String DICTATED = "As margens de crítico vão de 90 a 00.";
+    private static final String OWN_DRAFT = "## Margem de crítico\n\n- Margem: de 90 a 00\n";
+    private static final String OWN_PROPOSED = "{\"outcome\":\"done\",\"result\":{\"kind\":\"draft\",\"proposal\":"
+            + "{\"name\":\"Margem de crítico\",\"recordType\":\"rule\"}}}";
+
+    /** The {@code conversation.references_stored} line of the turn says these two values. */
+    private void assertStoredLine(UUID turnId, boolean ownContent, boolean silent) {
+        assertThat(logged.list).anySatisfy(event -> {
+            assertThat(event.getFormattedMessage()).isEqualTo("conversation.references_stored");
+            Map<String, Object> pairs = new LinkedHashMap<>();
+            event.getKeyValuePairs().forEach(pair -> pairs.put(pair.key, pair.value));
+            assertThat(pairs).containsEntry("turnId", turnId).containsEntry("references", 0)
+                    .containsEntry("ownContent", ownContent).containsEntry("silent", silent);
+        });
+    }
+
+    @Test
+    void aDraftOfTheGmsOwnContentWithNoSourceIsNotSilentAndIsOfferedSavedAndBookmarked() throws Exception {
+        Gm gm = signUp();
+        // Model knowledge is off and the scope holds no source at all: the own marker depends on neither.
+        // Asked as a draft, and asked as auto in the rules assistant and decided a draft by the worker.
+        UUID asked = turnId(askKind(gm, DICTATED, null, null, "draft"));
+        UUID decided = turnId(askKind(gm, DICTATED, null, "rules", "auto"));
+        for (UUID turnId : List.of(asked, decided)) {
+            Claim claim = claim(jobOf(turnId));
+            assertThat(claim.input().path("ownContent").isBoolean()).isTrue();
+            assertThat(claim.input().path("ownContent").asBoolean()).isTrue();
+            assertThat(claim.input().path("modelKnowledge").asBoolean()).isFalse();
+            // The worker adds the marker at the end of the stream, at offset 0; a model marker is still dropped.
+            assertThat(postEvents(claim, 1, List.of(delta(OWN_DRAFT), tier("model", 3), tier("own", 0)), List.of())
+                    .statusCode()).isEqualTo(200);
+            assertThat(report(claim, OWN_PROPOSED).statusCode()).isEqualTo(204);
+
+            List<Event> events = streamAll(gm, turnId, null);
+            assertThat(events).extracting(Event::name).containsExactly("delta", "tier", "done");
+            assertThat(JSON.readTree(events.get(1).data())).isEqualTo(JSON.readTree("{\"tier\":\"own\",\"offset\":0}"));
+            JsonNode done = done(gm, turnId, null);
+            assertThat(done.path("silent").asBoolean()).isFalse();
+            assertThat(done.path("stopped").asBoolean()).isFalse();
+            assertThat(done.path("modelKnowledge").asBoolean()).isFalse();
+            assertThat(done.path("references")).isEmpty();
+            assertThat(done.path("kind").asString()).isEqualTo("draft");
+            assertThat(done.path("proposal").path("name").asString()).isEqualTo("Margem de crítico");
+            assertThat(done.path("proposal").path("recordType").asString()).isEqualTo("rule");
+            // Replayed after the delta: the same marker, and the same done.
+            assertThat(streamAll(gm, turnId, "1")).extracting(Event::id, Event::name)
+                    .containsExactly(tuple("2", "tier"), tuple("3", "done"));
+            assertThat(saving(gm, turnId).path("state").asString()).isEqualTo("offered");
+            assertThat(references.anyOfTurn(turnId)).isEmpty();
+            assertStoredLine(turnId, true, false);
+            // Bookmarked as any done turn, and saved as an artifact with no reference.
+            assertThat(bookmark(gm, "PUT", turnId.toString()).statusCode()).isEqualTo(204);
+            assertThat(conversations.turns.get(turnId).bookmarkedAt()).isNotNull();
+            HttpResponse<String> saved = saveDraft(gm, turnId, "{\"name\":\"Margem de crítico\",\"recordType\":\"rule\"}");
+            assertThat(saved.statusCode()).as(saved.body()).isEqualTo(201);
+            assertThat(json(saved).path("content").asString()).isEqualTo(OWN_DRAFT.strip());
+            assertThat(json(saved).path("references")).isEmpty();
+            assertThat(saving(gm, turnId).path("state").asString()).isEqualTo("saved");
+        }
+        assertThat(conversations.turns.get(decided).kind()).isEqualTo(TurnRow.DRAFT);
+        assertThat(json(get(gm, "/api/v1/campaigns/" + gm.campaign() + "/artifacts")).path("total").asLong())
+                .isEqualTo(2);
+        // The text never reaches a line.
+        assertThat(logged.list).allSatisfy(event -> assertThat(event.getFormattedMessage() + " "
+                + event.getKeyValuePairs()).doesNotContain("Margem").doesNotContain("90 a 00"));
+    }
+
+    @Test
+    void theSameDraftWithoutTheOwnMarkerStaysSilentWithNoProposalAndIsNeitherSavedNorBookmarked() throws Exception {
+        Gm gm = signUp();
+        UUID turnId = turnId(askKind(gm, DICTATED, null, "rules", "auto"));
+        Claim claim = claim(jobOf(turnId));
+        assertThat(postEvents(claim, 1, List.of(delta("Nada nas fontes serve para este pedido.")), List.of())
+                .statusCode()).isEqualTo(200);
+        assertThat(report(claim, OWN_PROPOSED).statusCode()).isEqualTo(204);
+
+        JsonNode done = done(gm, turnId, null);
+        assertThat(done.path("silent").asBoolean()).isTrue();
+        assertThat(done.path("kind").asString()).isEqualTo("draft");
+        assertThat(done.has("proposal")).isFalse();
+        assertThat(streamAll(gm, turnId, null)).extracting(Event::name).containsExactly("delta", "done");
+        assertStoredLine(turnId, false, true);
+        assertThat(saving(gm, turnId).isMissingNode()).isTrue();
+        assertProblem(saveDraft(gm, turnId, "{\"name\":\"Margem\",\"recordType\":\"rule\"}"), 409,
+                "conversation.turn_not_saveable");
+        assertProblem(saveDecline(gm, "PUT", turnId.toString()), 409, "conversation.turn_not_saveable");
+        assertProblem(bookmark(gm, "PUT", turnId.toString()), 409, "conversation.turn_not_done");
+        assertThat(conversations.turns.get(turnId).bookmarkedAt()).isNull();
+        assertThat(json(get(gm, "/api/v1/campaigns/" + gm.campaign() + "/artifacts")).path("total").asLong())
+                .isZero();
+    }
+
+    @Test
+    void anAnswerSayingWhatTheGmSaidEarlierIsNotSilentIsBookmarkedAndIsNeverOfferedForSaving() throws Exception {
+        Gm gm = signUp();
+        String said = "Você definiu antes nesta conversa: a margem de crítico vai de 90 a 00.";
+        UUID turnId = turnId(ask(gm, gm.campaign(), "Qual é a margem de crítico?"));
+        Claim claim = claim(jobOf(turnId));
+        assertThat(claim.input().path("ownContent").asBoolean()).isTrue();
+        assertThat(postEvents(claim, 1, List.of(tier("own", 0), delta(said)), List.of()).statusCode())
+                .isEqualTo(200);
+        assertThat(report(claim, "{\"outcome\":\"done\"}").statusCode()).isEqualTo(204);
+
+        List<Event> events = streamAll(gm, turnId, null);
+        assertThat(events).extracting(Event::name).containsExactly("tier", "delta", "done");
+        assertThat(JSON.readTree(events.getFirst().data())).isEqualTo(JSON.readTree("{\"tier\":\"own\",\"offset\":0}"));
+        JsonNode done = done(gm, turnId, null);
+        assertThat(done.path("silent").asBoolean()).isFalse();
+        assertThat(done.path("modelKnowledge").asBoolean()).isFalse();
+        assertThat(done.path("references")).isEmpty();
+        assertThat(done.has("proposal")).isFalse();
+        assertStoredLine(turnId, true, false);
+        assertThat(bookmark(gm, "PUT", turnId.toString()).statusCode()).isEqualTo(204);
+        assertThat(savedIds(gm, SAVED)).containsExactly(turnId.toString());
+        // An answer is never offered for saving as an artifact, own content or not.
+        assertThat(saving(gm, turnId).isMissingNode()).isTrue();
+        assertProblem(saveDraft(gm, turnId, "{\"name\":\"Margem\",\"recordType\":\"rule\"}"), 409,
+                "conversation.turn_not_saveable");
+        // A stopped answer with an own part is stopped, never silent, and not bookmarked.
+        UUID stopped = turnId(ask(gm, gm.campaign(), "E a margem de falha?"));
+        Claim running = claim(jobOf(stopped));
+        assertThat(postEvents(running, 1, List.of(tier("own", 0), delta("Você definiu")), List.of()).statusCode())
+                .isEqualTo(200);
+        assertThat(stopTurn(gm, stopped).statusCode()).isEqualTo(204);
+        JsonNode ended = done(gm, stopped, null);
+        assertThat(ended.path("stopped").asBoolean()).isTrue();
+        assertThat(ended.path("silent").asBoolean()).isFalse();
+        assertProblem(bookmark(gm, "PUT", stopped.toString()), 409, "conversation.turn_not_done");
     }
 
     // --- Story 2.6: stop an answer
@@ -4965,8 +5103,8 @@ class ConversationFlowTest {
 
     /**
      * The data of the turn's done event, after the invariant: silent exactly when not stopped, with no reference
-     * (Story 2.6) and with no model tier event (Story 3.8); modelKnowledge is the turn's frozen switch; and the turn has
-     * one final event, its last.
+     * (Story 2.6), with no model tier event (Story 3.8) and with no own tier event (contract 1.98.0); modelKnowledge is
+     * the turn's frozen switch; and the turn has one final event, its last.
      */
     private JsonNode done(Gm gm, UUID turnId, String lastEventId) throws Exception {
         List<Event> events = streamAll(gm, turnId, lastEventId);
@@ -4979,10 +5117,10 @@ class ConversationFlowTest {
         assertThat(data.path("modelKnowledge").isBoolean()).isTrue();
         assertThat(data.path("modelKnowledge").asBoolean()).isEqualTo(conversations.turns.get(turnId).modelKnowledge());
         assertThat(data.path("references").isArray()).isTrue();
-        boolean modelTier = streamAll(gm, turnId, null).stream().anyMatch(event -> "tier".equals(event.name())
-                && "model".equals(JSON.readTree(event.data()).path("tier").asString()));
-        assertThat(data.path("silent").asBoolean())
-                .isEqualTo(!data.path("stopped").asBoolean() && data.path("references").isEmpty() && !modelTier);
+        List<String> tiers = streamAll(gm, turnId, null).stream().filter(event -> "tier".equals(event.name()))
+                .map(event -> JSON.readTree(event.data()).path("tier").asString()).toList();
+        assertThat(data.path("silent").asBoolean()).isEqualTo(!data.path("stopped").asBoolean()
+                && data.path("references").isEmpty() && !tiers.contains("model") && !tiers.contains("own"));
         return data;
     }
 
