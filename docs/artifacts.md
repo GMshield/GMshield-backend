@@ -1,6 +1,6 @@
 # Artifacts: what the GM writes and keeps
 
-The `artifacts` module holds what a GM writes and keeps in a campaign: artifacts with their versions, notes in a Shield, overrides of system records, relations, sharing between campaigns and exports to files. This file covers writing, indexing, editing, deleting, saving a draft from a conversation, overriding and relating records, sharing, exporting, notes, the item encyclopedia, and the rule and balance checks made at saving.
+The `artifacts` module holds what a GM writes and keeps in a campaign: artifacts with their versions, notes in a Shield, overrides of system records, relations, sharing between campaigns, the scope that makes an artifact valid for its whole game system, and exports to files. This file covers writing, indexing, editing, deleting, saving a draft from a conversation, overriding and relating records, sharing, the scope, exporting, notes, the item encyclopedia, and the rule and balance checks made at saving.
 
 ## Write an artifact by hand
 
@@ -372,6 +372,47 @@ What [Share an artifact](#share-an-artifact) shared into campaign B is listed th
 - No migration, no index change. Log lines: `artifacts.listed` gains `sharedShown`. Deploy order: backend, then
   frontend (the 1.52.0 frontend shows shared rows as plain rows that open the read-only page). Internal contract and
   worker unchanged.
+
+## An artifact of the whole game system
+
+_`artifacts`, `scope`, `conversations`, public contract 1.99.0, internal contract unchanged, migration V78_
+
+An artifact's `scope` is `campaign` (as before, the default) or `system`: then every other campaign of the owner in its
+game system consults it, those created later included, with nothing to share one by one.
+
+- **The rule.** An artifact of the `system` scope is, in every other readable campaign of its owner in its own
+  campaign's system, exactly what one shared into it ([Share an artifact](#share-an-artifact)) is. Which campaigns
+  those are is worked out at every read, never stored. In its own campaign nothing changes. Never another owner's,
+  another system's, nor a deleting campaign's; an artifact that is deleting, or whose own campaign is, is none at once.
+- **V78** `artifact_system_scope` (artifact, owner, created): one row while the scope is the system, none for the
+  campaign's. No system id: a campaign never changes system. The artifact's key cascades as `artifact_share`'s.
+  Additive, nothing to fill; the migration's header has the way back.
+- **One place.** `ArtifactSources`, which answers the `scope` port `CampaignArtifacts` (`shared`, `readShared`), joins
+  the two sets, each artifact once, so everything that treats a share as a source treats the scope alike: the system
+  tier's sources, the records read and its citations (tier `system`), a stored citation's `removed` mark, the
+  `status` counts, the rule and balance checks' scope, the campaign's list, item encyclopedia, read-only `getArtifact`
+  and `getArtifactVersion`, with `sharedFrom` naming its campaign, and its file. With the campaign's system tier off it
+  is no source there, and is still listed and read, as a share is. Its override and relations apply in its own
+  campaign only. One resolve reads one more small query (the owner's rows, by V78's index), and the campaigns' systems
+  only when there is one.
+- **Apart from the shares.** Neither route touches the other's rows. `sharedWith` lists the campaigns
+  `setArtifactSharing` named, never those the scope reaches; back to `campaign`, the artifact is shared with the same
+  ones as before, and in any other a citation stored there reads as removed.
+- **API.** `PUT /api/v1/campaigns/{campaignId}/artifacts/{artifactId}/scope` (`setArtifactScope`) `{scope}` answers the
+  `Artifact`, under the lock an edit takes on the newest version; the scope it has already changes nothing. No new
+  version and no index job. From any campaign but the artifact's own it is 404, as the sharing's. `Artifact` and
+  `ArtifactSummary` always carry `scope`, the artifact's own in a read from another campaign. `NewArtifact` and
+  `SavedDraft` take an optional `scope` (absent or null is `campaign`), stored in the save's transaction. Any other
+  value, and none at all on the `PUT`, is `request.invalid` (400) with `params.field: scope`, and nothing is stored.
+  A note is created with the campaign's scope and may be changed as any artifact.
+- **Dialog.** `ConversationDeletionArtifact.shared` is also true for an artifact of the `system` scope while the owner
+  has another readable campaign of its system.
+- **Deletion and export.** The artifacts' deletion part removes the row with the shares, for the artifact's, its
+  campaign's and its system's deletion; the account's deletion removes the owner's. The account's data export writes
+  the artifact once, in its own campaign, and does not write its scope, as it does not its shares.
+- Log lines (ids, counts and flags only): `artifacts.scope_set`; `artifacts.created` and `artifacts.draft_saved` gain
+  `systemWide`, `artifacts.deletion_removed` gains `systemScopes`. Deploy order: backend, then frontend (the 1.98.0
+  frontend behaves as before). Worker unchanged.
 
 ## Export artifacts
 
