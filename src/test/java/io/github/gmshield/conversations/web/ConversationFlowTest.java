@@ -820,6 +820,9 @@ class ConversationFlowTest {
                 "{\"batch\":1,\"events\":[{\"type\":\"tier\",\"tier\":\"own\",\"offset\":0,"
                         + "\"text\":\"a\"}]}",
                 "{\"batch\":1,\"events\":[{\"type\":\"tier\",\"tier\":\"gm\",\"offset\":0}]}",
+                // Contract 1.40.0: so is a text that holds rolled dice.
+                "{\"batch\":1,\"events\":[{\"type\":\"tier\",\"tier\":\"roll\"}]}",
+                "{\"batch\":1,\"events\":[{\"type\":\"tier\",\"tier\":\"rolled\",\"offset\":0}]}",
                 "{\"batch\":1,\"events\":[{\"type\":\"tier\",\"tier\":\"campaign\",\"offset\":0,"
                         + "\"text\":\"a\"}]}",
                 "{\"batch\":1,\"events\":[{\"type\":\"tier\",\"tier\":\"campaign\",\"offset\":0,"
@@ -1445,6 +1448,35 @@ class ConversationFlowTest {
         assertThat(ended.path("stopped").asBoolean()).isTrue();
         assertThat(ended.path("silent").asBoolean()).isFalse();
         assertProblem(bookmark(gm, "PUT", stopped.toString()), 409, "conversation.turn_not_done");
+    }
+
+    // --- Contract 1.100.0 (internal 1.40.0): a roll is not silent
+
+    @Test
+    void anAnswerThatOnlyRollsDiceIsNotSilentIsBookmarkedAndItsResultReachesNoLine() throws Exception {
+        Gm gm = signUp();
+        // Model knowledge is off and the scope holds no source: the roll depends on neither.
+        UUID turnId = turnId(ask(gm, gm.campaign(), "Role 1d20+2 para mim"));
+        Claim claim = claim(jobOf(turnId));
+        assertThat(claim.input().path("rolls").isBoolean()).isTrue();
+        assertThat(claim.input().path("rolls").asBoolean()).isTrue();
+        assertThat(postEvents(claim, 1, List.of(delta("1d20+2 (13) = 15"), tier("roll", 0)), List.of()).statusCode())
+                .isEqualTo(200);
+        assertThat(report(claim, "{\"outcome\":\"done\"}").statusCode()).isEqualTo(204);
+
+        List<Event> events = streamAll(gm, turnId, null);
+        assertThat(events).extracting(Event::name).containsExactly("delta", "tier", "done");
+        assertThat(JSON.readTree(events.get(1).data())).isEqualTo(JSON.readTree("{\"tier\":\"roll\",\"offset\":0}"));
+        JsonNode done = done(gm, turnId, null);
+        assertThat(done.path("silent").asBoolean()).isFalse();
+        assertThat(done.path("references")).isEmpty();
+        assertThat(bookmark(gm, "PUT", turnId.toString()).statusCode()).isEqualTo(204);
+        // It is no content of the GM's own.
+        assertStoredLine(turnId, false, false);
+        assertThat(logged.list).anySatisfy(event -> assertThat(event.getKeyValuePairs())
+                .anySatisfy(pair -> assertThat(pair.key + "=" + pair.value).isEqualTo("rolled=true")));
+        assertThat(logged.list).allSatisfy(event -> assertThat(event.getFormattedMessage() + " "
+                + event.getKeyValuePairs()).doesNotContain("(13)"));
     }
 
     // --- Story 2.6: stop an answer
@@ -5132,8 +5164,8 @@ class ConversationFlowTest {
 
     /**
      * The data of the turn's done event, after the invariant: silent exactly when not stopped, with no reference
-     * (Story 2.6), with no model tier event (Story 3.8) and with no own tier event (contract 1.98.0); modelKnowledge is
-     * the turn's frozen switch; and the turn has one final event, its last.
+     * (Story 2.6), with no model tier event (Story 3.8) and with no own (contract 1.98.0) or roll (contract 1.100.0)
+     * tier event; modelKnowledge is the turn's frozen switch; and the turn has one final event, its last.
      */
     private JsonNode done(Gm gm, UUID turnId, String lastEventId) throws Exception {
         List<Event> events = streamAll(gm, turnId, lastEventId);
@@ -5149,7 +5181,7 @@ class ConversationFlowTest {
         List<String> tiers = streamAll(gm, turnId, null).stream().filter(event -> "tier".equals(event.name()))
                 .map(event -> JSON.readTree(event.data()).path("tier").asString()).toList();
         assertThat(data.path("silent").asBoolean()).isEqualTo(!data.path("stopped").asBoolean()
-                && data.path("references").isEmpty() && !tiers.contains("model") && !tiers.contains("own"));
+                && data.path("references").isEmpty() && !tiers.contains("model") && !tiers.contains("own") && !tiers.contains("roll"));
         return data;
     }
 

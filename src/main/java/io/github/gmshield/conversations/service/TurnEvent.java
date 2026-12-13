@@ -27,6 +27,12 @@ public record TurnEvent(long sequence, String type, String text, UUID passageId,
      */
     public static final String OWN = "own";
 
+    /**
+     * The word of a turn whose text holds dice the application rolled (contract 1.100.0): the worker drew them, not the
+     * model, and they have no source. Its offset opens no part; a turn that stored one is not silent.
+     */
+    public static final String ROLL = "roll";
+
     /** Whether the answer ends with this event. */
     public boolean last() {
         return DONE.equals(type) || ERROR.equals(type);
