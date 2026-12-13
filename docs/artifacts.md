@@ -531,6 +531,11 @@ the record it overrides now and numbers the rest from 1. Lines `rule_check.linke
 `ruleCheck` and `overrides` flags. An unlinked check stays until its campaign goes. The worker and the internal
 contract are unchanged. Deploy order: backend, frontend.
 
+From public contract 1.97.0 a draft is written in the rules area too
+([conversations.md](conversations.md#drafts-in-the-rules-area)): a rule the GM dictates in Criação de Regras becomes a
+draft proposed as type `rule`, and its save card checks and saves it exactly as above. Nothing in this module
+changed for it: the save never looked at the conversation's area.
+
 ## Check a finished draft's balance on its save card
 
 _`artifacts`, `conversations`, public contract 1.67.0_

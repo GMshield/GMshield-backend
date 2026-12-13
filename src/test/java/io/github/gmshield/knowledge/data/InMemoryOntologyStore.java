@@ -26,6 +26,8 @@ public class InMemoryOntologyStore implements OntologyStore {
     public final Map<UUID, ProposalRow> proposals = new ConcurrentHashMap<>();
     public final Map<UUID, TermRow> terms = new ConcurrentHashMap<>();
     public final Map<UUID, TermAliasRow> aliases = new ConcurrentHashMap<>();
+    /** {@code proposal_advice} (V76), by id; a proposal's removal takes its advice, as the table's cascade does. */
+    public final Map<UUID, ProposalAdviceRow> advices = new ConcurrentHashMap<>();
 
     @Override
     public synchronized void insertProposal(ProposalRow row) {
@@ -108,7 +110,7 @@ public class InMemoryOntologyStore implements OntologyStore {
         for (ProposalRow row : mine(proposals.values().stream(), ProposalRow::ownerId)
                 .filter(row -> versionId.equals(row.versionId())).toList()) {
             if (row.pending()) {
-                remove(proposals, row.id());
+                removeProposal(row.id());
                 removed++;
             } else {
                 put(proposals, row.id(), detached(row, row.materialId()));
@@ -131,7 +133,7 @@ public class InMemoryOntologyStore implements OntologyStore {
                 put(aliases, alias.id(), new TermAliasRow(alias.id(), alias.ownerId(), alias.systemId(),
                         alias.termId(), alias.name(), alias.nameFingerprint(), null, alias.createdAt()));
             }
-            remove(proposals, row.id());
+            removeProposal(row.id());
             removed++;
         }
         return removed;
@@ -140,7 +142,79 @@ public class InMemoryOntologyStore implements OntologyStore {
     @Override
     public synchronized void deleteProposalsOfSystem(UUID systemId) {
         mine(proposals.values().stream(), ProposalRow::ownerId).filter(row -> row.systemId().equals(systemId)).toList()
-                .forEach(row -> remove(proposals, row.id()));
+                .forEach(row -> removeProposal(row.id()));
+    }
+
+    @Override
+    public synchronized void insertAdvice(ProposalAdviceRow row) {
+        owned(row.ownerId());
+        if (advices.containsKey(row.id()) || adviceOfProposal(row.proposalId()).isPresent()
+                || advices.values().stream().anyMatch(other -> other.jobId().equals(row.jobId()))) {
+            throw new IllegalStateException("advice key refused");
+        }
+        if (findProposal(row.proposalId()).filter(proposal -> proposal.systemId().equals(row.systemId())).isEmpty()) {
+            throw new IllegalStateException("proposal key refused");
+        }
+        put(advices, row.id(), row);
+    }
+
+    @Override
+    public Optional<ProposalAdviceRow> adviceOfProposal(UUID proposalId) {
+        return myAdvices().filter(row -> row.proposalId().equals(proposalId)).findFirst();
+    }
+
+    @Override
+    public List<ProposalAdviceRow> advicesOfProposals(Collection<UUID> proposalIds) {
+        return myAdvices().filter(row -> proposalIds.contains(row.proposalId())).toList();
+    }
+
+    @Override
+    public Optional<ProposalAdviceRow> adviceOfJob(UUID jobId) {
+        return myAdvices().filter(row -> row.jobId().equals(jobId)).findFirst();
+    }
+
+    @Override
+    public List<ProposalAdviceRow> advicesOfVersion(UUID versionId) {
+        return myAdvices().filter(row -> findProposal(row.proposalId())
+                .filter(proposal -> versionId.equals(proposal.versionId())).isPresent()).toList();
+    }
+
+    @Override
+    public List<ProposalAdviceRow> advicesOfMaterial(UUID materialId) {
+        return myAdvices().filter(row -> findProposal(row.proposalId())
+                .filter(proposal -> materialId.equals(proposal.materialId())).isPresent()).toList();
+    }
+
+    @Override
+    public List<ProposalAdviceRow> advicesOfSystem(UUID systemId) {
+        return myAdvices().filter(row -> row.systemId().equals(systemId)).toList();
+    }
+
+    @Override
+    public synchronized boolean endAdvice(ProposalAdviceRow ended) {
+        Optional<ProposalAdviceRow> found = myAdvices().filter(row -> row.id().equals(ended.id())).findFirst();
+        found.ifPresent(row -> put(advices, row.id(), new ProposalAdviceRow(row.id(), row.ownerId(), row.systemId(),
+                row.proposalId(), row.proposalVersion(), row.jobId(), ended.state(), ended.code(), ended.action(),
+                ended.name(), ended.targetId(), ended.reason(), row.createdAt())));
+        return found.isPresent();
+    }
+
+    @Override
+    public synchronized boolean deleteAdvice(UUID id) {
+        Optional<ProposalAdviceRow> found = myAdvices().filter(row -> row.id().equals(id)).findFirst();
+        found.ifPresent(row -> remove(advices, row.id()));
+        return found.isPresent();
+    }
+
+    private Stream<ProposalAdviceRow> myAdvices() {
+        return mine(advices.values().stream(), ProposalAdviceRow::ownerId);
+    }
+
+    /** Removes a proposal and, as the table's cascade does, its advice. */
+    private void removeProposal(UUID id) {
+        advices.values().stream().filter(row -> row.proposalId().equals(id)).toList()
+                .forEach(row -> remove(advices, row.id()));
+        remove(proposals, id);
     }
 
     @Override

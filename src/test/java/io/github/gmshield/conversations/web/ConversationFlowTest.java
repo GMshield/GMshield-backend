@@ -25,6 +25,7 @@ import io.github.gmshield.conversations.data.InMemorySearchStore;
 import io.github.gmshield.conversations.data.SearchRow;
 import io.github.gmshield.conversations.data.InMemoryTurnReferenceStore;
 import io.github.gmshield.conversations.data.TurnReferenceRow;
+import io.github.gmshield.conversations.data.SummaryRow;
 import io.github.gmshield.conversations.data.TurnRow;
 import io.github.gmshield.jobs.data.InMemoryJobStorage;
 import io.github.gmshield.jobs.data.InMemoryJobStream;
@@ -3585,19 +3586,84 @@ class ConversationFlowTest {
     }
 
     @Test
-    void autoInTheRulesAreaIsAQuestionWithAnAnswerJob() throws Exception {
+    void autoInTheRulesAreaIsDecidedByTheWorkerAndARuleDictatedThereBecomesADraftOfferedForSaving() throws Exception {
+        Gm gm = signUp();
+        List<UUID> passages = accepted(gm, 1);
+        String dictated = "Nova regra da mesa: quem tira 1 natural larga a arma.";
+        UUID fresh = turnId(askKind(gm, dictated, null, "rules", "auto"));
+        UUID conversation = conversations.turns.get(fresh).conversationId();
+        UUID continued = turnId(askKind(gm, QUESTION, conversation, null, "auto"));
+        // Before contract 1.97.0 both were plain questions with an answer job: the rule was never drafted.
+        for (UUID turnId : List.of(fresh, continued)) {
+            assertThat(conversations.turns.get(turnId).kind()).isEqualTo(TurnRow.QUESTION);
+            assertThat(jobs.row(jobOf(turnId)).kind()).isEqualTo("conversation.turn");
+        }
+        // The worker is told the area, with the draft's input.
+        Claim claim = claim(jobOf(fresh));
+        assertThat(claim.input().path("area").asString()).isEqualTo("rules");
+        assertThat(claim.input().path("recordTypeNames").path("rule").asString()).isEqualTo("rule");
+        assertThat(claim.input().path("question").asString()).isEqualTo(dictated);
+        postEvents(claim, 1, List.of(delta("## Falha crítica\n\n"), citation(passages.getFirst(), 0)), List.of());
+
+        assertThat(report(claim, "{\"outcome\":\"done\",\"result\":{\"kind\":\"draft\",\"proposal\":"
+                + "{\"name\":\"Falha crítica\",\"recordType\":\"rule\"}}}").statusCode()).isEqualTo(204);
+
+        // The rule is a draft with its proposal, offered for saving as one written in any other area.
+        JsonNode done = done(gm, fresh, null);
+        assertThat(done.path("kind").asString()).isEqualTo("draft");
+        assertThat(done.path("proposal").path("name").asString()).isEqualTo("Falha crítica");
+        assertThat(done.path("proposal").path("recordType").asString()).isEqualTo("rule");
+        TurnRow row = conversations.turns.get(fresh);
+        assertThat(row.kind()).isEqualTo(TurnRow.DRAFT);
+        assertThat(row.proposalType()).isEqualTo("rule");
+        assertThat(json(get(gm, "/api/v1/conversations/" + conversation + "/turns")).path("items"))
+                .filteredOn(item -> item.path("id").asString().equals(fresh.toString())).singleElement()
+                .satisfies(stored -> {
+                    assertThat(stored.path("kind").asString()).isEqualTo("draft");
+                    assertThat(stored.path("saving").path("state").asString()).isEqualTo("offered");
+                });
+        // The conversation is still a rules one, listed there.
+        assertThat(json(get(gm, conversationsPath(gm.campaign(), "rules"))).path("items").get(0).path("id")
+                .asString()).isEqualTo(conversation.toString());
+
+        // A question about the rules is still answered there: the worker says so, and the turn stays a question.
+        Claim asking = claim(jobOf(continued));
+        assertThat(asking.input().path("area").asString()).isEqualTo("rules");
+        postEvents(asking, 1, List.of(delta("O dano é 1d10. "), citation(passages.getFirst(), 0)), List.of());
+        assertThat(report(asking, "{\"outcome\":\"done\",\"result\":{\"kind\":\"question\"}}").statusCode())
+                .isEqualTo(204);
+        assertThat(done(gm, continued, null).path("kind").asString()).isEqualTo("question");
+        assertThat(conversations.turns.get(continued).kind()).isEqualTo(TurnRow.QUESTION);
+    }
+
+    @Test
+    void aDraftIsAskedInTheRulesAreaAndAQuestionThereStillGetsAnAnswerJob() throws Exception {
         Gm gm = signUp();
         accepted(gm, 1);
-        UUID fresh = turnId(askKind(gm, QUESTION, null, "rules", "auto"));
-        UUID continued = turnId(askKind(gm, QUESTION, conversations.turns.get(fresh).conversationId(), null, "auto"));
-        for (UUID turnId : List.of(fresh, continued)) {
+        UUID rules = conversationOf(askIn(gm, gm.campaign(), "Que regras existem?", null, "rules"));
+
+        // By area, by the conversation's area, and by both: refused before contract 1.97.0.
+        for (HttpResponse<String> drafted : List.of(askKind(gm, DRAFT, null, "rules", "draft"),
+                askKind(gm, DRAFT, rules, null, "draft"), askKind(gm, DRAFT, rules, "rules", "draft"))) {
+            assertThat(drafted.statusCode()).as(drafted.body()).isEqualTo(201);
+            UUID turnId = turnId(drafted);
+            assertThat(conversations.turns.get(turnId).kind()).isEqualTo(TurnRow.DRAFT);
+            assertThat(jobs.row(jobOf(turnId)).kind()).isEqualTo("content.draft");
+            assertThat(conversations.conversations.get(conversations.turns.get(turnId).conversationId()).area())
+                    .isEqualTo("rules");
+        }
+        // What an interface older than contract 1.97.0 sends there: a question, with no kind at all or by name.
+        for (HttpResponse<String> question : List.of(askIn(gm, gm.campaign(), QUESTION, rules, null),
+                askKind(gm, QUESTION, rules, "rules", "question"))) {
+            assertThat(question.statusCode()).as(question.body()).isEqualTo(201);
+            UUID turnId = turnId(question);
             assertThat(conversations.turns.get(turnId).kind()).isEqualTo(TurnRow.QUESTION);
             assertThat(jobs.row(jobOf(turnId)).kind()).isEqualTo("question.answer");
         }
     }
 
     @Test
-    void aDraftOutsideTheQuestionsAreaOrAnUnknownKindIsInvalidWithTheFieldKindAndRecordsNothing() throws Exception {
+    void anUnknownKindIsInvalidWithTheFieldKindAndRecordsNothing() throws Exception {
         Gm gm = signUp();
         accepted(gm, 1);
         UUID rules = conversationOf(askIn(gm, gm.campaign(), "Que regras existem?", null, "rules"));
@@ -3607,10 +3673,9 @@ class ConversationFlowTest {
         Instant lastAsked = conversations.conversations.get(rules).lastAskedAt();
         clock.advance(Duration.ofSeconds(1));
 
-        // By area, by the conversation's area, and a kind that is not one.
-        for (HttpResponse<String> refused : List.of(askKind(gm, DRAFT, null, "rules", "draft"),
-                askKind(gm, DRAFT, rules, null, "draft"), askKind(gm, DRAFT, rules, "rules", "draft"),
-                askKind(gm, DRAFT, null, null, "proposal"), askKind(gm, DRAFT, null, null, "DRAFT"))) {
+        for (HttpResponse<String> refused : List.of(askKind(gm, DRAFT, null, null, "proposal"),
+                askKind(gm, DRAFT, null, null, "DRAFT"), askKind(gm, DRAFT, rules, null, "Auto"),
+                askKind(gm, DRAFT, null, "rules", "rule"))) {
             assertProblem(refused, 400, "request.invalid");
             assertThat(json(refused).path("params").path("field").asString()).as(refused.body()).isEqualTo("kind");
         }
@@ -3618,8 +3683,6 @@ class ConversationFlowTest {
         assertThat(jobs.rows).hasSize(rows);
         assertThat(conversations.conversations).hasSize((int) conversationsBefore);
         assertThat(conversations.conversations.get(rules).lastAskedAt()).isEqualTo(lastAsked);
-        // A question in the rules conversation is still asked.
-        assertThat(askKind(gm, QUESTION, rules, null, "question").statusCode()).isEqualTo(201);
     }
 
     @Test
@@ -4307,6 +4370,454 @@ class ConversationFlowTest {
                 .isEqualTo(202);
 
         assertThat(questionsOf(gm)).isEqualTo(2);
+    }
+
+    // --- the running summary of a chat's older turns (internal contract 1.37.0, V77)
+
+    @Test
+    void aClaimCarriesTheTurnsThatLeftTheHistoryAndTheirTokenOverZeroSixSevenNineteenAndThirtyTurns()
+            throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        UUID conversation = null;
+        List<UUID> turns = new ArrayList<>();
+        Map<Integer, JsonNode> inputs = new LinkedHashMap<>();
+        for (int number = 1; number <= 31; number++) {
+            Claim claim = nextClaim(gm, conversation, "Pergunta " + number + "?");
+            turns.add(turnOf(claim));
+            conversation = conversations.turns.get(turns.getFirst()).conversationId();
+            // Asked with number - 1 earlier turns, all done.
+            inputs.put(number - 1, claim.input());
+            finish(claim, number == 1 ? "😀".repeat(4005) : "Resposta " + number + ".", null);
+        }
+
+        // No earlier turn: nothing to hand over, every field present.
+        JsonNode none = inputs.get(0);
+        assertThat(none.path("history")).isEmpty();
+        assertThat(none.has("summary")).isTrue();
+        assertThat(none.path("summary").isNull()).isTrue();
+        assertThat(none.path("unsummarized").isArray()).isTrue();
+        assertThat(none.path("unsummarized")).isEmpty();
+        assertThat(none.has("summaryThrough")).isTrue();
+        assertThat(none.path("summaryThrough").isNull()).isTrue();
+        // Six: all of them are the history.
+        JsonNode six = inputs.get(6);
+        assertThat(questions(six.path("history"))).containsExactly("Pergunta 1?", "Pergunta 2?", "Pergunta 3?",
+                "Pergunta 4?", "Pergunta 5?", "Pergunta 6?");
+        assertThat(six.path("unsummarized")).isEmpty();
+        assertThat(six.path("summaryThrough").isNull()).isTrue();
+        // Seven: the oldest left the history; shaped and cut as a history entry, and the token names it.
+        JsonNode seven = inputs.get(7);
+        assertThat(questions(seven.path("history"))).containsExactly("Pergunta 2?", "Pergunta 3?", "Pergunta 4?",
+                "Pergunta 5?", "Pergunta 6?", "Pergunta 7?");
+        assertThat(questions(seven.path("unsummarized"))).containsExactly("Pergunta 1?");
+        assertThat(fieldNames(seven.path("unsummarized").get(0))).containsExactlyInAnyOrder("question", "answer");
+        assertThat(seven.path("unsummarized").get(0).path("answer").asString()).isEqualTo("😀".repeat(4000));
+        assertThat(seven.path("summaryThrough").asString()).isEqualTo("0:" + turns.get(0));
+        assertThat(seven.path("summary").isNull()).isTrue();
+        // Nineteen: thirteen left the history; the twelve oldest are offered, the thirteenth waits.
+        JsonNode nineteen = inputs.get(19);
+        assertThat(questions(nineteen.path("history"))).containsExactly("Pergunta 14?", "Pergunta 15?",
+                "Pergunta 16?", "Pergunta 17?", "Pergunta 18?", "Pergunta 19?");
+        assertThat(questions(nineteen.path("unsummarized"))).containsExactly("Pergunta 1?", "Pergunta 2?",
+                "Pergunta 3?", "Pergunta 4?", "Pergunta 5?", "Pergunta 6?", "Pergunta 7?", "Pergunta 8?",
+                "Pergunta 9?", "Pergunta 10?", "Pergunta 11?", "Pergunta 12?");
+        assertThat(nineteen.path("unsummarized").get(1).path("answer").asString()).isEqualTo("Resposta 2.");
+        assertThat(nineteen.path("summaryThrough").asString()).isEqualTo("0:" + turns.get(11));
+        // Thirty, no summary stored yet: still the twelve oldest, never a turn of the history.
+        JsonNode thirty = inputs.get(30);
+        assertThat(questions(thirty.path("history"))).containsExactly("Pergunta 25?", "Pergunta 26?",
+                "Pergunta 27?", "Pergunta 28?", "Pergunta 29?", "Pergunta 30?");
+        assertThat(questions(thirty.path("unsummarized"))).isEqualTo(questions(nineteen.path("unsummarized")));
+        assertThat(thirty.path("summaryThrough").asString()).isEqualTo("0:" + turns.get(11));
+        assertThat(thirty.path("summary").isNull()).isTrue();
+        // No report carried a summary: none is stored. The line carries counts only.
+        assertThat(conversations.summaries.get(conversation)).isNull();
+        assertThat(logged.list).anySatisfy(event -> {
+            assertThat(event.getMessage()).isEqualTo("conversation.history_read");
+            Map<String, Object> pairs = new LinkedHashMap<>();
+            event.getKeyValuePairs().forEach(pair -> pairs.put(pair.key, pair.value));
+            assertThat(pairs).containsEntry("history", 6).containsEntry("unsummarized", 12)
+                    .containsEntry("summary", false);
+        });
+        assertThat(logged.list).allSatisfy(event -> assertThat(event.getFormattedMessage() + " "
+                + event.getKeyValuePairs()).doesNotContain("Resposta").doesNotContain("Pergunta"));
+    }
+
+    @Test
+    void aStoppedAFailedAndARunningTurnAreNeverOfferedForTheSummary() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        Claim first = nextClaim(gm, null, "Pergunta 1?");
+        UUID conversation = conversations.turns.get(turnOf(first)).conversationId();
+        finish(first, "Resposta 1.", null);
+        List<UUID> turns = new ArrayList<>(List.of(turnOf(first)));
+        for (int number = 2; number <= 11; number++) {
+            Claim claim = nextClaim(gm, conversation, "Pergunta " + number + "?");
+            turns.add(turnOf(claim));
+            if (number == 2) {
+                postEvents(claim, 1, List.of(delta("Parada")), List.of());
+                assertThat(stopTurn(gm, turnOf(claim)).statusCode()).isEqualTo(204);
+            } else if (number == 3) {
+                report(claim, "{\"outcome\":\"failed\",\"code\":\"model.unavailable\",\"retry\":false}");
+            } else if (number == 4) {
+                postEvents(claim, 1, List.of(delta("Ainda escrevendo")), List.of());
+            } else {
+                finish(claim, "Resposta " + number + ".", null);
+            }
+            clock.advance(Duration.ofSeconds(1));
+        }
+
+        JsonNode input = nextClaim(gm, conversation, "Pergunta 12?").input();
+
+        // Done: 1, 5 to 11. The history takes the last six; of the rest only turn 1 counts.
+        assertThat(questions(input.path("history"))).containsExactly("Pergunta 6?", "Pergunta 7?", "Pergunta 8?",
+                "Pergunta 9?", "Pergunta 10?", "Pergunta 11?");
+        assertThat(questions(input.path("unsummarized"))).containsExactly("Pergunta 1?", "Pergunta 5?");
+        assertThat(input.path("summaryThrough").asString()).isEqualTo("0:" + turns.get(4));
+    }
+
+    @Test
+    void aReportedSummaryIsStoredEncryptedMovesThePointerAndReachesTheNextClaims() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        List<UUID> turns = new ArrayList<>();
+        UUID conversation = answeredTurns(gm, turns, 8);
+        Claim ninth = nextClaim(gm, conversation, "Pergunta 9?");
+        turns.add(turnOf(ninth));
+        assertThat(questions(ninth.input().path("unsummarized"))).containsExactly("Pergunta 1?", "Pergunta 2?");
+        String token = ninth.input().path("summaryThrough").asString();
+        assertThat(token).isEqualTo("0:" + turns.get(1));
+
+        finish(ninth, "Resposta 9.", summaryResult("  Resumo A  ", token));
+
+        // Stored trimmed and encrypted, with the turn it reaches; the turn ended done as any other.
+        SummaryRow stored = conversations.summaries.get(conversation);
+        assertThat(stored.throughTurnId()).isEqualTo(turns.get(1));
+        assertThat(stored.throughAt()).isEqualTo(conversations.turns.get(turns.get(1)).createdAt());
+        assertThat(stored.epoch()).isEqualTo(1);
+        assertThat(new String(stored.summary(), StandardCharsets.ISO_8859_1)).doesNotContain("Resumo");
+        assertThat(summaryText(gm, conversation)).isEqualTo("Resumo A");
+        assertThat(done(gm, turns.get(8), null).path("stopped").asBoolean()).isFalse();
+        // A rename does not touch it.
+        assertThat(send(gm, "PATCH", "/api/v1/conversations/" + conversation, "{\"version\":0,\"name\":\"Viagem\"}")
+                .statusCode()).isEqualTo(200);
+        assertThat(conversations.summaries.get(conversation)).isEqualTo(stored);
+
+        // The next claim: the summary, and only the turn that left the history since.
+        Claim tenth = nextClaim(gm, conversation, "Pergunta 10?");
+        turns.add(turnOf(tenth));
+        assertThat(tenth.input().path("summary").asString()).isEqualTo("Resumo A");
+        assertThat(questions(tenth.input().path("history"))).containsExactly("Pergunta 4?", "Pergunta 5?",
+                "Pergunta 6?", "Pergunta 7?", "Pergunta 8?", "Pergunta 9?");
+        assertThat(questions(tenth.input().path("unsummarized"))).containsExactly("Pergunta 3?");
+        assertThat(tenth.input().path("summaryThrough").asString()).isEqualTo("1:" + turns.get(2));
+        // An older worker reports no summary: nothing changes, and the same turn is offered again with the next.
+        finish(tenth, "Resposta 10.", "{}");
+        assertThat(conversations.summaries.get(conversation)).isEqualTo(stored);
+        Claim eleventh = nextClaim(gm, conversation, "Pergunta 11?");
+        turns.add(turnOf(eleventh));
+        assertThat(questions(eleventh.input().path("unsummarized"))).containsExactly("Pergunta 3?", "Pergunta 4?");
+        assertThat(eleventh.input().path("summaryThrough").asString()).isEqualTo("1:" + turns.get(3));
+        // A token of before the stored summary (a late or repeated report): ignored, the job is done all the same.
+        finish(eleventh, "Resposta 11.", summaryResult("Resumo velho", token));
+        assertThat(conversations.summaries.get(conversation)).isEqualTo(stored);
+        assertThat(done(gm, turns.get(10), null).path("stopped").asBoolean()).isFalse();
+        // The longest summary allowed, with the current token: the pointer moves forward.
+        Claim twelfth = nextClaim(gm, conversation, "Pergunta 12?");
+        turns.add(turnOf(twelfth));
+        String next = twelfth.input().path("summaryThrough").asString();
+        assertThat(next).isEqualTo("1:" + turns.get(4));
+        finish(twelfth, "Resposta 12.", summaryResult("😀".repeat(2400), next));
+        assertThat(conversations.summaries.get(conversation).throughTurnId()).isEqualTo(turns.get(4));
+        assertThat(conversations.summaries.get(conversation).epoch()).isEqualTo(2);
+        JsonNode thirteenth = nextClaim(gm, conversation, "Pergunta 13?").input();
+        assertThat(thirteenth.path("summary").asString()).isEqualTo("😀".repeat(2400));
+        assertThat(questions(thirteenth.path("history"))).containsExactly("Pergunta 7?", "Pergunta 8?",
+                "Pergunta 9?", "Pergunta 10?", "Pergunta 11?", "Pergunta 12?");
+        assertThat(questions(thirteenth.path("unsummarized"))).containsExactly("Pergunta 6?");
+        // Lines: ids, counts and a reason, never the summary.
+        assertThat(logged.list).anySatisfy(event -> assertThat(event.getMessage())
+                .isEqualTo("conversation.summary_stored"));
+        assertThat(summaryReasons()).containsExactly("stale");
+        assertThat(logged.list).allSatisfy(event -> assertThat(event.getFormattedMessage() + " "
+                + event.getKeyValuePairs()).doesNotContain("Resumo").doesNotContain("😀"));
+    }
+
+    @Test
+    void aMalformedOrInvalidSummaryIsIgnoredAndNeverFailsTheJob() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        List<UUID> turns = new ArrayList<>();
+        UUID conversation = answeredTurns(gm, turns, 8);
+        Gm them = signUp();
+        UUID theirs = answeredIn(them, null, "Deles?", "Resposta deles.", accepted(them, 1).getFirst());
+        String good = "\"0:" + turns.get(0) + "\"";
+        List<String> refused = List.of(
+                "\"texto solto\"", "[]", "7",
+                "{\"through\":" + good + "}",
+                "{\"text\":\"\",\"through\":" + good + "}",
+                "{\"text\":\"   \",\"through\":" + good + "}",
+                "{\"text\":7,\"through\":" + good + "}",
+                "{\"text\":\"" + "a".repeat(2401) + "\",\"through\":" + good + "}",
+                "{\"text\":\"Sumario\"}",
+                "{\"text\":\"Sumario\",\"through\":7}",
+                "{\"text\":\"Sumario\",\"through\":\"nope\"}",
+                "{\"text\":\"Sumario\",\"through\":\"" + turns.get(0) + "\"}",
+                "{\"text\":\"Sumario\",\"through\":\"0:" + "x".repeat(4000) + "\"}",
+                // A token of another epoch, an unknown turn, another owner's turn.
+                "{\"text\":\"Sumario\",\"through\":\"5:" + turns.get(0) + "\"}",
+                "{\"text\":\"Sumario\",\"through\":\"0:" + UUID.randomUUID() + "\"}",
+                "{\"text\":\"Sumario\",\"through\":\"0:" + theirs + "\"}");
+        int number = 9;
+        for (String summary : refused) {
+            Claim claim = nextClaim(gm, conversation, "Pergunta " + number++ + "?");
+            assertThat(claim.input().path("summaryThrough").asString()).startsWith("0:");
+            postEvents(claim, 1, List.of(delta("Resposta.")), List.of());
+
+            HttpResponse<String> reported = report(claim, "{\"outcome\":\"done\",\"result\":{\"conversationSummary\":"
+                    + summary + "}}");
+
+            assertThat(reported.statusCode()).as(summary + " " + reported.body()).isEqualTo(204);
+            assertThat(done(gm, turnOf(claim), null).path("stopped").asBoolean()).isFalse();
+            assertThat(conversations.summaries.get(conversation)).as(summary).isNull();
+            clock.advance(Duration.ofSeconds(1));
+        }
+        // The job's own turn, and a turn that is not done, are no pointer.
+        Claim own = nextClaim(gm, conversation, "Pergunta " + number++ + "?");
+        finish(own, "Resposta.", summaryResult("Sumario", "0:" + turnOf(own)));
+        Claim running = nextClaim(gm, conversation, "Pergunta " + number++ + "?");
+        postEvents(running, 1, List.of(delta("Ainda escrevendo")), List.of());
+        clock.advance(Duration.ofSeconds(1));
+        Claim after = nextClaim(gm, conversation, "Pergunta " + number + "?");
+        finish(after, "Resposta.", summaryResult("Sumario", "0:" + turnOf(running)));
+        assertThat(conversations.summaries.get(conversation)).isNull();
+        // A null summary says nothing, without a line.
+        assertThat(summaryReasons()).hasSize(refused.size() + 2).contains("malformed", "stale", "through_invalid");
+        assertThat(summaryReasons().stream().filter("malformed"::equals)).hasSize(13);
+        Claim silent = nextClaim(gm, conversation, "Outra pergunta?");
+        finish(silent, "Resposta.", "{\"conversationSummary\":null}");
+        assertThat(summaryReasons()).hasSize(refused.size() + 2);
+        assertThat(logged.list).allSatisfy(event -> assertThat(event.getFormattedMessage() + " "
+                + event.getKeyValuePairs()).doesNotContain("Sumario").doesNotContain("texto solto"));
+    }
+
+    @Test
+    void aDismissalOrItsUndoInvalidatesEveryTokenAndClearsTheSummaryThatReachesTheTurn() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        List<UUID> turns = new ArrayList<>();
+        UUID conversation = answeredTurns(gm, turns, 8);
+        Claim ninth = nextClaim(gm, conversation, "Pergunta 9?");
+        turns.add(turnOf(ninth));
+        finish(ninth, "Resposta 9.", summaryResult("Resumo A", ninth.input().path("summaryThrough").asString()));
+        assertThat(conversations.summaries.get(conversation).throughTurnId()).isEqualTo(turns.get(1));
+        // A claim made before the dismissals below.
+        Claim tenth = nextClaim(gm, conversation, "Pergunta 10?");
+        turns.add(turnOf(tenth));
+        String token = tenth.input().path("summaryThrough").asString();
+        assertThat(token).isEqualTo("1:" + turns.get(2));
+
+        // A turn after the pointer: the summary stays, the tokens given before are void.
+        assertThat(dismissal(gm, "PUT", turns.get(4).toString()).statusCode()).isEqualTo(204);
+
+        SummaryRow kept = conversations.summaries.get(conversation);
+        assertThat(summaryText(gm, conversation)).isEqualTo("Resumo A");
+        assertThat(kept.throughTurnId()).isEqualTo(turns.get(1));
+        assertThat(kept.epoch()).isEqualTo(2);
+        finish(tenth, "Resposta 10.", summaryResult("Resumo B", token));
+        assertThat(conversations.summaries.get(conversation)).isEqualTo(kept);
+        // Dismissed again: nothing moves.
+        assertThat(dismissal(gm, "PUT", turns.get(4).toString()).statusCode()).isEqualTo(204);
+        assertThat(conversations.summaries.get(conversation)).isEqualTo(kept);
+        Claim eleventh = nextClaim(gm, conversation, "Pergunta 11?");
+        turns.add(turnOf(eleventh));
+        assertThat(eleventh.input().path("summary").asString()).isEqualTo("Resumo A");
+        assertThat(questions(eleventh.input().path("history"))).containsExactly("Pergunta 4?", "Pergunta 6?",
+                "Pergunta 7?", "Pergunta 8?", "Pergunta 9?", "Pergunta 10?");
+        assertThat(questions(eleventh.input().path("unsummarized"))).containsExactly("Pergunta 3?");
+        assertThat(eleventh.input().path("summaryThrough").asString()).isEqualTo("2:" + turns.get(2));
+
+        // A turn the summary covers: the summary and its pointer are cleared with the dismissal.
+        assertThat(dismissal(gm, "PUT", turns.get(0).toString()).statusCode()).isEqualTo(204);
+
+        SummaryRow cleared = conversations.summaries.get(conversation);
+        assertThat(cleared.summary()).isNull();
+        assertThat(cleared.throughTurnId()).isNull();
+        assertThat(cleared.throughAt()).isNull();
+        assertThat(cleared.epoch()).isEqualTo(3);
+        // The claim made before it cannot bring the dismissed turn's text back.
+        finish(eleventh, "Resposta 11.", summaryResult("Resumo C", "2:" + turns.get(2)));
+        assertThat(conversations.summaries.get(conversation)).isEqualTo(cleared);
+        // Rebuilt from the shown turns at the next claims: no summary, and the dismissed turns are never offered.
+        Claim twelfth = nextClaim(gm, conversation, "Pergunta 12?");
+        turns.add(turnOf(twelfth));
+        assertThat(twelfth.input().path("summary").isNull()).isTrue();
+        assertThat(questions(twelfth.input().path("history"))).containsExactly("Pergunta 6?", "Pergunta 7?",
+                "Pergunta 8?", "Pergunta 9?", "Pergunta 10?", "Pergunta 11?");
+        assertThat(questions(twelfth.input().path("unsummarized"))).containsExactly("Pergunta 2?", "Pergunta 3?",
+                "Pergunta 4?");
+        assertThat(twelfth.input().path("summaryThrough").asString()).isEqualTo("3:" + turns.get(3));
+        finish(twelfth, "Resposta 12.", summaryResult("Resumo D", "3:" + turns.get(3)));
+        assertThat(summaryText(gm, conversation)).isEqualTo("Resumo D");
+        assertThat(conversations.summaries.get(conversation).throughTurnId()).isEqualTo(turns.get(3));
+
+        // The undo of a turn the pointer has passed: cleared too, so the summary is built again with it.
+        assertThat(dismissal(gm, "DELETE", turns.get(0).toString()).statusCode()).isEqualTo(204);
+
+        assertThat(conversations.summaries.get(conversation).summary()).isNull();
+        assertThat(conversations.summaries.get(conversation).epoch()).isEqualTo(5);
+        JsonNode thirteenth = nextClaim(gm, conversation, "Pergunta 13?").input();
+        assertThat(thirteenth.path("summary").isNull()).isTrue();
+        assertThat(questions(thirteenth.path("unsummarized"))).containsExactly("Pergunta 1?", "Pergunta 2?",
+                "Pergunta 3?", "Pergunta 4?", "Pergunta 6?");
+        assertThat(thirteenth.path("summaryThrough").asString()).isEqualTo("5:" + turns.get(5));
+        // Lines: whether it was cleared, never a text.
+        List<Object> clearedPairs = new ArrayList<>();
+        logged.list.stream().filter(event -> "conversation.summary_invalidated".equals(event.getMessage()))
+                .forEach(event -> event.getKeyValuePairs().stream().filter(pair -> "cleared".equals(pair.key))
+                        .forEach(pair -> clearedPairs.add(pair.value)));
+        assertThat(clearedPairs).containsExactly(false, true, true);
+        assertThat(summaryReasons()).containsExactly("stale", "stale");
+    }
+
+    @Test
+    void anOlderTurnClaimedAfterThePointerPassedItGetsNoSummaryAndNothingToFold() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        Claim first = nextClaim(gm, null, "Pergunta 1?");
+        UUID conversation = conversations.turns.get(turnOf(first)).conversationId();
+        finish(first, "Resposta 1.", null);
+        // Asked second, claimed last.
+        UUID waiting = turnId(askIn(gm, gm.campaign(), "Pergunta 2?", conversation, null));
+        clock.advance(Duration.ofSeconds(1));
+        for (int number = 3; number <= 10; number++) {
+            finish(nextClaim(gm, conversation, "Pergunta " + number + "?"), "Resposta " + number + ".", null);
+        }
+        Claim eleventh = nextClaim(gm, conversation, "Pergunta 11?");
+        assertThat(questions(eleventh.input().path("unsummarized"))).containsExactly("Pergunta 1?", "Pergunta 3?",
+                "Pergunta 4?");
+        finish(eleventh, "Resposta 11.", summaryResult("Resumo A",
+                eleventh.input().path("summaryThrough").asString()));
+        SummaryRow stored = conversations.summaries.get(conversation);
+        assertThat(stored.summary()).isNotNull();
+
+        Claim late = claim(jobOf(waiting));
+
+        // Its history is turn 1, which the summary covers: the summary is not sent with it, and nothing is folded.
+        assertThat(questions(late.input().path("history"))).containsExactly("Pergunta 1?");
+        assertThat(late.input().path("summary").isNull()).isTrue();
+        assertThat(late.input().path("unsummarized")).isEmpty();
+        assertThat(late.input().path("summaryThrough").isNull()).isTrue();
+        // And it cannot move the pointer back.
+        finish(late, "Resposta 2.", summaryResult("Resumo B", "0:" + turnOf(first)));
+        assertThat(conversations.summaries.get(conversation)).isEqualTo(stored);
+    }
+
+    @Test
+    void aDraftsAndAnAutoTurnsClaimCarryTheSummaryInputsAndTheirResultsStoreTheSummary() throws Exception {
+        Gm gm = signUp();
+        accepted(gm, 1);
+        List<UUID> turns = new ArrayList<>();
+        UUID conversation = null;
+        for (int number = 1; number <= 7; number++) {
+            UUID turnId = turnId(askKind(gm, "Pedido " + number, conversation, conversation == null ? "monsters" : null,
+                    "auto"));
+            turns.add(turnId);
+            conversation = conversations.turns.get(turnId).conversationId();
+            finish(claim(jobOf(turnId)), "Resposta " + number + ".", "{\"kind\":\"question\"}");
+        }
+        // A turn the worker decides on (conversation.turn), written as a draft.
+        UUID auto = turnId(askKind(gm, "Pedido 8", conversation, null, "auto"));
+        assertThat(jobs.row(jobOf(auto)).kind()).isEqualTo("conversation.turn");
+        Claim decided = claim(jobOf(auto));
+        assertThat(questions(decided.input().path("unsummarized"))).containsExactly("Pedido 1");
+        String token = decided.input().path("summaryThrough").asString();
+        assertThat(token).isEqualTo("0:" + turns.get(0));
+        postEvents(decided, 1, List.of(delta("## Emboscada\n")), List.of());
+        assertThat(report(decided, "{\"outcome\":\"done\",\"result\":{\"kind\":\"draft\",\"proposal\":"
+                + "{\"name\":\"Emboscada\",\"recordType\":\"encounter\"},\"conversationSummary\":"
+                + "{\"text\":\"Resumo A\",\"through\":\"" + token + "\"}}}").statusCode()).isEqualTo(204);
+        clock.advance(Duration.ofSeconds(1));
+        assertThat(conversations.turns.get(auto).kind()).isEqualTo(TurnRow.DRAFT);
+        assertThat(summaryText(gm, conversation)).isEqualTo("Resumo A");
+
+        // A draft (content.draft): the same fields; a refused proposal stores nothing, the summary included.
+        UUID draft = turnId(askKind(gm, "Pedido 9", conversation, null, "draft"));
+        assertThat(jobs.row(jobOf(draft)).kind()).isEqualTo("content.draft");
+        Claim drafted = claim(jobOf(draft));
+        assertThat(drafted.input().path("summary").asString()).isEqualTo("Resumo A");
+        assertThat(questions(drafted.input().path("unsummarized"))).containsExactly("Pedido 2");
+        String second = drafted.input().path("summaryThrough").asString();
+        assertThat(second).isEqualTo("1:" + turns.get(1));
+        postEvents(drafted, 1, List.of(delta("## Cripta\n")), List.of());
+        String summary = "\"conversationSummary\":{\"text\":\"Resumo B\",\"through\":\"" + second + "\"}";
+        assertProblem(report(drafted, "{\"outcome\":\"done\",\"result\":{\"proposal\":7," + summary + "}}"), 400,
+                "job.result_invalid");
+        assertThat(summaryText(gm, conversation)).isEqualTo("Resumo A");
+        assertThat(report(drafted, "{\"outcome\":\"done\",\"result\":{\"proposal\":{\"name\":\"Cripta\","
+                + "\"recordType\":null}," + summary + "}}").statusCode()).isEqualTo(204);
+        assertThat(summaryText(gm, conversation)).isEqualTo("Resumo B");
+        assertThat(conversations.summaries.get(conversation).throughTurnId()).isEqualTo(turns.get(1));
+    }
+
+    /** Asks the conversation's next question (a new questions conversation when null) and claims its job. */
+    private Claim nextClaim(Gm gm, UUID conversation, String question) throws Exception {
+        return claim(jobOf(turnId(askIn(gm, gm.campaign(), question, conversation,
+                conversation == null ? "questions" : null))));
+    }
+
+    /** Posts {@code answer} and reports the claim done with {@code result} (none when null); a second on. */
+    private void finish(Claim claim, String answer, String result) throws Exception {
+        assertThat(postEvents(claim, 1, List.of(delta(answer)), List.of()).statusCode()).isEqualTo(200);
+        HttpResponse<String> reported = report(claim, result == null ? "{\"outcome\":\"done\"}"
+                : "{\"outcome\":\"done\",\"result\":" + result + "}");
+        assertThat(reported.statusCode()).as(reported.body()).isEqualTo(204);
+        clock.advance(Duration.ofSeconds(1));
+    }
+
+    /** {@code count} answered questions "Pergunta n?" of a new conversation, their turns added to {@code turns}. */
+    private UUID answeredTurns(Gm gm, List<UUID> turns, int count) throws Exception {
+        UUID conversation = null;
+        for (int number = 1; number <= count; number++) {
+            Claim claim = nextClaim(gm, conversation, "Pergunta " + number + "?");
+            turns.add(turnOf(claim));
+            conversation = conversations.turns.get(turns.getFirst()).conversationId();
+            finish(claim, "Resposta " + number + ".", null);
+        }
+        return conversation;
+    }
+
+    private UUID turnOf(Claim claim) {
+        return conversations.anyTurnOfJob(claim.jobId()).orElseThrow().id();
+    }
+
+    private static String summaryResult(String text, String through) {
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("text", text);
+        summary.put("through", through);
+        return JSON.writeValueAsString(Map.of("conversationSummary", summary));
+    }
+
+    private static List<String> questions(JsonNode turns) {
+        List<String> questions = new ArrayList<>();
+        turns.forEach(item -> questions.add(item.path("question").asString()));
+        return questions;
+    }
+
+    /** The conversation's stored summary, decrypted. */
+    private String summaryText(Gm gm, UUID conversation) {
+        return as(gm.id(), () -> vault.decryptText(new Binding("conversation", "summary", conversation, gm.id()),
+                conversations.summaries.get(conversation).summary()));
+    }
+
+    /** The reasons of the {@code conversation.summary_ignored} lines, in order. */
+    private List<String> summaryReasons() {
+        List<String> reasons = new ArrayList<>();
+        logged.list.stream().filter(event -> "conversation.summary_ignored".equals(event.getMessage()))
+                .forEach(event -> event.getKeyValuePairs().stream().filter(pair -> "reason".equals(pair.key))
+                        .forEach(pair -> reasons.add(String.valueOf(pair.value))));
+        return reasons;
     }
 
     private HttpResponse<String> askKind(Gm gm, String question, UUID conversation, String area, String kind)

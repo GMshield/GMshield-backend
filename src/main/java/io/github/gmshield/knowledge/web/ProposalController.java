@@ -22,7 +22,8 @@ import org.springframework.web.bind.annotation.RestController;
 
 /**
  * The ontology proposals of a system and of a material, the GM's decisions on them, and a system's approved terms
- * (Story 4.4). The owner is the session's account, set by the request edge ({@code accounts.web}) before any of these
+ * (Story 4.4), and from contract 1.96.0 the approval of every pending proposal of a system or a material at once, each
+ * proposal answering the model's advice on it when it has one. The owner is the session's account, set by the request edge ({@code accounts.web}) before any of these
  * runs; nothing here takes an owner from the request. Another owner's id, an unknown id, a malformed id and an item of a
  * system being deleted are the same {@code request.not_found} (404). A decision names the proposal's version
  * ({@code request.stale_version}, 409, when it moved or the proposal was decided meanwhile). A malformed body, limit or
@@ -34,6 +35,8 @@ class ProposalController {
 
     static final String SYSTEM_PROPOSALS = "/api/v1/systems/{id}/proposals";
     static final String MATERIAL_PROPOSALS = "/api/v1/materials/{id}/proposals";
+    static final String SYSTEM_APPROVALS = "/api/v1/systems/{id}/proposals/approvals";
+    static final String MATERIAL_APPROVALS = "/api/v1/materials/{id}/proposals/approvals";
     static final String SYSTEM_TERMS = "/api/v1/systems/{id}/terms";
     static final String APPROVAL = "/api/v1/proposals/{id}/approval";
     static final String MERGE = "/api/v1/proposals/{id}/merge";
@@ -67,8 +70,53 @@ class ProposalController {
         }
     }
 
+    @Schema(name = "ProposalAdvice", requiredProperties = {"state", "action", "name", "targetId", "targetName",
+        "reason"}, description = "The model's advice on a pending proposal the system refused to approve as proposed"
+            + " because its name is taken (contract 1.96.0). It is only shown: the GM applies it through approveProposal"
+            + " (rename: with name), mergeProposal (merge: with targetId) or rejectProposal (reject), or decides"
+            + " otherwise.")
+    record AdviceView(
+            @Schema(description = "pending while the model is asked; ready with a suggestion; failed when none could"
+                    + " be made or the one made could not be applied", allowableValues = {"pending", "ready", "failed"},
+                    example = "ready") String state,
+            @Schema(description = "What it suggests; null unless ready", types = {"string", "null"},
+                    allowableValues = {"rename", "merge", "reject"}, example = "merge") String action,
+            @Schema(description = "A rename's suggested name, free in the system's name space when the advice was made;"
+                    + " else null", types = {"string", "null"}, example = "Talento de classe") String name,
+            @Schema(description = "A merge's target, a record type of the proposal's system for a record type proposal"
+                    + " or a term of it for a term proposal; else null", format = "uuid", types = {"string", "null"},
+                    example = "0190a0b0-0000-7000-8000-000000000031") String targetId,
+            @Schema(description = "That target's name: a core record type's in the account's language (pt-BR when it"
+                    + " chose none), any other as approved; null when targetId is null", types = {"string", "null"},
+                    example = "Talento") String targetName,
+            @Schema(description = "Why, in one line of at most 300 code points, in the account's language; null unless"
+                    + " ready", types = {"string", "null"}, maxLength = 300,
+                    example = "O sistema já tem o tipo Talento, com o mesmo sentido.") String reason) {
+
+        static AdviceView of(io.github.gmshield.knowledge.service.ProposalAdvices.Advice advice) {
+            return advice == null ? null : new AdviceView(advice.state(), advice.action(), advice.name(),
+                    advice.targetId() == null ? null : advice.targetId().toString(), advice.targetName(),
+                    advice.reason());
+        }
+
+        @Override
+        public String toString() {
+            return "AdviceView[state=" + state + ", action=" + action + ", targetId=" + targetId + "]";
+        }
+    }
+
+    @Schema(name = "ProposalApprovals", requiredProperties = {"approved", "conflicts", "remaining"})
+    record ApprovalsView(
+            @Schema(description = "How many proposals were approved as proposed", format = "int32", minimum = "0",
+                    example = "12") int approved,
+            @Schema(description = "How many the system refused for their taken name (ontology.name_taken): they stay"
+                    + " pending, and an advice is asked for each", format = "int32", minimum = "0", example = "2") int conflicts,
+            @Schema(description = "How many pending proposals the call did not reach (it takes at most 200)",
+                    format = "int64", minimum = "0", example = "0") long remaining) {
+    }
+
     @Schema(name = "Proposal", requiredProperties = {"id", "systemId", "materialId", "materialName", "kind", "name",
-        "definition", "examples", "state", "version"})
+        "definition", "examples", "state", "version", "advice"})
     record ProposalView(
             @Schema(description = "The proposal's id", format = "uuid", example = "0190a0b0-0000-7000-8000-000000000030")
             String id,
@@ -90,14 +138,17 @@ class ProposalController {
             @Schema(description = "pending until the GM decides", allowableValues = {"pending", "approved", "merged",
                 "rejected"}, example = "pending") String state,
             @Schema(description = "The proposal's version: a decision names it", format = "int64", example = "0")
-            long version) {
+            long version,
+            @Schema(description = "The model's advice on this proposal at its current version (contract 1.96.0); null"
+                    + " when it has none, and always for a decided proposal", types = {"object", "null"},
+                    implementation = AdviceView.class) AdviceView advice) {
 
         static ProposalView of(Proposals.Proposal proposal) {
             return new ProposalView(proposal.id().toString(), proposal.systemId().toString(),
                     proposal.materialId() == null ? null : proposal.materialId().toString(), proposal.materialName(),
                     proposal.kind(), proposal.name(), proposal.definition(), proposal.examples().stream()
                     .map(example -> new ExampleView(example.page(), example.quote())).toList(), proposal.state(),
-                    proposal.version());
+                    proposal.version(), AdviceView.of(proposal.advice()));
         }
 
         @Override
@@ -233,6 +284,43 @@ class ProposalController {
         int size = OntologyController.limit(limit);
         int from = OntologyController.offset(offset);
         return page(OntologyController.parse(id).flatMap(materialId -> proposals.ofMaterial(materialId, from, size)));
+    }
+
+    private static final String APPROVALS_SUMMARY = " (contract 1.96.0), oldest first, at most 200 in one call: each"
+            + " as proposed, exactly as approveProposal without a name does. One the system refuses for its taken name"
+            + " (ontology.name_taken) stays pending and is counted in conflicts; the model the account has access to is"
+            + " then asked how to resolve it (a rename, a merge or a rejection, with a short reason), unless the proposal"
+            + " already has a pending or ready advice of its version, and the answer shows as the proposal's advice in"
+            + " the lists. One that fails for any other reason stays as it is and is counted nowhere; none undoes"
+            + " another. remaining counts the pending ones past the 200. No body. Always 200 for the account's own";
+
+    @PostMapping(path = SYSTEM_APPROVALS, produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "approveSystemProposals", summary = "Approves every pending ontology proposal of one of the"
+            + " account's game systems" + APPROVALS_SUMMARY + " system; request.not_found (404) for any other system"
+            + " id, a system being deleted included; nothing changes then;" + SESSION_SUMMARY,
+            parameters = @Parameter(name = SESSION, in = ParameterIn.HEADER, description = "The session token",
+                    schema = @Schema(type = "string")))
+    ResponseEntity<ApprovalsView> approveSystemProposals(
+            @Parameter(description = "The system's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("id") String id) {
+        return approvals(OntologyController.parse(id).flatMap(proposals::approveAllOfSystem));
+    }
+
+    @PostMapping(path = MATERIAL_APPROVALS, produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "approveMaterialProposals", summary = "Approves every pending ontology proposal of one of"
+            + " the account's materials, in every system it counts under" + APPROVALS_SUMMARY + " material;"
+            + " request.not_found (404) for any other material id; nothing changes then;" + SESSION_SUMMARY,
+            parameters = @Parameter(name = SESSION, in = ParameterIn.HEADER, description = "The session token",
+                    schema = @Schema(type = "string")))
+    ResponseEntity<ApprovalsView> approveMaterialProposals(
+            @Parameter(description = "The material's id", schema = @Schema(type = "string", format = "uuid"))
+            @PathVariable("id") String id) {
+        return approvals(OntologyController.parse(id).flatMap(proposals::approveAllOfMaterial));
+    }
+
+    private static ResponseEntity<ApprovalsView> approvals(Optional<Proposals.Approvals> done) {
+        return OntologyController.found(done.map(result -> new ApprovalsView(result.approved(), result.conflicts(),
+                result.remaining())));
     }
 
     @PostMapping(path = APPROVAL, consumes = MediaType.APPLICATION_JSON_VALUE,

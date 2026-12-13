@@ -27,7 +27,7 @@ copies it.
 | `scope` | what a campaign may use | `shared`, `library`, `materials`, `vault` | [scope.md](scope.md) |
 | `limits` | the model setting, the usage of model calls, account limits and request rates | `shared`, `accounts`, `audit`, `jobs`, `library` | [limits.md](limits.md) |
 | `conversations` | a campaign's conversations and their answers | `shared`, `jobs`, `scope`, `library`, `vault`, `limits` | [conversations.md](conversations.md) |
-| `knowledge` | each system's ontology and the extracted records | `shared`, `vault`, `library`, `materials`, `scope` | [knowledge.md](knowledge.md) |
+| `knowledge` | each system's ontology and the extracted records | `shared`, `vault`, `library`, `materials`, `scope`, `jobs`, `accounts` | [knowledge.md](knowledge.md) |
 | `artifacts` | what the GM writes and keeps in a campaign | `shared`, `vault`, `library`, `knowledge`, `jobs`, `scope`, `conversations` | [artifacts.md](artifacts.md) |
 | `accounts` | sign-in, accounts and sessions | `shared`, `vault`, `audit`, `library` | [accounts.md](accounts.md) |
 | `exports` | the export of an account's data | `shared`, `vault`, `library`, `artifacts`, `conversations`, `materials`, `accounts`, `knowledge`, `scope` | [data-export-and-deletion.md](data-export-and-deletion.md) |

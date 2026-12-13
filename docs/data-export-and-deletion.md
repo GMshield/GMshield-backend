@@ -66,9 +66,12 @@ cycle.
   is set: name, type and fields as corrected, `extractedType` (the type first read), `correctedAt` and where it was
   read from; a record of a material two systems share goes once, under the first in the systems list, newest first).
 - **Not in the archive** (the README says so too): sessions, sign-in history, the security log (audit entries), the
-  acceptance of the terms, ontology proposals still pending, rule and balance check results, search history, extracted
+  acceptance of the terms, ontology proposals still pending and the model's advice on them, rule and balance check results, search history, extracted
   page text and passages, records read from books and never corrected, and the originals (downloaded from each
-  material's page).
+  material's page). A conversation's running summary (`conversation.summary`, V77,
+  [conversations.md](conversations.md#a-running-summary-of-a-chats-older-turns)) is not in it either, as rule check
+  results are not: it is a model's text derived from the turns, and every turn it was made from is in
+  `conversations.json`.
 - Lines `export.requested`, `export.ready` (sizes, piece count and counts by kind, systems, campaigns
   and records included), `export.failed`,
   `export.failure_not_recorded`, `export.partial_removed`, `export.pass_deferred`, `export.not_scheduled`,
@@ -113,9 +116,10 @@ LGPD's right to erasure: no grace period, no undo, no mail.
   deletion of the owner is still in its pass here); then every handler removes all of the owner's rows of its module
   by JPQL bulk statements that name the owner (`shared.service.OwnedRows`, each module's own `*OwnerRows` store, a
   row's children first): `artifacts` (index rows and removals, copied references, shares, versions),
-  `conversations` (rule and balance checks, turns with their parts, searches, conversations), `exports` (the export's
+  `conversations` (rule and balance checks, turns with their parts, searches, conversations, each with its running
+  summary, which is a column of its row), `exports` (the export's
   file, then its row), `jobs` (every job but the account's index removal, with their outputs' rows), `knowledge`
-  (records of every kind, tombstones included, relations, passage links, terms, record types, proposals), `limits`
+  (records of every kind, tombstones included, relations, passage links, terms, record types, proposals and their advices), `limits`
   (`model_call_usage`), `materials` (every part of every version, uploads, index and record removals, versions,
   attachments, materials) and `scope` (settings and switches). Then every handler finishes (`finish`): `materials`
   creates one `index.owner_removal` job (`OwnerIndexRemovals`, ingestion lane, input `{owner}`), and the deletion waits

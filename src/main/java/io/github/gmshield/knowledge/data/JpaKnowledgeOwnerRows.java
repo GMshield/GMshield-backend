@@ -10,7 +10,8 @@ import org.springframework.stereotype.Repository;
 /**
  * {@link KnowledgeOwnerRows}: the module's entities by JPQL bulk statements that name the owner ({@link OwnedRows}),
  * each row's children first: a relation and a passage link before their record, an alias before its term, a record type
- * and a term before the proposal they came from.
+ * and a term before the proposal they came from, a
+ * proposal's advice (V76) before it.
  */
 @Repository
 class JpaKnowledgeOwnerRows implements KnowledgeOwnerRows {
@@ -22,6 +23,7 @@ class JpaKnowledgeOwnerRows implements KnowledgeOwnerRows {
             "delete from TermAlias e where e.ownerId = :owner",
             "delete from Term e where e.ownerId = :owner",
             "delete from RecordType e where e.ownerId = :owner",
+            "delete from ProposalAdvice e where e.ownerId = :owner",
             "delete from Proposal e where e.ownerId = :owner");
 
     private final OwnedRows rows;

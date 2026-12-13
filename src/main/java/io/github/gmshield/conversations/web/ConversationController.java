@@ -197,12 +197,12 @@ class ConversationController {
             @Schema(description = "What the GM asks for (contract 1.46.0): question (absent or null: a question) is"
                     + " answered; draft has the agent write the content asked for (an encounter, an item, a creature, a"
                     + " character sheet...) from the same sources, streamed as an answer is, with nothing written to"
-                    + " the library. A draft is asked in every area but rules (before contract 1.93.0, only in"
-                    + " questions): one whose area, or whose conversation's area, is rules is request.invalid with the"
-                    + " field kind. From contract 1.93.0, auto leaves the choice to the service: the worker decides"
-                    + " whether the request is a question or asks for content, and answers or drafts accordingly; the"
-                    + " turn reads as a question until its done event, whose kind says what it became. In the rules"
-                    + " area auto is a question",
+                    + " the library. A draft is asked in every area (before contract 1.93.0, only in questions; before"
+                    + " contract 1.97.0, not in rules, where it was request.invalid with the field kind). From contract"
+                    + " 1.93.0, auto leaves the choice to the service: the worker decides whether the request is a"
+                    + " question or asks for content, and answers or drafts accordingly; the turn reads as a question"
+                    + " until its done event, whose kind says what it became. From contract 1.97.0 that holds in the"
+                    + " rules area too (auto was a question there): a rule the GM dictates becomes a draft to save",
                     types = {"string", "null"}, allowableValues = {"question", "draft", "auto"}) String kind) {
 
         @Override
@@ -784,10 +784,11 @@ class ConversationController {
             + " area that is not one, or an area other than the conversation's; request.not_found (404) for a campaign"
             + " that is not the account's or a conversationId that is not one of its conversations; nothing is"
             + " recorded then. From contract 1.46.0, kind draft records a draft turn with a content.draft job instead"
-            + " (its events stream as an answer's do); a kind that is not one, or a draft in the rules area"
-            + " (by area or by the conversation's), is request.invalid (400) with the field kind. From contract"
-            + " 1.93.0, kind auto records the turn with a conversation.turn job: the worker decides whether it is a"
-            + " question or a draft, and the turn's done event says which."
+            + " (its events stream as an answer's do); a kind that is not one is request.invalid (400) with the field"
+            + " kind (before contract 1.97.0, so was a draft in the rules area, by area or by the conversation's)."
+            + " From contract 1.93.0, kind auto records the turn with a conversation.turn job: the worker decides"
+            + " whether it is a question or a draft, and the turn's done event says which (from contract 1.97.0 in"
+            + " the rules area too, where auto was a question with an answer job)."
             + " From contract 1.79.0: limit.questions (429, params limit, value, used, resetsAt and retryAfterSeconds)"
             + " when an ordinary account has asked its questions of the day; nothing is recorded then",
             parameters = @Parameter(name = "X-Session-Token", in = ParameterIn.HEADER,

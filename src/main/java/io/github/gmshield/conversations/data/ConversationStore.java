@@ -84,6 +84,35 @@ public interface ConversationStore {
      */
     long turnCount(UUID conversationId);
 
+    /**
+     * The current owner's shown turns of a conversation created at or after {@code from} (V77: the scan that finds the
+     * turns a summary has not folded yet), oldest first (then by id, as {@link #newestTurns} orders them), dismissed
+     * ones left out: the first {@code offset} skipped, at most {@code limit}.
+     */
+    List<TurnRow> shownTurnsFrom(UUID conversationId, Instant from, int offset, int limit);
+
+    /**
+     * The running summary of the current owner's conversation (V77), {@code ready} or {@code deleting}, as committed
+     * now (never a value read earlier in the transaction); empty for an unknown conversation or another owner's.
+     */
+    Optional<SummaryRow> summaryOf(UUID conversationId);
+
+    /**
+     * Stores the owner's conversation's summary (a vault ciphertext) and its pointer, and raises the epoch, by one
+     * bulk update that changes the row only while its epoch is still {@code epoch} (V77): true when this call changed
+     * the row; false when the epoch moved (another summary was stored, the summary was cleared, or a turn was
+     * dismissed or restored since), or for an unknown conversation or another owner's.
+     */
+    boolean storeSummary(UUID conversationId, long epoch, byte[] summary, UUID throughTurnId, Instant throughAt);
+
+    /**
+     * A turn of the owner's conversation created at {@code turnAt} was dismissed or restored (V77): raises the
+     * conversation's summary epoch, then clears the summary and its pointer when the pointer is at or after
+     * {@code turnAt}. True when this call cleared a summary; false otherwise, and for an unknown conversation or
+     * another owner's. Must run in the transaction that changes the turn.
+     */
+    boolean summaryTurnChanged(UUID conversationId, Instant turnAt);
+
     void insertTurn(TurnRow row);
 
     Optional<TurnRow> findTurn(UUID id);

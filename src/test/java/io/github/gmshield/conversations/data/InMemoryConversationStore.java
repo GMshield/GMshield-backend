@@ -25,6 +25,8 @@ import org.springframework.transaction.support.TransactionSynchronizationManager
  * holds the ids of the deleting ones, and every read but the deletion's own skips them. A dismissed turn (Story 3.11)
  * is left out of {@link #newestTurns}, {@link #turnCount} and {@link #turnCounts}, as the JPA store leaves it out.
  * The saved list (Story 3.12) takes bookmarked, shown turns of conversations that are not deleting.
+ * A conversation's running summary (V77) is kept beside its row in {@link #summaries}, changed as the JPA store's bulk
+ * updates change it, and removed with the conversation.
  */
 public class InMemoryConversationStore implements ConversationStore {
 
@@ -154,6 +156,51 @@ public class InMemoryConversationStore implements ConversationStore {
     public long turnCount(UUID conversationId) {
         return owned(turns).filter(row -> row.conversationId().equals(conversationId) && row.dismissedAt() == null)
                 .count();
+    }
+
+    /** The conversations' running summaries (V77), by conversation; one without an entry has none, at epoch 0. */
+    public final Map<UUID, SummaryRow> summaries = new ConcurrentHashMap<>();
+
+    @Override
+    public List<TurnRow> shownTurnsFrom(UUID conversationId, Instant from, int offset, int limit) {
+        return turnsOf(conversationId).stream().filter(row -> row.dismissedAt() == null
+                && !row.createdAt().isBefore(from)).skip(Math.max(offset, 0)).limit(Math.max(limit, 0)).toList();
+    }
+
+    @Override
+    public Optional<SummaryRow> summaryOf(UUID conversationId) {
+        return findConversationAnyState(conversationId)
+                .map(row -> summaries.getOrDefault(row.id(), SummaryRow.none(0)));
+    }
+
+    @Override
+    public synchronized boolean storeSummary(UUID conversationId, long epoch, byte[] summary, UUID throughTurnId,
+                                             Instant throughAt) {
+        Optional<SummaryRow> found = summaryOf(conversationId);
+        if (found.isEmpty() || found.get().epoch() != epoch) {
+            return false;
+        }
+        putSummary(conversationId, found.get(), new SummaryRow(summary, throughTurnId, throughAt, epoch + 1));
+        return true;
+    }
+
+    @Override
+    public synchronized boolean summaryTurnChanged(UUID conversationId, Instant turnAt) {
+        Optional<SummaryRow> found = summaryOf(conversationId);
+        if (found.isEmpty()) {
+            return false;
+        }
+        SummaryRow before = found.get();
+        boolean cleared = before.throughAt() != null && !before.throughAt().isBefore(turnAt);
+        putSummary(conversationId, before, cleared ? SummaryRow.none(before.epoch() + 1)
+                : new SummaryRow(before.summary(), before.throughTurnId(), before.throughAt(), before.epoch() + 1));
+        return cleared;
+    }
+
+    private void putSummary(UUID conversationId, SummaryRow before, SummaryRow after) {
+        ownerFor(conversations.get(conversationId).ownerId());
+        summaries.put(conversationId, after);
+        RollbackUndo.onRollback(() -> summaries.put(conversationId, before));
     }
 
     @Override
@@ -470,9 +517,13 @@ public class InMemoryConversationStore implements ConversationStore {
                 throw new IllegalStateException("a turn still names the conversation");
             }
             conversations.remove(id);
+            SummaryRow summary = summaries.remove(id);
             boolean wasDeleting = deleting.remove(id);
             RollbackUndo.onRollback(() -> {
                 conversations.put(id, conversation);
+                if (summary != null) {
+                    summaries.put(id, summary);
+                }
                 if (wasDeleting) {
                     deleting.add(id);
                 }

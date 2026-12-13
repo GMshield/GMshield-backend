@@ -77,6 +77,10 @@ import tools.jackson.databind.node.JsonNodeFactory;
  * question's history. On Postgres too: the list most recently asked first (also when that differs from the order they
  * were made), an offset, an area-less question continuing the most recently asked conversation, the newest 200 turns
  * oldest first, and a rename whose row moved after it was read refused at the flush.
+ * V77 (internal contract 1.37.0): a conversation's running summary on PostgreSQL: the claim's {@code summary},
+ * {@code unsummarized} and {@code summaryThrough}, the reported summary stored encrypted with its pointer and epoch, a
+ * rename leaving it, an old token ignored with the job done, a dismissal moving the epoch and clearing the summary it
+ * reaches, the next claim built from the shown turns, and the conversation's deletion removing it.
  * Story 3.11 (V32): a dismissed turn left out of the conversation's turns, its question counts and the next claim's
  * history, a second dismissal keeping the first time, and the undo putting it back.
  * Story 3.12 (V33): the saved answers across two campaigns, newest saved first, paged with their total, each with its
@@ -1029,18 +1033,23 @@ class ConversationIntegrationTest {
         assertThat(turns).extracting(Conversations.StoredTurn::id, Conversations.StoredTurn::kind)
                 .containsExactly(Tuple.tuple(question.turnId(), TurnKind.QUESTION),
                         Tuple.tuple(draft.turnId(), TurnKind.DRAFT));
-        // A draft outside the questions area records nothing.
+        // Contract 1.97.0: the rules area takes a draft, and a turn the worker decides on, as every area does.
         Conversations.Asked rules = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Regras?", null,
                 Area.RULES));
-        long before = jdbc.sql("select count(*) from turn where owner_id = :owner").param("owner", owner)
-                .query(Long.class).single();
-        assertThatThrownBy(() -> OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Um item",
-                rules.conversationId(), null, TurnKind.DRAFT))).isInstanceOfSatisfying(ApiException.class, refused -> {
-                    assertThat(refused.problem().code()).isEqualTo("request.invalid");
-                    assertThat(refused.problem().params()).containsEntry("field", "kind");
-                });
-        assertThat(jdbc.sql("select count(*) from turn where owner_id = :owner").param("owner", owner)
-                .query(Long.class).single()).isEqualTo(before);
+        Conversations.Asked ruleDraft = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Uma regra",
+                rules.conversationId(), null, TurnKind.DRAFT));
+        Conversations.Asked ruleAuto = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Outra regra",
+                rules.conversationId(), Area.RULES, TurnKind.AUTO));
+        for (Tuple expected : List.of(Tuple.tuple(ruleDraft.turnId(), "draft", DraftJobs.KIND),
+                Tuple.tuple(ruleAuto.turnId(), "question", TurnJobs.KIND))) {
+            Map<String, Object> row = jdbc.sql("select t.kind as turn_kind, j.kind as job_kind, c.area as area"
+                    + " from turn t join job j on j.id = t.job_id join conversation c on c.id = t.conversation_id"
+                    + " where t.id = :id").param("id", expected.toList().get(0)).query().singleRow();
+            assertThat(row).containsEntry("turn_kind", expected.toList().get(1))
+                    .containsEntry("job_kind", expected.toList().get(2)).containsEntry("area", "rules");
+        }
+        answer(ruleDraft.turnId(), "## Regra");
+        answer(ruleAuto.turnId(), "## Outra regra");
         // Leave no job behind.
         answer(question.turnId(), "Resposta.");
         answer(rules.turnId(), "Resposta.");
@@ -1313,6 +1322,127 @@ class ConversationIntegrationTest {
     private Conversations.Saving saving(UUID owner, Conversations.Asked asked) {
         return as(owner, () -> conversations.turns(asked.conversationId())).orElseThrow().stream()
                 .filter(turn -> turn.id().equals(asked.turnId())).findFirst().orElseThrow().saving();
+    }
+
+    @Test
+    void aConversationsSummaryIsStoredEncryptedOnPostgresMovedByAValidTokenOnlyClearedByADismissalAndDeleted() {
+        UUID owner = TestAccounts.ordinary(accounts);
+        UUID campaign = as(owner, () -> {
+            TestLibraries.starter(library, Language.PT_BR);
+            return library.currentCampaign().orElseThrow().id();
+        });
+        List<UUID> turns = new java.util.ArrayList<>();
+        Conversations.Asked first = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Pergunta 1?", null,
+                Area.QUESTIONS));
+        UUID conversation = first.conversationId();
+        turns.add(first.turnId());
+        answer(first.turnId(), "Resposta 1.");
+        for (int number = 2; number <= 8; number++) {
+            sleep();
+            String question = "Pergunta " + number + "?";
+            turns.add(OwnerContext.callAs(owner, () -> conversations.ask(campaign, question, conversation, null))
+                    .turnId());
+            answer(turns.getLast(), "Resposta " + number + ".");
+        }
+        sleep();
+
+        // The ninth question's claim: the six newest as history, the two oldest to fold, and their token.
+        UUID ninth = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Pergunta 9?", conversation, null))
+                .turnId();
+        JobClaims.Claim claim = modelClaim(jobOf(ninth));
+        assertThat(claim.input().path("history")).hasSize(6);
+        assertThat(claim.input().path("summary").isNull()).isTrue();
+        assertThat(claim.input().path("unsummarized")).extracting(item -> item.path("question").asString() + "|"
+                + item.path("answer").asString()).containsExactly("Pergunta 1?|Resposta 1.", "Pergunta 2?|Resposta 2.");
+        String token = claim.input().path("summaryThrough").asString();
+        assertThat(token).isEqualTo("0:" + turns.get(1));
+        claims.events(jobOf(ninth), claim.claimId(), claim.grant(), new JobEventBatch(claim.claimId(), 1,
+                List.of(JobEvent.delta("Resposta 9."))), List.of());
+        claims.report(jobOf(ninth), claim.claimId(), claim.grant(), "done", null, summaryResult("Resumo A", token));
+
+        // Stored encrypted with its pointer (the turn and its time), the epoch raised; the version does not move.
+        Map<String, Object> row = summaryRow(conversation);
+        assertThat(new String((byte[]) row.get("summary"), java.nio.charset.StandardCharsets.ISO_8859_1))
+                .doesNotContain("Resumo");
+        assertThat(as(owner, () -> vault.decryptText(new Binding("conversation", "summary", conversation, owner),
+                (byte[]) row.get("summary")))).isEqualTo("Resumo A");
+        assertThat(row).containsEntry("summary_through_turn_id", turns.get(1)).containsEntry("summary_epoch", 1L)
+                .containsEntry("version", 0L);
+        assertThat(((java.sql.Timestamp) row.get("summary_through_at")).toInstant()).isEqualTo(jdbc.sql(
+                "select created_at from turn where id = ?").param(turns.get(1)).query(java.sql.Timestamp.class)
+                .single().toInstant());
+        // A rename raises the version and leaves the summary.
+        assertThat(as(owner, () -> conversations.rename(conversation, 0, "Viagem"))).isPresent();
+        assertThat(summaryRow(conversation)).containsEntry("summary_epoch", 1L).containsEntry("version", 1L)
+                .containsEntry("summary_through_turn_id", turns.get(1));
+
+        // The next claim reads it; a report with the old token is ignored and its job is done all the same.
+        sleep();
+        UUID tenth = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Pergunta 10?", conversation, null))
+                .turnId();
+        JobClaims.Claim next = modelClaim(jobOf(tenth));
+        assertThat(next.input().path("summary").asString()).isEqualTo("Resumo A");
+        assertThat(next.input().path("unsummarized")).extracting(item -> item.path("question").asString())
+                .containsExactly("Pergunta 3?");
+        assertThat(next.input().path("summaryThrough").asString()).isEqualTo("1:" + turns.get(2));
+        claims.events(jobOf(tenth), next.claimId(), next.grant(), new JobEventBatch(next.claimId(), 1,
+                List.of(JobEvent.delta("Resposta 10."))), List.of());
+        claims.report(jobOf(tenth), next.claimId(), next.grant(), "done", null, summaryResult("Resumo velho", token));
+        assertThat(jdbc.sql("select state from job where id = ?").param(jobOf(tenth)).query(String.class).single())
+                .isEqualTo("done");
+        assertThat(summaryRow(conversation)).containsEntry("summary_epoch", 1L)
+                .containsEntry("summary_through_turn_id", turns.get(1));
+
+        // A dismissal after the pointer keeps the summary and moves the epoch; one at the pointer clears it.
+        OwnerContext.runAs(owner, () -> conversations.dismiss(turns.get(5)));
+        assertThat(summaryRow(conversation)).containsEntry("summary_epoch", 2L)
+                .containsEntry("summary_through_turn_id", turns.get(1));
+        OwnerContext.runAs(owner, () -> conversations.dismiss(turns.get(1)));
+        Map<String, Object> cleared = summaryRow(conversation);
+        assertThat(cleared.get("summary")).isNull();
+        assertThat(cleared.get("summary_through_turn_id")).isNull();
+        assertThat(cleared.get("summary_through_at")).isNull();
+        assertThat(cleared).containsEntry("summary_epoch", 3L);
+        // Built again from the shown turns: the dismissed ones are never offered.
+        sleep();
+        UUID eleventh = OwnerContext.callAs(owner, () -> conversations.ask(campaign, "Pergunta 11?", conversation,
+                null)).turnId();
+        JobClaims.Claim rebuilt = modelClaim(jobOf(eleventh));
+        assertThat(rebuilt.input().path("summary").isNull()).isTrue();
+        assertThat(rebuilt.input().path("history")).extracting(item -> item.path("question").asString())
+                .containsExactly("Pergunta 4?", "Pergunta 5?", "Pergunta 7?", "Pergunta 8?", "Pergunta 9?",
+                        "Pergunta 10?");
+        assertThat(rebuilt.input().path("unsummarized")).extracting(item -> item.path("question").asString())
+                .containsExactly("Pergunta 1?", "Pergunta 3?");
+        String again = rebuilt.input().path("summaryThrough").asString();
+        assertThat(again).isEqualTo("3:" + turns.get(2));
+        claims.events(jobOf(eleventh), rebuilt.claimId(), rebuilt.grant(), new JobEventBatch(rebuilt.claimId(), 1,
+                List.of(JobEvent.delta("Resposta 11."))), List.of());
+        claims.report(jobOf(eleventh), rebuilt.claimId(), rebuilt.grant(), "done", null,
+                summaryResult("😀".repeat(2400), again));
+        assertThat(summaryRow(conversation)).containsEntry("summary_epoch", 4L)
+                .containsEntry("summary_through_turn_id", turns.get(2));
+
+        // The conversation's deletion removes it with the row.
+        assertThat(as(owner, () -> conversations.delete(conversation))).isTrue();
+        assertThat(deletion.sweep()).isGreaterThanOrEqualTo(1);
+        assertThat(jdbc.sql("select count(*) from conversation where id = :id").param("id", conversation)
+                .query(Long.class).single()).isZero();
+    }
+
+    private UUID jobOf(UUID turnId) {
+        return jdbc.sql("select job_id from turn where id = :id").param("id", turnId).query(UUID.class).single();
+    }
+
+    private Map<String, Object> summaryRow(UUID conversation) {
+        return jdbc.sql("select summary, summary_through_turn_id, summary_through_at, summary_epoch, version"
+                + " from conversation where id = ?").param(conversation).query().singleRow();
+    }
+
+    private static tools.jackson.databind.JsonNode summaryResult(String text, String through) {
+        tools.jackson.databind.node.ObjectNode result = JsonNodeFactory.instance.objectNode();
+        result.putObject("conversationSummary").put("text", text).put("through", through);
+        return result;
     }
 
     private static void sleep() {

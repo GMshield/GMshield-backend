@@ -172,8 +172,8 @@ section refines an earlier one, the later section is the current behaviour.
 | [library.md](docs/library.md) | owner isolation and its audits, systems, campaigns and their deletion, paged lists, Shields, rolls, the party, the sample library |
 | [materials.md](docs/materials.md) | the resumable upload, ingestion (cleaning, pages, passages, pictures), the quality report and review, versions, indexing |
 | [scope.md](docs/scope.md) | what a campaign may use: the resolver, the three tiers, the question input |
-| [conversations.md](docs/conversations.md) | asking a question, the answer's events and references, search, conversations by area, drafts, rule and balance checks, the creation assistants |
-| [knowledge.md](docs/knowledge.md) | record types, extraction, browsing, records in search and answers, ontology proposals, corrections and deletions |
+| [conversations.md](docs/conversations.md) | asking a question, the answer's events and references, search, conversations by area, drafts, rule and balance checks, the creation assistants, the running summary of a chat's older turns |
+| [knowledge.md](docs/knowledge.md) | record types, extraction, browsing, records in search and answers, ontology proposals (and approving them all, with advice on conflicts), corrections and deletions |
 | [artifacts.md](docs/artifacts.md) | artifacts and their versions, saving a draft, overrides and relations, sharing, exports to files, notes, the item encyclopedia |
 | [limits.md](docs/limits.md) | the model setting, tiers and cost, account limits, request rates, automatic blocks, administrators' settings, the spending ceiling |
 | [administration.md](docs/administration.md) | the audit log, the first administrator, the dashboard, the allowlist, blocking and deleting accounts |

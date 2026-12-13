@@ -866,8 +866,14 @@ class OntologyIntegrationTest {
                 vault.encryptText(new Binding("term", "name", term, owner), name),
                 vault.fingerprint("record_type", "name", Library.uniqueForm(name)),
                 vault.encryptText(new Binding("term", "definition", term, owner), "Definição"), proposal).update();
-        for (String alias : aliases) {
-            UUID id = Ids.newId();
+        // Aliases are read oldest first, which is by ascending id, and ids minted within one millisecond sort randomly
+        // (Ids). The service adds one alias per merge; this helper adds several at once, so it gives them ascending
+        // ids (in PostgreSQL's uuid order, which is the text's), as aliases made one after the other have.
+        List<UUID> aliasIds = java.util.stream.Stream.generate(Ids::newId).limit(aliases.length)
+                .sorted(java.util.Comparator.comparing(UUID::toString)).toList();
+        for (int i = 0; i < aliases.length; i++) {
+            String alias = aliases[i];
+            UUID id = aliasIds.get(i);
             jdbc.sql("insert into term_alias (id, owner_id, system_id, term_id, name, name_fingerprint, proposal_id,"
                     + " created_at) values (?, ?, ?, ?, ?, ?, ?, now())").params(id, owner, system, term,
                     vault.encryptText(new Binding("term_alias", "name", id, owner), alias),

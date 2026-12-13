@@ -59,7 +59,12 @@ import tools.jackson.databind.node.ObjectNode;
  *       the model, never a source and never searched with; the line carries its count only. From Story 7.1
  *       (internal contract 1.28.0) it adds {@code party: {size?, level?}}, the campaign's party frozen on the turn
  *       (each value only when set, the key only when either is): campaign data for the model, never account data. A
- *       turn from before V57 has none.</li>
+ *       turn from before V57 has none. From internal contract 1.37.0 it adds, beside the history, {@code summary} (the
+ *       conversation's running summary, or null), {@code unsummarized} (the turns older than the history that the
+ *       summary does not cover yet, the 12 oldest, shaped as the history's) and {@code summaryThrough} (a token, null
+ *       when there is nothing to fold): {@link Conversations#context}. {@link #completed} reads
+ *       {@code result.conversationSummary {text, through}} and stores it when the token is still valid
+ *       ({@link Conversations#summarized}); a stale, repeated or malformed one is ignored and never fails the job.</li>
  *   <li>Each numbered batch of events the worker posts is stored once per claim, encrypted with the turn, its events
  *       taking the turn's next sequences; a number past the next one of its claim is
  *       {@code job.batch_out_of_order}. Once the turn has a batch, the job has delivered (no splice: it is never
@@ -146,14 +151,18 @@ public class AnswerJobs implements JobHandler {
         String question = vault.decryptText(Conversations.question(turn.id(), turn.ownerId()), turn.question());
         ObjectNode input = scopes.questionInput(scopeOf(turn, true), question);
         // Story 3.10: the conversation's earlier turns, as data for the model only (never retrieval, never a source).
-        List<Conversations.Earlier> earlier = conversations.history(turn);
-        ArrayNode history = input.putArray("history");
-        for (Conversations.Earlier one : earlier) {
-            history.addObject().put("question", one.question()).put("answer", one.answer());
-        }
+        // Contract 1.37.0: with them, read at the same moment and under the same rules, the conversation's running
+        // summary, the turns that left the history and are not in the summary yet, and the token a new summary names.
+        Conversations.Context context = conversations.context(turn);
+        List<Conversations.Earlier> earlier = context.history();
+        putTurns(input.putArray("history"), earlier);
+        input.put("summary", context.summary());
+        putTurns(input.putArray("unsummarized"), context.unsummarized());
+        input.put("summaryThrough", context.summaryThrough());
         log.atInfo().addKeyValue("jobId", job.id()).addKeyValue("turnId", turn.id())
                 .addKeyValue("conversationId", turn.conversationId()).addKeyValue("history", earlier.size())
-                .log("conversation.history_read");
+                .addKeyValue("summary", context.summary() != null)
+                .addKeyValue("unsummarized", context.unsummarized().size()).log("conversation.history_read");
         // Story 7.1: the party frozen on the turn, only what is set.
         Integer size = partyValue(Conversations.FIELD_PARTY_SIZE, turn, turn.partySize());
         Integer level = partyValue(Conversations.FIELD_PARTY_LEVEL, turn, turn.partyLevel());
@@ -167,6 +176,12 @@ public class AnswerJobs implements JobHandler {
             }
         }
         return input;
+    }
+
+    private static void putTurns(ArrayNode array, List<Conversations.Earlier> turns) {
+        for (Conversations.Earlier one : turns) {
+            array.addObject().put("question", one.question()).put("answer", one.answer());
+        }
     }
 
     /** A party value frozen on the turn (Story 7.1), decrypted; null when not set. */
@@ -257,7 +272,7 @@ public class AnswerJobs implements JobHandler {
 
     @Override
     public void completed(JobRef job, JsonNode result) {
-        completed(job, turn -> {
+        completed(job, result, turn -> {
         });
     }
 
@@ -266,8 +281,11 @@ public class AnswerJobs implements JobHandler {
      * same transaction only when the turn has not ended (a stopped turn has: its stop appended {@code done}), before its
      * references and {@code done} are stored, so no reader sees the turn done without what it stored.
      */
-    void completed(JobRef job, Consumer<TurnRow> beforeDone) {
+    void completed(JobRef job, JsonNode result, Consumer<TurnRow> beforeDone) {
         TurnRow turn = turnOf(job);
+        // Contract 1.37.0: the conversation's new running summary, stored or ignored, never a reason to refuse the
+        // result. It is about earlier turns, so it is stored whether or not this turn has ended (a stop).
+        conversations.summarized(job.id(), turn, result);
         if (ended(turn, "completed")) {
             return;
         }

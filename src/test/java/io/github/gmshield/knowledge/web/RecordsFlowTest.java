@@ -4397,6 +4397,69 @@ class RecordsFlowTest {
         assertThat(ruleCheckStore.checks.get(id).artifactId()).hasToString(house);
     }
 
+    /**
+     * Contract 1.97.0: a rule dictated in Criação de Regras (area {@code rules}, {@code kind: auto}) that the worker
+     * decides is content becomes a draft, saved as a {@code rule} artifact with the check of its text against the
+     * rules in play. Before, the turn was a plain question and nothing could be saved.
+     */
+    @Test
+    void aRuleDictatedInTheRulesAreaIsSavedAsARuleArtifactWithItsCheckAgainstTheRulesInPlay() throws Exception {
+        Gm gm = signUp();
+        Ingested book = accepted(gm, metadata("Livro.pdf", "system", gm.system().toString()),
+                List.of(record("rule", "Ataque de Oportunidade", 1, List.of())));
+        String opportunity = recordOf(book.versionId(), "Ataque de Oportunidade");
+        endIngestion();
+        HttpResponse<String> asked = send("POST", "/api/v1/campaigns/" + gm.campaign() + "/turns", gm.session(),
+                Map.of("question", "Nova regra: nesta mesa não há ataques de oportunidade.", "area", "rules", "kind",
+                        "auto"));
+        assertThat(asked.statusCode()).as(asked.body()).isEqualTo(201);
+        UUID turnId = UUID.fromString(json(asked).path("id").asString());
+        UUID jobId = conversationStore.turns.get(turnId).jobId();
+        HttpResponse<String> claimed = worker("/internal/v1/jobs/" + jobId + "/claims",
+                "{\"providers\":[\"azure-openai\"]}".getBytes(StandardCharsets.UTF_8), "Content-Type",
+                "application/json");
+        assertThat(claimed.statusCode()).as(claimed.body()).isEqualTo(201);
+        assertThat(json(claimed).path("kind").asString()).isEqualTo("conversation.turn");
+        assertThat(json(claimed).path("input").path("area").asString()).isEqualTo("rules");
+        Answer draft = new Answer(turnId, UUID.fromString(json(asked).path("conversationId").asString()), jobId,
+                json(claimed));
+        ok(readRecords(draft, List.of(opportunity)));
+        events(draft, List.of(delta("Não há ataques de oportunidade."), recordCitation(opportunity, 30)));
+        // Nothing can be saved while the turn is still the question it was recorded as.
+        String path = "/api/v1/turns/" + turnId + "/artifact";
+        assertThat(conversationStore.turns.get(turnId).kind()).isEqualTo("question");
+        HttpResponse<String> decided = worker(draft.path("outcome"), ("{\"outcome\":\"done\",\"result\":{\"kind\":"
+                + "\"draft\",\"proposal\":{\"name\":\"Sem ataques\",\"recordType\":\"rule\"}}}")
+                .getBytes(StandardCharsets.UTF_8), "Content-Type", "application/json", "X-Job-Grant",
+                draft.claim().path("grant").asString());
+        assertThat(decided.statusCode()).as(decided.body()).isEqualTo(204);
+        assertThat(conversationStore.turns.get(turnId).kind()).isEqualTo("draft");
+        assertThat(conversationStore.turns.get(turnId).proposalType()).isEqualTo("rule");
+
+        // The save card's check of the rule not saved yet, against the campaign's whole scope: the book's rule is in.
+        UUID check = unsavedCheck(gm, gm.campaign(), Map.of("name", "Sem ataques", "fields", List.of(), "content",
+                "Não há ataques de oportunidade."));
+        RuleCheck claimedCheck = claimedCheck(check);
+        List<String> sources = new ArrayList<>();
+        claimedCheck.claim().path("input").path("tiers")
+                .forEach(tier -> tier.path("sources").forEach(source -> sources.add(source.asString())));
+        assertThat(sources).contains(book.versionId().toString());
+        assertThat(claimedCheck.claim().path("input").path("rule").path("content").asString())
+                .isEqualTo("Não há ataques de oportunidade.");
+
+        HttpResponse<String> saved = send("POST", path, gm.session(), Map.of("name", "Sem ataques", "recordType",
+                "rule", "ruleCheckId", check.toString(), "overrides", opportunity));
+        assertThat(saved.statusCode()).as(saved.body()).isEqualTo(201);
+        String house = json(saved).path("id").asString();
+        assertThat(json(saved).path("recordType").asString()).isEqualTo("rule");
+        assertThat(json(saved).path("ruleCheck").path("id").asString()).isEqualTo(check.toString());
+        JsonNode read = ok(get(artifactPath(gm, house), gm.session()));
+        assertThat(read.path("ruleCheck").path("state").asString()).isEqualTo("pending");
+        assertThat(read.path("overrides").path("recordId").asString()).isEqualTo(opportunity);
+        assertThat(read.path("content").asString()).isEqualTo("Não há ataques de oportunidade.");
+        assertThat(ruleCheckStore.checks.get(check).artifactId()).hasToString(house);
+    }
+
     // --- Story 7.6 part A: an artifact's balance checked against content of the same level
 
     private static final Map<String, Object> PLUS_THREE = Map.of("recordType", "item", "name", "Espada +3",

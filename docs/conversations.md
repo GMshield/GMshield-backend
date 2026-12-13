@@ -298,7 +298,8 @@ empty. Deleting one is [Delete a conversation](#delete-a-conversation).
   question.
   Retrieval still reads the question alone, and the history is never a source: the worker puts it inside the
   document delimiter as escaped data and never gives its ids. The line `conversation.history_read` carries the count
-  only.
+  only. From internal 1.37.0 the turns older than these six reach the model through a stored summary
+  ([A running summary of a chat's older turns](#a-running-summary-of-a-chats-older-turns)).
 - Lines (`conversation.created`, `conversation.renamed`, `conversation.history_read`, `conversation.turn_recorded`
   with its area) carry ids, counts and words, never a name, a question or an answer.
 - Deploy order: backend → worker → frontend. The backend first (V30 is additive for the previous release, whose
@@ -471,7 +472,9 @@ the save confirmation are later parts.
 
 - **Route.** `NewTurn.kind` on `POST /api/v1/campaigns/{campaignId}/turns` is `question` (absent or null: the
   default) or `draft`. A kind that is not one, or a draft outside the questions area (by `area`, or by the
-  conversation's area), is `request.invalid` (400) with the field `kind`, and nothing is recorded.
+  conversation's area), is `request.invalid` (400) with the field `kind`, and nothing is recorded. (From contract
+  1.93.0 a draft is asked in the creation assistants' areas, and from 1.97.0 in every area:
+  [the rules area](#drafts-in-the-rules-area).)
   `StoredTurn.kind` says what each stored turn is.
 - **The turn.** `turn.kind` (V47, `question` or `draft`, default `question`) is written once with the turn. A draft
   gets a job of kind `content.draft` (`DraftJobs`) on the interactive lane instead of `question.answer`. A draft is
@@ -608,12 +611,13 @@ A conversation's area is `questions`, `rules` or one of the creation assistants:
 `stories` (Criação de Histórias), `character-creation` (Criação de Personagens: characters, classes, abilities,
 skills; not `characters`, which names the library's page in the interface), `monsters` and `encounters`. Each is
 accepted wherever an area is (a new turn's `area`, the list's `area` parameter) and returned wherever one is (a
-conversation, a list, a saved answer, the export's `conversations.json`). A draft may be written in every area but
-`rules` (`Area.drafts()`).
+conversation, a list, a saved answer, the export's `conversations.json`). A draft may be written in every area
+(until contract 1.97.0, in every area but `rules`: [Drafts in the rules area](#drafts-in-the-rules-area)).
 
 - **`kind: auto`.** A turn's `kind` may be `auto` (`TurnKind.AUTO`): the GM no longer chooses between asking and
-  creating. In an area that takes drafts the turn is recorded as a question with a job of kind `conversation.turn`
-  (`TurnJobs`), whose input is a draft's plus `area`; in `rules` it is a plain question with an answer job. The
+  creating. The turn is recorded as a question with a job of kind `conversation.turn`
+  (`TurnJobs`), whose input is a draft's plus `area` (until contract 1.97.0, in `rules` it was a plain question with
+  an answer job). The
   worker's result names what it decided: `kind: draft` marks the turn a draft (`ConversationStore.markDraft`, log
   `conversation.kind_decided`) and is completed as a draft with its `proposal`; `question`, absent or null is
   completed as an answer; any other value is `conversations.kind_invalid` and changes nothing. The `done` event
@@ -633,3 +637,112 @@ conversation, a list, a saved answer, the export's `conversations.json`). A draf
   backend that knows them: a backend rolled back past this release fails to read a conversation of a new area
   (`Area.of(...).orElseThrow()`) and leaves `conversation.turn` jobs unhandled, and V74's header says how to move
   such rows and jobs before restoring V30's check.
+
+## Drafts in the rules area
+
+_`conversations`, public contract 1.97.0, internal contract 1.36.0, no migration_
+
+Until this contract `rules` (Criação de Regras) was the one area that took no draft: `kind: draft` there was
+`request.invalid` and `kind: auto` was recorded as a plain question with a `question.answer` job, so no
+`conversation.turn` job (the worker's decision between answering and creating) was ever made in that area. A GM who
+dictated a house rule got an answer about the sources ("the sources say nothing about this") and nothing to save.
+The restriction was what was left of Story 5.3's first rule (a draft only in `questions`): contract 1.93.0 opened
+the four new assistants' areas to drafts and kept `rules` as it was, on the reasoning that a rule is checked against
+the rules in play instead. The two are not alternatives: the check runs on the text of a rule, saved or not, and a
+draft is how that text gets written.
+
+- **What changes.** Every area takes every kind. In `rules`, `auto` records the turn as a question with a
+  `conversation.turn` job whose input's `area` is `rules`, and the worker's `kind: draft` makes it a draft with its
+  `proposal`, offered for saving ([artifacts.md](artifacts.md#save-a-draft-through-the-save-confirmation)); an
+  explicit `draft` gets a `content.draft` job. `Area.drafts()` is gone: its three uses in `Conversations.ask` were
+  the refusal by `area`, the refusal by the conversation's area, and `auto` turned into a question.
+- **What stays.** `question` (or no kind) in `rules` is a question with a `question.answer` job, as an interface
+  older than 1.97.0 sends it. A question the worker decides is one is answered as before. The area's list, names,
+  recents, bookmarks, export and deletion are untouched. The rule checks are untouched: a saved rule's
+  (`POST …/artifacts/{artifactId}/rule-checks`), and the one of a rule not saved yet (`POST …/rule-checks`), which
+  the save card of a draft of type `rule` starts and `SavedDraft.ruleCheckId` links in the save's transaction
+  ([artifacts.md](artifacts.md#check-a-rule-before-it-is-saved)). A saved rule is an artifact of the campaign, so
+  it is a source of later turns in every area.
+- **The internal contract** changes in text only: the `area` of a `conversation.turn` input may now be `rules`. The
+  input's shape is the same, so a worker of contract 1.34.0 or 1.35.0 takes the job; it is expected to treat an
+  area it does not know as no area.
+- **Deploy order: the worker, then the backend, then the frontend.** No stored value is new (a draft turn and a
+  `conversation.turn` job exist since 1.93.0), so a backend rolled back past this release reads what this one wrote;
+  it only refuses new drafts in `rules` again.
+
+## A running summary of a chat's older turns
+
+_`conversations`, `jobs`, V77, internal contract 1.37.0, public contract unchanged_
+
+Each question hands the model the last 6 shown, done turns ([History](#conversations-by-area)). The turns that left
+that window are no longer dropped: the worker folds them into one bounded summary kept with the conversation (the
+"summary buffer" pattern: recent turns as written, older ones summarized). The summary is the GM's content: a vault
+ciphertext (binding `conversation`/`summary`), never logged, never shown in the interface, never a source and never
+searched with.
+
+- **Stored (V77).** `conversation` gains `summary` (bytea, the ciphertext; at most 2,400 code points of text),
+  `summary_through_turn_id` and `summary_through_at` (the last turn the summary covers, by value, and that turn's
+  `created_at`: every shown, done turn at or before it, in `(created_at, id)` order, is in the summary) and
+  `summary_epoch` (bigint, 0 at first). The summary and its pointer are set and cleared together
+  (`conversation_summary_check`). The four columns are mapped neither insertable nor updatable: only three store
+  calls touch them, each a JPQL bulk update after the owner's row was read (`summaryOf` reads them by scalars, so a
+  value is never one an entity loaded earlier), and none raises the conversation's version.
+- **The claim.** `AnswerJobs.input` (so `question.answer`, `content.draft` and `conversation.turn`, the three kinds
+  that carry `history`) adds, beside `history` and from the same read (`Conversations.context`, one transaction,
+  one rule for which turns count: shown, `done`, not stopped, not failed):
+  - `summary`: the stored summary, or null.
+  - `unsummarized`: `[{question, answer}]`, shaped and cut as `history`'s entries (the answer at 4,000 code points):
+    the turns older than the history's oldest and newer than the pointer, oldest first, at most 12, the 12 oldest.
+    Empty while the history holds fewer than 6 turns.
+  - `summaryThrough`: the token of this claim, `"<summary_epoch>:<id of the last turn in unsummarized>"` (opaque to
+    the worker, at most 64 characters), or null exactly when `unsummarized` is empty.
+
+  A turn is in at most one of `history`, `unsummarized` and the summary; one past the 12 oldest waits for a later
+  claim. All three keys are always present. The turns are read page by page (32) from the pointer's time up to the
+  history's oldest turn (`ConversationStore.shownTurnsFrom`), so a long conversation costs no more than a short one.
+  When the stored pointer is not before the claim's history (an older turn claimed after later turns moved the
+  pointer), `summary` is null and nothing is offered: the summary may hold that claim's own history. A pointer that
+  names no shown turn of the conversation (a state only a rollback leaves) is read as no summary, and the next stored
+  one replaces it.
+- **The result.** The job's `done` outcome may carry, at the top level of `result` (beside `kind` and `proposal`
+  where those exist): `conversationSummary: {text, through}`. `text` is the new summary (the `summary` it was given
+  merged with the `unsummarized` turns), 1 to 2,400 code points once trimmed; `through` is the claim's
+  `summaryThrough`, unchanged. `AnswerJobs.completed` hands it to `Conversations.summarized` before anything else, in
+  the transaction that ends the job, and whether or not the turn was stopped (the summary is about earlier turns).
+  It is stored only when the token is still valid:
+  - its epoch is the conversation's current one (no other summary was stored, none was cleared and no turn was
+    dismissed or restored since the claim), and
+  - its turn is a shown, done turn of the same conversation, after the stored pointer and before the job's turn.
+
+  The store is one compare-and-set on the epoch (`storeSummary`: summary, pointer, epoch + 1 `where summary_epoch =
+  :epoch`), so a repeated report, a late one and two concurrent turns of one conversation are harmless: the first
+  stores, the others change nothing, and the pointer never moves back. The backend does not check that the turn is
+  the very one it put in the token beyond those two rules.
+- **Never a failed job.** An absent or null `conversationSummary` does nothing (an older worker; a summary call that
+  failed: the same turns are offered again at the next claim). A malformed one (not an object, a `text` that is not
+  a string or is blank or longer than 2,400 code points, a `through` that is not a token) and a stale or invalid one
+  are ignored with the line `conversation.summary_ignored` (`reason`: `malformed`, `stale` or `through_invalid`);
+  the answer ends `done` as without it. Only a result the kind already refuses (`job.result_invalid`: a draft's
+  malformed `proposal`, an unknown `kind`) rolls the summary back with everything else.
+- **Cleared.** A done turn stops being a shown, done turn in one way only: its dismissal (a done turn cannot be
+  stopped, and a turn is deleted only with its conversation). `Conversations.dismiss`, and `restore`, call
+  `ConversationStore.summaryTurnChanged` in the transaction that changes the turn, when it changed: the epoch is
+  raised first (which takes the row's lock and makes every token given before invalid, so a summary being written
+  from an input that held a dismissed turn, or lacked a restored one, is never stored), then the summary and its
+  pointer are cleared when `summary_through_at` is at or after the turn's `created_at` (a tie clears). The next
+  claims build it again from the shown turns, 12 at a time. A restore clears too, so that a turn the pointer has
+  passed is folded in again instead of being skipped.
+- **Removed, untouched.** The columns go with the row: a conversation's deletion, its campaign's, its system's and
+  its account's (`JpaConversationOwnerRows`) remove the summary. A rename, a question asked, a scope change, a
+  bookmark and a stop do not touch it. It is not in the data export
+  ([data-export-and-deletion.md](data-export-and-deletion.md)).
+- Lines carry ids, counts, booleans and a reason word, never a summary, a question or an answer:
+  `conversation.history_read` (gains `summary`, whether one was sent, and `unsummarized`, a count),
+  `conversation.summary_stored` (`throughTurnId`, `length`, `epoch`), `conversation.summary_ignored` (`reason`) and
+  `conversation.summary_invalidated` (`by`: `dismissed` or `restored`; `cleared`).
+- **Deploy order: backend, then worker.** V77 is additive: the previous backend release neither reads nor writes the
+  columns (its inserts take the defaults, its rename writes only the columns it maps). A worker older than 1.37.0
+  ignores the three input keys and reports no summary, so nothing is stored and answers are as before; a 1.37.0
+  worker against an older backend gets no keys and reports no summary. Rolling the backend back past this release:
+  the old release does not clear a summary on a dismissal, so before rolling forward again clear them all (V77's
+  header gives the statement); the next questions rebuild them.

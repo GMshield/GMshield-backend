@@ -7,7 +7,7 @@ import java.util.Optional;
 import java.util.UUID;
 
 /**
- * {@code proposal}, {@code term} and {@code term_alias} (Story 4.4, V39), always within the owner of the work: every
+ * {@code proposal}, {@code term} and {@code term_alias} (Story 4.4, V39) and {@code proposal_advice} (V76), always within the owner of the work: every
  * read sees that owner's rows only, and an insert for another owner is refused. Lookups are exact, by id or by key:
  * there is no text search. Writes join the caller's transaction, which must exist. The store does not know whether a
  * system is ready or being deleted, nor a material's: the service checks them first.
@@ -69,6 +69,38 @@ public interface OntologyStore {
     /** Deletes every proposal of the current owner's system; safe to repeat. Terms and types that name them go first. */
     void deleteProposalsOfSystem(UUID systemId);
 
+    // --- advice on proposals (V76)
+
+    /** Stores a new advice of the current owner; its proposal has none yet. */
+    void insertAdvice(ProposalAdviceRow row);
+
+    /** The current owner's advice of this proposal; empty when it has none. */
+    Optional<ProposalAdviceRow> adviceOfProposal(UUID proposalId);
+
+    /** The current owner's advices of these proposals, in no order. */
+    List<ProposalAdviceRow> advicesOfProposals(Collection<UUID> proposalIds);
+
+    /** The current owner's advice asked through this job. */
+    Optional<ProposalAdviceRow> adviceOfJob(UUID jobId);
+
+    /** The current owner's advices of the proposals this material version raised. */
+    List<ProposalAdviceRow> advicesOfVersion(UUID versionId);
+
+    /** The current owner's advices of the material's proposals. */
+    List<ProposalAdviceRow> advicesOfMaterial(UUID materialId);
+
+    /** The current owner's advices of the system's proposals. */
+    List<ProposalAdviceRow> advicesOfSystem(UUID systemId);
+
+    /**
+     * The current owner's advice {@code ended.id()} takes the state, code, action, name, target and reason of
+     * {@code ended}; false for an unknown advice or another owner's.
+     */
+    boolean endAdvice(ProposalAdviceRow ended);
+
+    /** Deletes the current owner's advice; false when there is no such advice. */
+    boolean deleteAdvice(UUID id);
+
     // --- terms and their aliases
 
     /**
@@ -91,7 +123,10 @@ public interface OntologyStore {
      */
     void insertAlias(TermAliasRow row);
 
-    /** The current owner's aliases of these terms, oldest first. */
+    /**
+     * The current owner's aliases of these terms, oldest first (ascending id: a stable order, the order of creation
+     * for aliases made in different milliseconds, which a merge at a time always are).
+     */
     List<TermAliasRow> aliasesOf(Collection<UUID> termIds);
 
     /**

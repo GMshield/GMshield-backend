@@ -1998,9 +1998,16 @@ class IngestionIntegrationTest {
                 }
             }
         }
-        UUID talent = rows.getFirst().get("id") instanceof UUID id ? id : null;
-        assertThat(vault.decryptText(new Binding("proposal", "name", talent, owner), (byte[]) rows.getFirst()
-                .get("name"))).isEqualTo("Talento");
+        // Each proposal by its decrypted name: the four ids were minted in one report, often within one millisecond,
+        // where ids sort randomly (Ids), so the rows' order by id says nothing about the report's order.
+        Map<String, UUID> proposalIds = new java.util.HashMap<>();
+        for (Map<String, Object> row : rows) {
+            UUID id = (UUID) row.get("id");
+            proposalIds.put(vault.decryptText(new Binding("proposal", "name", id, owner), (byte[]) row.get("name")),
+                    id);
+        }
+        assertThat(proposalIds).containsOnlyKeys("Talento", "Habilidade", "Pontos de Vida", "PV");
+        UUID talent = proposalIds.get("Talento");
         // The table refuses a second proposal of the same name for the same system and material.
         assertThatThrownBy(() -> jdbc.sql("insert into proposal (id, owner_id, system_id, material_id, kind, name,"
                 + " name_fingerprint, examples, state, created_at) select ?, owner_id, system_id, material_id, kind,"
@@ -2008,9 +2015,9 @@ class IngestionIntegrationTest {
                 .params(Ids.newId(), talent).update()).isInstanceOf(DataIntegrityViolationException.class);
 
         // Approved: a record type with its key and origin, a term; one name space for both.
-        UUID skill = (UUID) rows.get(1).get("id");
-        UUID hp = (UUID) rows.get(2).get("id");
-        UUID pv = (UUID) rows.get(3).get("id");
+        UUID skill = proposalIds.get("Habilidade");
+        UUID hp = proposalIds.get("Pontos de Vida");
+        UUID pv = proposalIds.get("PV");
         UUID type = as(owner, () -> proposals.approve(talent, 0, "Feat")).orElseThrow().resultId();
         assertThat(jdbc.sql("select key, proposal_id, core from record_type where id = ?").param(type).query()
                 .singleRow()).containsEntry("key", "feat").containsEntry("proposal_id", talent)
@@ -2051,12 +2058,180 @@ class IngestionIntegrationTest {
         assertThat(systemDeletion.run(owner, deletionId)).isTrue();
         assertThat(jdbc.sql("select count(*) from material where id = ?").param(chain.materialId()).query(Long.class)
                 .single()).isZero();
-        assertThat(jdbc.sql("select id from proposal where system_id = ? and material_id is null order by id")
-                .param(system).query(UUID.class).list()).containsExactly(talent, hp);
+        assertThat(jdbc.sql("select id from proposal where system_id = ? and material_id is null")
+                .param(system).query(UUID.class).list()).containsExactlyInAnyOrder(talent, hp);
         assertThat(jdbc.sql("select proposal_id from term_alias where term_id = ?").param(term).query()
                 .singleRow()).containsEntry("proposal_id", null);
         assertThat(as(owner, () -> ontology.recordType(type)).orElseThrow().origin())
                 .isEqualTo(new Ontology.Origin(talent, null, null));
+    }
+
+    /**
+     * V76 (public contract 1.96.0, internal contract 1.35.0): approving every pending proposal of a system approves
+     * what it can, each in its own transaction, and stores one {@code proposal_advice} row with its
+     * {@code proposal.advice} job for each name the system refuses; the suggestion is stored encrypted; the table
+     * refuses a half-written row; and an advice goes with its proposal (a decision, a discarded version, the row's
+     * own removal), its unended job cancelled when the service removes it.
+     */
+    @Test
+    void approvingAllStoresAnAdvicePerTakenNameEncryptedAndItGoesWithItsProposalOnPostgres() throws Exception {
+        UUID owner = TestAccounts.ordinary(accounts);
+        write(owner, () -> TestLibraries.starter(library, Language.EN));
+        UUID system = jdbc.sql("select id from system where owner_id = ?").param(owner).query(UUID.class).single();
+        Chain chain = completed(owner, pdf(MIB), new Uploads.Details(null, null, null, List.of(system.toString())));
+        JobClaims.Claim clean = claims.claim(chain.jobId());
+        JobFiles.Stored original = store(chain, clean, pdf(4000));
+        JobFiles.Stored batch = store(chain, clean, pdf(3000));
+        claims.report(chain.jobId(), clean.claimId(), clean.grant(), "done", null, null, JSON.readTree(
+                "{\"pipelineVersion\":\"5\",\"pageTotal\":3,\"original\":{\"fileId\":\"" + original.fileId()
+                        + "\"},\"batches\":[{\"fileId\":\"" + batch.fileId() + "\",\"firstPage\":1,\"lastPage\":3}],"
+                        + "\"next\":[" + layoutStep(1, 3, batch.fileId()) + ",{\"stage\":\"passages\",\"firstPage\":1,"
+                        + "\"lastPage\":3,\"input\":\"texts\"}]}"));
+        layoutReport(chain, claimOffered(chain), 1, 3, List.of(), List.of(1, 2, 3));
+        JobClaims.Claim passages = claimOffered(chain);
+        claims.report(passages.jobId(), passages.claimId(), passages.grant(), "done", null, null,
+                JSON.readTree(passagesReport("Talentos são habilidades. Pontos de Vida (PV): medem a saúde", "Regras",
+                        "Talentos").replace("\"pipelineVersion\":\"4\"", "\"pipelineVersion\":\"5\"")
+                        .replace("\"next\":[]", "\"next\":[{\"stage\":\"records\",\"firstPage\":1,\"lastPage\":3,"
+                                + "\"input\":\"passages\"}]")));
+        UUID page3 = passageOn(chain, 3);
+        UUID step = jdbc.sql("select s.job_id from ingestion_step s join job j on j.id = s.job_id"
+                + " where s.version_id = ? and j.state = 'offered'").param(chain.versionId()).query(UUID.class).single();
+        JobClaims.Claim records = modelClaim(step);
+        claims.report(step, records.claimId(), records.grant(), "done", null, null, JSON.readTree(
+                "{\"pipelineVersion\":\"5\",\"records\":[],\"proposals\":[" + String.join(",",
+                        pgProposal("record_type", "Talento", "", page3, "Talentos são"),
+                        pgProposal("record_type", "Habilidade", "", page3, "habilidades"),
+                        pgProposal("record_type", "Pontos", "", page3, "Pontos de Vida"),
+                        pgProposal("term", "Pontos de Vida", "Pontos de Vida (PV): medem a saúde", page3, "PV"),
+                        pgProposal("term", "Saúde", "medem a saúde", page3, "saúde"),
+                        pgProposal("term", "PV", "Pontos de Vida (PV)", page3, "(PV)")) + "],\"next\":[]}"));
+        assertThat(state(chain.versionId())).isEqualTo("needs_review");
+        Map<String, UUID> ids = new java.util.HashMap<>();
+        for (io.github.gmshield.knowledge.service.Proposals.Proposal proposal
+                : as(owner, () -> proposals.ofSystem(system, 0, 50)).orElseThrow().items()) {
+            assertThat(proposal.advice()).isNull();
+            ids.put(proposal.name(), proposal.id());
+        }
+        assertThat(ids).hasSize(6);
+        // Three names get taken before the proposals of those names are decided.
+        UUID type = as(owner, () -> proposals.approve(ids.get("Habilidade"), 0, "Talento")).orElseThrow().resultId();
+        as(owner, () -> proposals.approve(ids.get("Pontos de Vida"), 0, "Saúde"));
+        as(owner, () -> proposals.approve(ids.get("PV"), 0, "Pontos"));
+        UUID talent = ids.get("Talento");
+        UUID health = ids.get("Saúde");
+        UUID points = ids.get("Pontos");
+        jdbc.sql("update account set language = 'en' where id = ?").param(owner).update();
+
+        // Another owner approves nothing; the owner's call leaves the three conflicts pending, each with an advice.
+        assertThat(as(Ids.newId(), () -> proposals.approveAllOfSystem(system))).isEmpty();
+        assertThat(as(owner, () -> proposals.approveAllOfSystem(system))).contains(
+                new io.github.gmshield.knowledge.service.Proposals.Approvals(0, 3, 0));
+        assertThat(as(owner, () -> proposals.approveAllOfMaterial(chain.materialId()))).contains(
+                new io.github.gmshield.knowledge.service.Proposals.Approvals(0, 3, 0));
+        List<Map<String, Object>> advices = jdbc.sql("select a.proposal_id, a.owner_id, a.system_id,"
+                + " a.proposal_version, a.state, a.code, a.action, a.name, a.target_id, a.reason, j.kind, j.lane,"
+                + " j.state as job_state from proposal_advice a join job j on j.id = a.job_id where a.system_id = ?")
+                .param(system).query().listOfRows();
+        assertThat(advices).hasSize(3).allSatisfy(row -> assertThat(row).containsEntry("owner_id", owner)
+                .containsEntry("proposal_version", 0L).containsEntry("state", "pending").containsEntry("code", null)
+                .containsEntry("action", null).containsEntry("name", null).containsEntry("target_id", null)
+                .containsEntry("reason", null).containsEntry("kind", "proposal.advice")
+                .containsEntry("lane", "interactive").containsEntry("job_state", "offered"));
+        assertThat(advices).extracting(row -> row.get("proposal_id")).containsExactlyInAnyOrder(talent, health, points);
+        assertThat(jdbc.sql("select state from proposal where id in (?, ?, ?)").params(talent, health, points)
+                .query(String.class).list()).containsOnly("pending");
+
+        // The worker: the claim carries the model's tier and the input; a merge into the type that holds the name.
+        UUID talentJob = adviceJob(talent);
+        JobClaims.Claim claim = modelClaim(talentJob);
+        assertThat(claim.model()).isNotNull();
+        assertThat(claim.input().path("language").asString()).isEqualTo("en");
+        assertThat(claim.input().path("proposal").toString()).isEqualTo("{\"kind\":\"record_type\",\"name\":\"Talento\","
+                + "\"definition\":null,\"examples\":[\"Talentos são\"]}");
+        assertThat(claim.input().path("taken").toString()).isEqualTo("{\"kind\":\"record_type\",\"name\":\"Talento\","
+                + "\"definition\":null}");
+        assertThat(claim.input().path("candidates")).hasSize(9);
+        assertThat(claim.input().path("candidates").get(1).path("name").asString()).isEqualTo("Spell");
+        assertThat(claim.input().path("candidates").get(8).path("id").asString()).isEqualTo(type.toString());
+        String reason = "The system already has this type.";
+        claims.report(talentJob, claim.claimId(), claim.grant(), "done", null, JSON.readTree(
+                "{\"action\":\"merge\",\"targetId\":\"" + type + "\",\"reason\":\"" + reason + "\"}"));
+        Map<String, Object> ready = jdbc.sql("select id, state, code, action, name, target_id, reason from"
+                + " proposal_advice where proposal_id = ?").param(talent).query().singleRow();
+        assertThat(ready).containsEntry("state", "ready").containsEntry("code", null).containsEntry("action", "merge")
+                .containsEntry("name", null).containsEntry("target_id", type);
+        assertThat(new String((byte[]) ready.get("reason"), StandardCharsets.ISO_8859_1)).doesNotContain("system")
+                .doesNotContain("type");
+        assertThat(vault.decryptText(new Binding("proposal_advice", "reason", (UUID) ready.get("id"), owner),
+                (byte[]) ready.get("reason"))).isEqualTo(reason);
+        assertThat(jdbc.sql("select state from job where id = ?").param(talentJob).query(String.class).single())
+                .isEqualTo("done");
+        assertThat(as(owner, () -> proposals.ofSystem(system, 0, 50)).orElseThrow().items().stream()
+                .filter(proposal -> proposal.id().equals(talent)).findFirst().orElseThrow().advice())
+                .isEqualTo(new io.github.gmshield.knowledge.service.ProposalAdvices.Advice("ready", "merge", null,
+                        type, "Talento", reason));
+
+        // The table refuses a half-written advice and a second one of the same proposal.
+        for (String change : List.of("state = 'failed'", "action = 'rename'", "action = null", "target_id = null",
+                "reason = null", "state = 'done'", "action = 'keep'")) {
+            assertThatThrownBy(() -> jdbc.sql("update proposal_advice set " + change + " where proposal_id = ?")
+                    .param(talent).update()).as(change).isInstanceOf(DataIntegrityViolationException.class);
+        }
+        assertThatThrownBy(() -> jdbc.sql("insert into proposal_advice (id, owner_id, system_id, proposal_id,"
+                + " proposal_version, job_id, state, created_at) select ?, owner_id, system_id, proposal_id, 0, ?,"
+                + " 'pending', now() from proposal_advice where proposal_id = ?").params(Ids.newId(), Ids.newId(), talent)
+                .update()).isInstanceOf(DataIntegrityViolationException.class);
+
+        // Applying it is the existing merge: the decision takes the advice with it.
+        as(owner, () -> proposals.merge(talent, 0, type));
+        assertThat(jdbc.sql("select count(*) from proposal_advice where proposal_id = ?").param(talent)
+                .query(Long.class).single()).isZero();
+
+        // A term's name held by a term: no merge candidate; a suggested rename to a taken name is stored as failed.
+        UUID healthJob = adviceJob(health);
+        JobClaims.Claim term = modelClaim(healthJob);
+        assertThat(term.input().path("taken").path("kind").asString()).isEqualTo("term");
+        assertThat(term.input().path("candidates")).isEmpty();
+        claims.report(healthJob, term.claimId(), term.grant(), "done", null, JSON.readTree(
+                "{\"action\":\"rename\",\"name\":\"spell\",\"reason\":\"Another name.\"}"));
+        assertThat(jdbc.sql("select state, code, action, name, reason from proposal_advice where proposal_id = ?")
+                .param(health).query().singleRow()).containsEntry("state", "failed")
+                .containsEntry("code", "proposal_advice.name_taken").containsEntry("action", null)
+                .containsEntry("name", null).containsEntry("reason", null);
+        // The next call replaces the failed advice by a new one, with a new job.
+        assertThat(as(owner, () -> proposals.approveAllOfSystem(system))).contains(
+                new io.github.gmshield.knowledge.service.Proposals.Approvals(0, 2, 0));
+        UUID secondHealthJob = adviceJob(health);
+        assertThat(secondHealthJob).isNotEqualTo(healthJob);
+        assertThat(jdbc.sql("select state from proposal_advice where proposal_id = ?").param(health)
+                .query(String.class).single()).isEqualTo("pending");
+        // The proposal's row removed by itself takes the advice along (the table's cascade); its job then has no
+        // input, and ends at its claim instead of being offered forever.
+        jdbc.sql("delete from proposal where id = ?").param(health).update();
+        assertThat(jdbc.sql("select count(*) from proposal_advice where proposal_id = ?").param(health)
+                .query(Long.class).single()).isZero();
+        assertThatThrownBy(() -> modelClaim(secondHealthJob)).isInstanceOf(ApiException.class);
+        assertThat(jdbc.sql("select state, outcome_code from job where id = ?").param(secondHealthJob).query()
+                .singleRow()).containsEntry("state", "failed").containsEntry("outcome_code", "job.input_failed");
+
+        // A discard while the worker holds the last advice's job: the proposal and its advice go, the job is cancelled.
+        UUID pointsJob = adviceJob(points);
+        JobClaims.Claim running = modelClaim(pointsJob);
+        as(owner, () -> actions.act(chain.materialId(), "discard"));
+        assertThat(jdbc.sql("select count(*) from proposal where id = ?").param(points).query(Long.class).single())
+                .isZero();
+        assertThat(jdbc.sql("select count(*) from proposal_advice where system_id = ?").param(system)
+                .query(Long.class).single()).isZero();
+        assertThat(jdbc.sql("select state from job where id = ?").param(pointsJob).query(String.class).single())
+                .isEqualTo("cancelled");
+        assertThatThrownBy(() -> claims.report(pointsJob, running.claimId(), running.grant(), "done", null,
+                JSON.readTree("{\"action\":\"reject\",\"reason\":\"Late.\"}"))).isInstanceOf(ApiException.class);
+    }
+
+    private UUID adviceJob(UUID proposalId) {
+        return jdbc.sql("select job_id from proposal_advice where proposal_id = ?").param(proposalId)
+                .query(UUID.class).single();
     }
 
     private static String pgProposal(String kind, String name, String definition, UUID passage, String quote) {

@@ -1,6 +1,6 @@
 # Knowledge: ontology and records
 
-The `knowledge` module holds each system's ontology (its record types) and the records extracted from materials: rules, spells, items and the types a GM approves. This file covers the core vocabulary, extraction, browsing, records in search and in answers, ontology proposals, corrections and deletions.
+The `knowledge` module holds each system's ontology (its record types) and the records extracted from materials: rules, spells, items and the types a GM approves. This file covers the core vocabulary, extraction, browsing, records in search and in answers, ontology proposals (and approving them all, with a model's advice on each conflict), corrections and deletions.
 
 ## The core vocabulary in every system
 
@@ -412,3 +412,73 @@ duplicate, text the model took for a record). There is no undo.
   `index.record_removal_retried`, `scope.deleted_records_read`, and `deletedRecords` on `search.done`. Deploy order:
   worker (it runs the new kind), then backend, then frontend (minimum public contract 1.41.0). Until the backend
   creates the new kind, a new worker changes nothing.
+
+## Approve all proposals, with advice on each conflict
+
+_`knowledge`, `jobs`, `accounts`, public contract 1.96.0, internal contract 1.35.0, migration V76_
+
+The GM approves every pending proposal of a system or of a material at once. A proposal the system refuses for its
+taken name (`ontology.name_taken`) is a conflict: it stays pending, and the model the account has access to suggests
+how to resolve it. The suggestion is only shown; the GM applies it with the existing decision routes, or decides
+otherwise.
+
+- **Routes.** `POST /api/v1/systems/{id}/proposals/approvals` (`approveSystemProposals`) and `POST
+  /api/v1/materials/{id}/proposals/approvals` (`approveMaterialProposals`), no body, `no-store`, the owner and 404
+  rules of the proposal lists; both join the cross-owner audit. `Proposals.approveAllOfSystem` /
+  `approveAllOfMaterial` take the pending proposals oldest first, at most 200 (`APPROVE_ALL_MAX`), and call
+  `Proposals.approve` without a name for each: its own transaction, the same ontology lock, the same
+  `knowledge.proposal_approved` line. Answer 200 `{approved, conflicts, remaining}`: `conflicts` counts the ones
+  refused with `ontology.name_taken`, `remaining` the pending ones past the 200. One that fails for any other reason
+  (decided or moved meanwhile, an unexpected failure, logged as `knowledge.proposal_approval_failed`) is counted
+  nowhere and undoes no other. A material's proposal of a system being deleted is left alone. The sample library's
+  own review (`SampleReview`) does not use these routes and asks for no advice.
+- **Advice asked.** For each conflict `ProposalAdvices.ask`, in a transaction of its own with the ontology locked,
+  stores a `proposal_advice` row (state `pending`, the proposal's version) with its job of kind `proposal.advice`,
+  unless the proposal has a pending or ready advice of its current version; a failed one, or one of an earlier
+  version, is replaced (its unended job cancelled). Starting one has no limit of its own, as a rule check has none
+  ([limits.md](limits.md#limits-of-an-ordinary-account): only questions and drafts are counted); the model tier is
+  chosen at each claim, and the spending ceiling applies there. A failure to ask is logged
+  (`knowledge.proposal_advice_not_started`), the conflict has no advice, and the route still answers 200.
+- **The job** (`ProposalAdvices`, interactive lane, calls a model). Its input is built at each claim: `language`
+  (the account's interface language from `Accounts.byId`, `pt-BR` when it chose none or cannot be read), `proposal`
+  (`kind`, `name`, `definition` or null, `examples`: its quotes), `taken` (what holds the name now: `kind` `core`,
+  `record_type`, `term` or `alias`, its `name`, and `definition`, a term's or an alias's term's, else null; null when
+  nothing holds it any more) and `candidates` (`[{id, name, definition}]`, at most 100: for a record type proposal
+  the system's record types, a core type named as the interface shows it in `language`; for a term proposal the
+  system's terms, and none while the name is taken). The worker reads no passage and no record. An advice that is
+  gone, or whose proposal moved or was decided, has no input: the claim ends the job (`job.input_failed`).
+- **What `/merge` does with a taken name.** A record type proposal's merge only closes the proposal, so it works
+  whatever the name. A term proposal's merge adds the proposal's name as an alias and is refused
+  (`ontology.name_taken`) while the system has that name, which is exactly a conflict: no merge candidate is offered
+  for a term then, and a merge suggested anyway is stored as failed.
+- **The result** is `{action, name?, targetId?, reason}`: `action` `rename`, `merge` or `reject`; `reason` 1 to 300
+  code points once trimmed, on one line; a rename's `name` 1 to 120 code points once trimmed; a merge's `targetId` a
+  UUID; a field the action does not use is ignored. Anything else is 400 `job.result_invalid` (the log's reason is
+  `proposal_advice.result_invalid`) and the advice stays pending. A well-formed suggestion is checked against the
+  system as it is when it arrives: a rename's name must be free in the name space (`NameSpace.taken`); a merge's
+  target must be a record type of the proposal's system (record type proposal) or a term of it with the proposal's
+  name free (term proposal); a rejection always applies. One that passes ends the advice `ready`; one that does not
+  ends it `failed` with `proposal_advice.name_taken`, `proposal_advice.target_invalid` or `proposal_advice.stale`
+  (the job is done either way). A failed job ends its advice `failed` with the job's code.
+- **Shown.** Each item of both proposal lists has `advice`: null, or `{state, action, name, targetId, targetName,
+  reason}`, `state` `pending`, `ready` or `failed`, the rest null unless ready (`name` for a rename; `targetId` and
+  `targetName` for a merge, a core type named in the account's language). Only an advice of the proposal's current
+  version is shown; a ready merge whose target went since reads as `failed`. A decision's answer has `advice` null.
+- **Stored** (V76, `proposal_advice`): one row per proposal (owner, system, proposal, the proposal's version, job,
+  state, code, action, target id), its suggested name and its reason vault ciphertexts (entity `proposal_advice`,
+  fields `name` and `reason`, bound to the row and the owner). Not in the data export, as rule and balance check
+  results are not ([data-export-and-deletion.md](data-export-and-deletion.md)).
+- **Removed with its proposal.** A decision (approve, merge, reject), new examples that move the proposal to another
+  version, a cleared version, a deleted material and a deleted system each remove the advices first and cancel their
+  unended jobs (`ProposalAdvices.dropOf…`, the job's row locked before the advice's, as a job's outcome takes them).
+  The table's `ON DELETE CASCADE` on the proposal is the net. An account's deletion removes the rows with the
+  module's others (`JpaKnowledgeOwnerRows`) and the jobs with the owner's jobs.
+- Log lines (ids, counts, words and codes only): `knowledge.proposals_approved_all` (`approved`, `conflicts`,
+  `advised`, `skipped`, `remaining`), `knowledge.proposal_approval_failed`, `knowledge.proposal_advice_asked`,
+  `knowledge.proposal_advice_not_started`, `knowledge.proposal_advice_input`, `knowledge.proposal_advice_ended`
+  (`state`, `action`, `code`), `knowledge.proposal_advice_not_pending`, `knowledge.proposal_advice_dropped`.
+- **Rolling back past V76:** the previous release neither reads nor writes `proposal_advice` and has no handler for
+  `proposal.advice`; cancel the unended jobs of that kind first (the statement is in V76).
+- Deploy order: worker (it runs the new kind; an older worker fails such a job with `worker.unknown_kind`), then
+  backend, then frontend (minimum public contract 1.96.0). `advice` is additive: an older frontend keeps reading the
+  lists.
