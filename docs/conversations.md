@@ -802,7 +802,9 @@ model's own knowledge: with a tier event.
   cannot tell whose words a text holds); what the marker allows is showing text as the GM's own with no source,
   never as coming from one.
 - Lines carry ids, counts and booleans only: `conversation.references_stored` (`ownContent`, `silent`).
-- **Deploy order: backend, then worker, then frontend; any order is safe.** An older worker ignores `ownContent`
+- **Deploy order: backend, then worker, then frontend.** The backend comes before the frontend, whose minimum
+  backend contract becomes 1.98.0 with its copy of the contract (its health check fails against an older backend);
+  the worker is safe at any point. An older worker ignores `ownContent`
   and sends no `own` event, so turns are as before. A new worker sends one only for an input that carries
   `ownContent: true`, so an older backend never gets a tier word it would refuse. An older frontend ignores a tier
   word it does not know and works out silent itself (no reference and no model part), so it shows such a turn as
