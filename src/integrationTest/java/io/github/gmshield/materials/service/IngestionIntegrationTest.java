@@ -1998,9 +1998,16 @@ class IngestionIntegrationTest {
                 }
             }
         }
-        UUID talent = rows.getFirst().get("id") instanceof UUID id ? id : null;
-        assertThat(vault.decryptText(new Binding("proposal", "name", talent, owner), (byte[]) rows.getFirst()
-                .get("name"))).isEqualTo("Talento");
+        // Each proposal by its decrypted name: the four ids were minted in one report, often within one millisecond,
+        // where ids sort randomly (Ids), so the rows' order by id says nothing about the report's order.
+        Map<String, UUID> proposalIds = new java.util.HashMap<>();
+        for (Map<String, Object> row : rows) {
+            UUID id = (UUID) row.get("id");
+            proposalIds.put(vault.decryptText(new Binding("proposal", "name", id, owner), (byte[]) row.get("name")),
+                    id);
+        }
+        assertThat(proposalIds).containsOnlyKeys("Talento", "Habilidade", "Pontos de Vida", "PV");
+        UUID talent = proposalIds.get("Talento");
         // The table refuses a second proposal of the same name for the same system and material.
         assertThatThrownBy(() -> jdbc.sql("insert into proposal (id, owner_id, system_id, material_id, kind, name,"
                 + " name_fingerprint, examples, state, created_at) select ?, owner_id, system_id, material_id, kind,"
@@ -2008,9 +2015,9 @@ class IngestionIntegrationTest {
                 .params(Ids.newId(), talent).update()).isInstanceOf(DataIntegrityViolationException.class);
 
         // Approved: a record type with its key and origin, a term; one name space for both.
-        UUID skill = (UUID) rows.get(1).get("id");
-        UUID hp = (UUID) rows.get(2).get("id");
-        UUID pv = (UUID) rows.get(3).get("id");
+        UUID skill = proposalIds.get("Habilidade");
+        UUID hp = proposalIds.get("Pontos de Vida");
+        UUID pv = proposalIds.get("PV");
         UUID type = as(owner, () -> proposals.approve(talent, 0, "Feat")).orElseThrow().resultId();
         assertThat(jdbc.sql("select key, proposal_id, core from record_type where id = ?").param(type).query()
                 .singleRow()).containsEntry("key", "feat").containsEntry("proposal_id", talent)
@@ -2051,8 +2058,8 @@ class IngestionIntegrationTest {
         assertThat(systemDeletion.run(owner, deletionId)).isTrue();
         assertThat(jdbc.sql("select count(*) from material where id = ?").param(chain.materialId()).query(Long.class)
                 .single()).isZero();
-        assertThat(jdbc.sql("select id from proposal where system_id = ? and material_id is null order by id")
-                .param(system).query(UUID.class).list()).containsExactly(talent, hp);
+        assertThat(jdbc.sql("select id from proposal where system_id = ? and material_id is null")
+                .param(system).query(UUID.class).list()).containsExactlyInAnyOrder(talent, hp);
         assertThat(jdbc.sql("select proposal_id from term_alias where term_id = ?").param(term).query()
                 .singleRow()).containsEntry("proposal_id", null);
         assertThat(as(owner, () -> ontology.recordType(type)).orElseThrow().origin())

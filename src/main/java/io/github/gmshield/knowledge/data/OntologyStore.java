@@ -123,7 +123,10 @@ public interface OntologyStore {
      */
     void insertAlias(TermAliasRow row);
 
-    /** The current owner's aliases of these terms, oldest first. */
+    /**
+     * The current owner's aliases of these terms, oldest first (ascending id: a stable order, the order of creation
+     * for aliases made in different milliseconds, which a merge at a time always are).
+     */
     List<TermAliasRow> aliasesOf(Collection<UUID> termIds);
 
     /**
