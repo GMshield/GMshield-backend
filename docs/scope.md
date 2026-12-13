@@ -45,6 +45,37 @@ reads library items for a campaign.
   production kind `question.answer` implements it through `Scopes`; a test-only handler (`ScopedPassagesFlowTest`)
   proves the path too.
 
+### The whole section around a passage
+
+_`jobs`, `scope`, `materials`, internal contract 1.39.0, no migration_
+
+A stat block or a chapter part is cut into several passages (a new heading, a new page and a size each end one), and a
+search finds them one by one: a hit on a monster's "Actions" holds no armor class. The worker asks for the rest.
+
+- `POST /internal/v1/jobs/{jobId}/claims/{claimId}/passages/sections` (`readJobPassageSections`), with `X-Job-Grant`:
+  body `{ids: [uuid]}`, 1 to 100. It answers `{sections: [{id, passages: [{id, tier, text, sectionPath, page}]}]}`: one
+  entry per distinct id, in the order asked, `passages` being the section the id belongs to, in reading order, its own
+  passage included (two ids of one section each carry it). The checks and refusals are `…/passages`' own, in the same
+  order, every id checked before anything is decrypted. `JobHandler.passageSections` is what a kind implements; its
+  default is 403 `job.passages_refused`, which `library.search` keeps, since it hands over places and not context. A
+  question, a draft and a conversation's turn answer it through `Scopes.passageSections`, in the turn's frozen scope.
+- **The rule** (`materials.service.SectionRun`). A path's run is the neighbouring passages of the same version,
+  contiguous by ordinal, whose section path starts with that path. A passage's section is the run of the largest path
+  that encloses it (its own, its parent, ... up to its first title) whose whole run is at most 8,000 code points. So
+  "Monsters › Troll › Actions" answers the whole Troll and "Mummies › Actions" the whole Mummies, whichever pipeline
+  wrote the path, while "Monsters" is far over the limit and a spell among hundreds answers itself. The empty path is
+  the whole file and is never chosen. When even its own path's run is over the limit, the answer is the passage with its
+  nearest neighbours of that path (the one before first) while they fit; a passage with an empty path is its own
+  section.
+- **What it cannot join.** The rule reads paths only. In a group over the limit, a stat block whose own name is not in
+  the path ("Dragons › Actions") answers that heading alone, and in a file with no bookmarks, where the path is the last
+  heading alone ("Actions"), no heading's passages join another's.
+- **The cost is bounded.** Each version is read in one query, of the ordinals within 32 of one of its hits; a run that
+  gets that far is taken as over the limit; and only the passages the walk reaches are decrypted, each once. Nothing is
+  stored: it works on books accepted before it existed, with no reprocessing.
+- Lines: `job.passage_sections_read` and `scope.passage_sections_read` (ids and counts). Deploy order: either of
+  backend and worker first; a worker before 1.39.0 never asks, and a newer one goes on without it.
+
 ### The question input
 
 `Scopes.questionInput(scope, question)` is the one builder of the input of a

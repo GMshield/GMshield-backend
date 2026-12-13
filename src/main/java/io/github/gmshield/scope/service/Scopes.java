@@ -27,6 +27,7 @@ import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.BiFunction;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
@@ -70,6 +71,10 @@ import tools.jackson.databind.node.ObjectNode;
  *       still {@code ready} (unknown, another owner's, of a version no longer {@code ready}, or out of every tier), the
  *       whole request is refused with {@value #REFUSED_CODE} (403) before anything is decrypted, and the refusal names
  *       no id.</li>
+ *   <li>{@link #passageSections} (internal contract 1.39.0): for each of these passages, the section of its material it
+ *       belongs to, as labelled passages in reading order, so a stat block cut into several passages is read whole.
+ *       Every id is checked, and refused, as {@link #passages} does; what else a section holds is of the same version,
+ *       so of the same allowed source.</li>
  *   <li>{@link #questionInput} (Story 2.3): the input of an interactive job that carries a question, built from a
  *       resolved scope only: {@code {question, owner, modelKnowledge, tiers: [{tier, sources, pending}], tokenKey}}
  *       ({@code modelKnowledge}, Story 3.8: the scope's settings' switch, frozen with the turn), the tiers in
@@ -559,16 +564,41 @@ public class Scopes {
         if (!owner.equals(scope.ownerId()) || ids.stream().anyMatch(Objects::isNull)) {
             throw refused(scope, ids.size());
         }
-        Optional<List<ScopeReads.Passage>> read = passagesOf(scope, ids);
+        Optional<List<ScopeReads.Passage>> read = checkedOf(scope, ids, reads::passages, ScopeReads.Passage::id);
         if (read.isEmpty()) {
             throw refused(scope, ids.size());
         }
-        List<ScopedPassage> passages = read.get().stream().map(passage -> new ScopedPassage(passage.id(),
-                scope.tierOf(passage.versionId()).orElseThrow(() -> new IllegalStateException("scope.tier_missing")),
-                passage.text(), passage.sectionPath(), passage.page())).toList();
+        List<ScopedPassage> passages = read.get().stream().map(passage -> scoped(scope, passage)).toList();
         log.atInfo().addKeyValue("campaignId", scope.campaignId()).addKeyValue("requested", ids.size())
                 .addKeyValue("passages", passages.size()).log("scope.passages_read");
         return passages;
+    }
+
+    private static ScopedPassage scoped(ResolvedScope scope, ScopeReads.Passage passage) {
+        return new ScopedPassage(passage.id(),
+                scope.tierOf(passage.versionId()).orElseThrow(() -> new IllegalStateException("scope.tier_missing")),
+                passage.text(), passage.sectionPath(), passage.page());
+    }
+
+    /** The sections of the passages with these ids within {@code scope}, as the class says. */
+    public List<ScopedSection> passageSections(ResolvedScope scope, List<UUID> ids) {
+        Objects.requireNonNull(scope, "scope");
+        Objects.requireNonNull(ids, "ids");
+        UUID owner = OwnerContext.require();
+        if (!owner.equals(scope.ownerId()) || ids.stream().anyMatch(Objects::isNull)) {
+            throw refused(scope, ids.size());
+        }
+        Optional<List<ScopeReads.Section>> read = checkedOf(scope, ids, reads::sections, ScopeReads.Section::id);
+        if (read.isEmpty()) {
+            throw refused(scope, ids.size());
+        }
+        List<ScopedSection> sections = read.get().stream().map(section -> new ScopedSection(section.id(),
+                section.passages().stream().map(passage -> scoped(scope, passage)).toList())).toList();
+        log.atInfo().addKeyValue("campaignId", scope.campaignId()).addKeyValue("requested", ids.size())
+                .addKeyValue("sections", sections.size()).addKeyValue("passages", sections.stream()
+                        .flatMap(section -> section.passages().stream()).map(ScopedPassage::id).distinct().count())
+                .log("scope.passage_sections_read");
+        return sections;
     }
 
     /** Where the cited passages with these ids stand within {@code scope}, as the class says. */
@@ -834,16 +864,19 @@ public class Scopes {
     }
 
     /**
-     * {@link ScopeReads#passages} within {@code scope}: refused (empty) when any id is not a passage of an allowed
+     * {@code read} ({@link ScopeReads#passages} or {@link ScopeReads#sections}, each answer's id by {@code idOf})
+     * of these passages within {@code scope}: refused (empty) when any id is not a passage of an allowed
      * source still {@code ready}. With sample sources (Story 10.4), the ids that are the sample library's passages are
      * found first under the reserved owner (nothing is decrypted), then each owner's passages are read apart, and the
      * whole read is refused when either is.
      */
-    private Optional<List<ScopeReads.Passage>> passagesOf(ResolvedScope scope, List<UUID> ids) {
+    private <T> Optional<List<T>> checkedOf(ResolvedScope scope, List<UUID> ids,
+                                            BiFunction<List<UUID>, Set<UUID>, Optional<List<T>>> read,
+                                            Function<T, UUID> idOf) {
         Set<UUID> sampleSources = scope.sampleSources();
         if (sampleSources.isEmpty() || ids.isEmpty()) {
             Set<UUID> allowed = scope.allowedSources();
-            return reading(() -> reads.passages(ids, allowed));
+            return reading(() -> read.apply(ids, allowed));
         }
         List<UUID> distinct = ids.stream().distinct().toList();
         Set<UUID> ofSample = sampleReading(scope, () -> reads.places(distinct, sampleSources)).orElseThrow().stream()
@@ -851,19 +884,19 @@ public class Scopes {
         List<UUID> own = distinct.stream().filter(id -> !ofSample.contains(id)).toList();
         List<UUID> sample = distinct.stream().filter(ofSample::contains).toList();
         Set<UUID> ownSources = scope.ownSources();
-        Optional<List<ScopeReads.Passage>> ownRead = own.isEmpty() ? Optional.of(List.of())
-                : reading(() -> reads.passages(own, ownSources));
+        Optional<List<T>> ownRead = own.isEmpty() ? Optional.of(List.of())
+                : reading(() -> read.apply(own, ownSources));
         if (ownRead.isEmpty()) {
             return Optional.empty();
         }
-        Optional<List<ScopeReads.Passage>> sampleRead = sample.isEmpty() ? Optional.of(List.of())
-                : sampleReading(scope, () -> reads.passages(sample, sampleSources)).orElseThrow();
+        Optional<List<T>> sampleRead = sample.isEmpty() ? Optional.of(List.of())
+                : sampleReading(scope, () -> read.apply(sample, sampleSources)).orElseThrow();
         if (sampleRead.isEmpty()) {
             return Optional.empty();
         }
-        List<ScopeReads.Passage> all = new ArrayList<>(ownRead.get());
+        List<T> all = new ArrayList<>(ownRead.get());
         all.addAll(sampleRead.get());
-        return Optional.of(ordered(distinct, all, ScopeReads.Passage::id));
+        return Optional.of(ordered(distinct, all, idOf));
     }
 
     /**

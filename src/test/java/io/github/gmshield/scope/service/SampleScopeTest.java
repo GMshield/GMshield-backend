@@ -167,6 +167,23 @@ class SampleScopeTest {
     }
 
     @Test
+    void sectionsOfTheSampleAndOfTheAskerReadTogetherInTheOrderAskedOrAreRefusedWhole() {
+        World w = world(true);
+        ResolvedScope all = resolve(w, new ScopeSettings(true, true, true, false));
+
+        List<ScopedSection> read = as(w.user().owner(), () -> scopes.passageSections(all,
+                List.of(w.ownPassage(), w.samplePassage())));
+
+        assertThat(read).extracting(ScopedSection::id).containsExactly(w.ownPassage(), w.samplePassage());
+        assertThat(read.getFirst().passages()).extracting(ScopedPassage::tier).containsExactly(Tier.OTHER);
+        // The sample's two passages are one small chapter, so one section, labelled with the sample's tier.
+        assertThat(read.get(1).passages()).extracting(ScopedPassage::text).containsExactly("SRD 0", "SRD 1");
+        assertThat(read.get(1).passages()).extracting(ScopedPassage::tier).containsOnly(Tier.SYSTEM);
+        assertRefused(() -> as(w.user().owner(), () -> scopes.passageSections(all,
+                List.of(w.samplePassage(), w.ownPassage(), w.thirdPassage()))));
+    }
+
+    @Test
     void theWorkerInputNamesTheReservedOwnerAndItsKeyOnTheSystemTierOnly() {
         World w = world(true);
         ResolvedScope scope = resolve(w, ScopeSettings.STARTING);

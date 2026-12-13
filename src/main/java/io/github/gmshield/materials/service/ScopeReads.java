@@ -24,10 +24,12 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeSet;
 import java.util.UUID;
 import java.util.function.Function;
 import java.util.function.Supplier;
 import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.modulith.NamedInterface;
@@ -65,6 +67,8 @@ import org.springframework.transaction.support.TransactionTemplate;
  *       leave them out, as the index does.</li>
  *   <li>{@link #passages}: passages by id, checked before anything is decrypted: every id must be a passage of the
  *       owner, of one of the given versions, and that version {@code ready}; otherwise nothing is read.</li>
+ *   <li>{@link #sections} (internal contract 1.39.0): the sections these passages belong to ({@link SectionRun}),
+ *       checked as {@link #passages} checks them.</li>
  *   <li>{@link #places} (Story 2.5): where cited passages stand, filtered rather than refused: a passage that is not
  *       the owner's, not of one of the given versions, or of a version that is not {@code ready} is left out. Only
  *       the place (section path) and the material's name are decrypted, never a passage's text.</li>
@@ -99,6 +103,22 @@ public class ScopeReads {
         @Override
         public String toString() {
             return "Passage[id=" + id + ", versionId=" + versionId + ", page=" + page + "]";
+        }
+    }
+
+    /**
+     * The section a passage belongs to (internal contract 1.39.0): the passage's id, then the section's passages in
+     * reading order, its own among them. {@code toString} names the id and the count only.
+     */
+    @NamedInterface("service")
+    public record Section(UUID id, List<Passage> passages) {
+        public Section {
+            passages = List.copyOf(passages);
+        }
+
+        @Override
+        public String toString() {
+            return "Section[id=" + id + ", passages=" + passages.size() + "]";
         }
     }
 
@@ -462,22 +482,91 @@ public class ScopeReads {
         if (wanted.isEmpty()) {
             return Optional.of(List.of());
         }
-        return reading(() -> {
-            Map<UUID, PassageRow> found = materials.findPassages(wanted).stream()
-                    .collect(Collectors.toMap(PassageRow::id, row -> row, (first, second) -> first));
-            if (found.size() != wanted.size() || !found.keySet().containsAll(wanted)) {
-                return Optional.empty();
+        return reading(() -> checked(wanted, versionIds).map(found -> wanted.stream()
+                .map(id -> decrypt(found.get(id))).toList()));
+    }
+
+    /**
+     * The rows of the passages with these ids, by id; empty, with nothing decrypted, when any id is not a passage of
+     * the owner, not of one of {@code versionIds}, or of a version that is not {@code ready}.
+     */
+    private Optional<Map<UUID, PassageRow>> checked(List<UUID> wanted, Set<UUID> versionIds) {
+        Map<UUID, PassageRow> found = materials.findPassages(wanted).stream()
+                .collect(Collectors.toMap(PassageRow::id, row -> row, (first, second) -> first));
+        if (found.size() != wanted.size() || !found.keySet().containsAll(wanted)) {
+            return Optional.empty();
+        }
+        Set<UUID> versions = found.values().stream().map(PassageRow::versionId).collect(Collectors.toSet());
+        return versionIds.containsAll(versions) && versions.stream().allMatch(this::ready) ? Optional.of(found)
+                : Optional.empty();
+    }
+
+    /**
+     * The sections of the owner's passages with these ids (internal contract 1.39.0), in the order given, each id once:
+     * the passages {@link SectionRun} says, decrypted, in reading order, the id's own among them. Empty, with nothing
+     * decrypted, exactly when {@link #passages} of the same ids is. Each version is read in one query, of the ordinals
+     * within {@link SectionRun#REACH} of one of its passages, and of those only the passages the rule looks at are
+     * opened, each once whatever the ids it serves.
+     */
+    public Optional<List<Section>> sections(List<UUID> ids, Set<UUID> versionIds) {
+        List<UUID> wanted = List.copyOf(new LinkedHashSet<>(ids));
+        if (wanted.isEmpty()) {
+            return Optional.of(List.of());
+        }
+        return reading(() -> checked(wanted, versionIds).map(found -> {
+            Map<UUID, Map<Integer, Opened>> byVersion = new HashMap<>();
+            found.values().stream().collect(Collectors.groupingBy(PassageRow::versionId)).forEach((version, hits) ->
+                    byVersion.put(version, around(version, hits)));
+            return wanted.stream().map(id -> section(found.get(id), byVersion)).toList();
+        }));
+    }
+
+    /** The passages of a version within the reach of these ones, by ordinal, none opened yet. */
+    private Map<Integer, Opened> around(UUID versionId, List<PassageRow> hits) {
+        Set<Integer> ordinals = new TreeSet<>();
+        for (PassageRow hit : hits) {
+            for (int at = Math.max(0, hit.ordinal() - SectionRun.REACH); at <= hit.ordinal() + SectionRun.REACH; at++) {
+                ordinals.add(at);
             }
-            Set<UUID> versions = found.values().stream().map(PassageRow::versionId).collect(Collectors.toSet());
-            if (!versionIds.containsAll(versions) || !versions.stream().allMatch(this::ready)) {
-                return Optional.empty();
+        }
+        Map<Integer, Opened> around = new HashMap<>();
+        materials.passagesAt(versionId, ordinals).forEach(row -> around.put(row.ordinal(), new Opened(row)));
+        return around;
+    }
+
+    private static Section section(PassageRow hit, Map<UUID, Map<Integer, Opened>> byVersion) {
+        Map<Integer, Opened> pieces = byVersion.get(hit.versionId());
+        SectionRun.Range run = SectionRun.of(hit.ordinal(), pieces::get);
+        return new Section(hit.id(), IntStream.rangeClosed(run.first(), run.last())
+                .mapToObj(at -> pieces.get(at).passage()).toList());
+    }
+
+    /** A passage of a version read for its section, decrypted the first time the rule looks at it. */
+    private final class Opened implements SectionRun.Piece {
+        private final PassageRow row;
+        private Passage passage;
+
+        Opened(PassageRow row) {
+            this.row = row;
+        }
+
+        Passage passage() {
+            if (passage == null) {
+                passage = decrypt(row);
             }
-            List<Passage> read = new ArrayList<>(wanted.size());
-            for (UUID id : wanted) {
-                read.add(decrypt(found.get(id)));
-            }
-            return Optional.of(List.copyOf(read));
-        });
+            return passage;
+        }
+
+        @Override
+        public List<String> path() {
+            return passage().sectionPath();
+        }
+
+        @Override
+        public int length() {
+            String text = passage().text();
+            return text.codePointCount(0, text.length());
+        }
     }
 
     /**
