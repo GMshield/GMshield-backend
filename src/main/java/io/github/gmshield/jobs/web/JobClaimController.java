@@ -130,7 +130,10 @@ class JobClaimController {
                     + " history's entries: the shown, done turns older than history that the summary does not cover"
                     + " yet, oldest first, at most 12, the 12 oldest), and summaryThrough (an opaque string of at most"
                     + " 64 characters, or null exactly when unsummarized is empty). A turn is in at most one of"
-                    + " history, unsummarized and the summary")
+                    + " history, unsummarized and the summary. From contract 1.38.0 the input of those three kinds"
+                    + " carries ownContent, always true: this backend takes a tier event of the word own (a part"
+                    + " that holds the GM's own content). A worker sends such an event only for an input that"
+                    + " carries it, since a backend before 1.38.0 refuses the batch")
             Map<String, Object> input,
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED,
                     description = "W3C traceparent of the job's trace: log under it and send it on every call")
@@ -240,7 +243,8 @@ class JobClaimController {
             + " delta with its display text, a citation of a given passage id at a code-point offset of the answer's"
             + " text, or (contract 1.14.0) a tier marker: the version of that tier starts at the offset. From contract"
             + " 1.15.0 the tier model marks a part from the model's own knowledge. From contract 1.19.0 a citation"
-            + " names exactly one of passageId and recordId. Each type carries its own fields and no other")
+            + " names exactly one of passageId and recordId. From contract 1.38.0 the tier own marks a part that"
+            + " holds the GM's own content. Each type carries its own fields and no other")
     record JobStreamEvent(
             @Schema(allowableValues = {"delta", "citation", "tier"}) String type,
             @Schema(description = "For delta only: 1 to 16,384 code points of display text, citation markers removed",
@@ -255,7 +259,11 @@ class JobClaimController {
             @Schema(description = "For tier only: the tier of a passage handed for this answer, or model (contract"
                     + " 1.15.0) for a part from the model's own knowledge, only when the input's modelKnowledge is true."
                     + " A tier with no source in the turn's scope, or model when the turn's model knowledge is off, is"
-                    + " dropped", allowableValues = {"campaign", "system", "other", "model"}) String tier) {
+                    + " dropped. From contract 1.38.0 own, for a part that holds the GM's own content (what the GM"
+                    + " stated or dictated, written with no source), only when the input's ownContent is true: it is"
+                    + " always stored, and a turn with one is not silent. A backend before 1.38.0 refuses the batch"
+                    + " (job.events_invalid)", allowableValues = {"campaign", "system", "other", "model", "own"})
+            String tier) {
 
         JobEvent event() {
             return new JobEvent(type, text, passageId, recordId, offset, tier);

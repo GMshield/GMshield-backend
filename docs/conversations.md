@@ -70,7 +70,8 @@ the library routes (`LibraryOwnerFilter`): the session's account is the owner.
   sentence. `removed` is true when the reference's version is gone, `discarded` or pending removal, or its material
   is gone (`Scopes.removedVersions`), as of the moment it is sent, so a replay from `Last-Event-ID` shows the current
   state. Delta, citation and error data do not change. While a turn's model knowledge is off (the default; see [Model knowledge only when the GM turns it on](#model-knowledge-only-when-the-gm-turns-it-on)),
-  every completed turn therefore has a reference or is silent. Rolling back below this release: roll the frontend
+  every completed turn therefore has a reference or is silent, unless it holds the GM's own content
+  (from public contract 1.98.0: [The GM's own content is not silent](#the-gms-own-content-is-not-silent)). Rolling back below this release: roll the frontend
   back first (the reverse of the deploy order; the frontend of that release requires public contract 1.12.0 and reports
   unhealthy against an older backend), then the backend; `turn_reference` is then left unread.
 - **Stop an answer (public contract 1.13.0, internal contract 1.11.0).** `POST /api/v1/turns/{turnId}/stop`
@@ -186,6 +187,8 @@ turn since V17) now reaches the worker and decides whether an answer may hold a 
   and no `model` tier event". `Conversations.ending(turnId)` reads the references, the switch and whether a `model`
   marker was stored (it reads the turn's events only when the switch is on) in one transaction, when `done` is sent.
   The frontend uses `modelKnowledge` to offer the scope under a silent answer only when the switch was off.
+  From public contract 1.98.0 an `own` tier event also makes a turn not silent, whatever the switch
+  ([The GM's own content is not silent](#the-gms-own-content-is-not-silent)).
 - Deploy order: backend → worker → frontend. The backend first (a 1.14 worker ignores the new input field and never
   sends a `model` marker), then the worker (its minimum becomes 1.15.0; the old frontend cannot turn the switch on,
   so nothing it can set is ignored), then the frontend (its minimum becomes 1.27.0), last so the switch only turns
@@ -404,8 +407,8 @@ saves a useful answer and finds it again from a list across all their campaigns.
   `DELETE /api/v1/turns/{id}/bookmark` (`unbookmarkTurn`) answers 204 and clears it, whatever the turn's state. Both
   are safe to repeat (a second save keeps the first time), and neither moves the conversation's version or
   `last_asked_at`. Only a done turn is saved (not stopped, its last stored event a `done` not marked stopped, and
-  not silent: it has a source reference, or a model-knowledge part on a turn whose model knowledge was on, as the
-  `done` event's `silent` says): a running, stopped, failed or silent one is 409 `conversation.turn_not_done` and
+  not silent: it has a source reference, a model-knowledge part on a turn whose model knowledge was on, or, from
+  contract 1.98.0, a part with the GM's own content, as the `done` event's `silent` says): a running, stopped, failed or silent one is 409 `conversation.turn_not_done` and
   nothing changes. Another account's
   turn, an unknown or malformed id and a turn of a deleting conversation are 404 `request.not_found` on both routes.
 - `TurnEntity.bookmarkedAt` is mapped `updatable = false`, as `dismissedAt`: only the store's JPQL bulk updates
@@ -511,7 +514,9 @@ A finished draft says what it is: the worker proposes a name and a record type f
   appends `done` (`AnswerJobs.completed` runs it before the references and `done`), so no reader sees a done draft
   without its proposal. An answer's result is never read.
 - **Exposed.** `TurnDoneEvent.proposal {name, recordType|null}` on the stream's `done` and in the stored turns, only
-  when one is stored and the turn is neither stopped nor silent (worked out when `done` is read).
+  when one is stored and the turn is neither stopped nor silent (worked out when `done` is read). From contract
+  1.98.0 a draft of the GM's own content with no source is not silent, so its proposal is exposed
+  ([The GM's own content is not silent](#the-gms-own-content-is-not-silent)).
 - **V48.** Nullable `turn.proposal_name` (bytea) and `turn.proposal_type` (varchar(32)), the type set only with a name
   (`turn_proposal_type_check`). Additive: the previous release neither reads nor writes them; the migration's comment
   gives the statement that drops them.
@@ -746,3 +751,62 @@ searched with.
   worker against an older backend gets no keys and reports no summary. Rolling the backend back past this release:
   the old release does not clear a summary on a dismissal, so before rolling forward again clear them all (V77's
   header gives the statement); the next questions rebuild them.
+
+## The GM's own content is not silent
+
+_`conversations`, `jobs`, public contract 1.98.0, internal contract 1.38.0, no migration_
+
+Since the worker release of 2026-12-12 a draft writes what the GM states or dictates (a house rule, a pasted
+ability) with no source marker, and an answer may say what the GM said earlier in the conversation, also with no
+marker. Such a turn can end with no reference at all. Until this release the backend called every done turn with no
+reference and no `model` part silent, so on production (2026-12-13) a rule the GM dictated was drafted, its proposal
+stored, and then hidden: the page showed "the sources say nothing about this", with no text and nothing to save.
+
+The worker now says when a turn's text holds the GM's own content, the same way it says that a part comes from the
+model's own knowledge: with a tier event.
+
+- **The tier word `own`.** `JobStreamEvent.tier` (internal 1.38.0) and `TurnTierEvent.tier` (public 1.98.0) allow
+  `own`: the text from that offset holds what the GM stated or dictated, written with no source. A draft of content
+  the GM gave carries one at offset 0 (the worker adds it itself when the draft was written); an answer carries one
+  where the paragraph saying what the GM said earlier starts. Like `model`, it is a turn-event tier word only
+  (`JobEvent.OWN`, `TurnEvent.OWN`): `Tier`, `JobPassage.tier`, `turn_reference.tier` and
+  `TurnSourceReference.tier` keep their three words. The batch check accepts it with the same fields as any tier
+  marker (`{type: tier, tier: own, offset}`); any other word is still `job.events_invalid`.
+- **Always stored.** `AnswerJobs.events` keeps an `own` marker whatever the turn's scope and model-knowledge switch:
+  the GM's content is neither a source nor model knowledge. (A `model` marker is still dropped while the switch is
+  off, and a scope tier's with no source in scope.) It is stored inside the batch's encrypted events, relayed and
+  replayed like any tier marker. No column and no constraint holds a tier word, so there is no migration, and a
+  turn stored before this release reads as before.
+- **The input says the backend takes it.** `AnswerJobs.input` (so `question.answer`, `content.draft` and
+  `conversation.turn`) adds `ownContent: true`, always. A backend before 1.38.0 refuses a batch with the word `own`
+  (400 `job.events_invalid`, which fails the turn), so a worker sends the marker only for an input that carries
+  this key.
+- **One rule for silent.** `TurnEvents.silent`: a done turn is silent exactly when it was not stopped, has no
+  reference, has no `model` tier event while its model knowledge was on, and has no `own` tier event. Every place
+  that asks uses it:
+  - the `done` event's `silent`, on the stream and in the stored turns (`TurnEvents.doneData`, from
+    `Conversations.Ending`, which gains `ownContent`);
+  - the `done` event's `proposal`, present only on a draft that is neither stopped nor silent;
+  - a stored turn's `saving` and the three save routes (`Conversations.offered`: save as an artifact, decline,
+    reopen; else `conversation.turn_not_saveable`);
+  - the bookmark (`Conversations.done`; else `conversation.turn_not_done`);
+  - the line `conversation.references_stored`, whose `silent` now follows the rule (it used to say only whether no
+    reference was stored) and which gains `ownContent` (a boolean).
+
+  A draft with the GM's own content and no source is therefore shown, offered, saved as an artifact with no
+  reference, and bookmarked, as any done draft. A turn that truly has nothing (the one sentence that the sources do
+  not answer, with no marker) is silent as before. The history and the summary never depended on `silent`: they
+  already took every shown, done turn.
+- **Who can write the marker.** Only the worker, from the model's output of that turn: the backend turns nothing in
+  the library, in the question or in an earlier turn into one. The backend does not check the claim itself (it
+  cannot tell whose words a text holds); what the marker allows is showing text as the GM's own with no source,
+  never as coming from one.
+- Lines carry ids, counts and booleans only: `conversation.references_stored` (`ownContent`, `silent`).
+- **Deploy order: backend, then worker, then frontend; any order is safe.** An older worker ignores `ownContent`
+  and sends no `own` event, so turns are as before. A new worker sends one only for an input that carries
+  `ownContent: true`, so an older backend never gets a tier word it would refuse. An older frontend ignores a tier
+  word it does not know and works out silent itself (no reference and no model part), so it shows such a turn as
+  before until it is updated; nothing breaks. Rolling the backend back past this release: roll the worker back
+  first, or accept that turns claimed in between keep their stored `own` events, which the older backend relays as
+  a tier event it never validated on the way out and treats as silent again (the rows are untouched, and read as
+  not silent once the backend is forward again).

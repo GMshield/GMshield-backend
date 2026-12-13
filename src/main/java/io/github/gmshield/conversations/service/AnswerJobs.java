@@ -76,8 +76,9 @@ import tools.jackson.databind.node.ObjectNode;
  *       sequence order, are read again within the turn's scope ({@link Scopes#references}), which drops an unknown,
  *       foreign or out-of-scope id; the places left become references ({@link TurnReferences#group}), stored by value
  *       with the material's name and the section path encrypted, and with the tier of its source in that scope (Story
- *       3.7: frozen at answer time, as the scope labelled it). No reference and no {@code model} tier marker make the
- *       answer {@code silent}.</li>
+ *       3.7: frozen at answer time, as the scope labelled it). No reference, no {@code model} tier marker and (public
+ *       contract 1.98.0) no {@code own} tier marker make the answer {@code silent}
+ *       ({@link TurnEvents#silent}).</li>
  *   <li>Story 4.3 part C (internal contract 1.19.0): the job also reads records ({@link #records}, within the turn's
  *       frozen scope, refused whole as passages are), and a citation names a passage or a record. A cited record is
  *       kept, with its fields, or dropped within the turn's scope ({@link Scopes#citedRecords}: never refused) and
@@ -96,6 +97,14 @@ import tools.jackson.databind.node.ObjectNode;
  *       turn's frozen scope (for the campaign tier, Story 5.1 part B, one of its artifacts counts); one with no source is
  *       dropped, never relayed. A {@code model} marker (Story 3.8) is
  *       stored only when the turn's frozen model-knowledge switch is on.</li>
+ *   <li>The GM's own content (internal contract 1.38.0, public 1.98.0): the input carries {@code ownContent: true},
+ *       which tells the worker that this backend takes a {@code tier} event of the word {@code own} (an older backend
+ *       refuses the batch, so a worker sends one only with this key). Such a marker says that the text from its offset
+ *       holds what the GM stated or dictated, written with no source: a draft of content the GM gave, or an answer's
+ *       paragraph saying what the GM said earlier in the conversation. It is always stored, whatever the scope and
+ *       the model-knowledge switch (the GM's content is neither a source nor model knowledge), and a turn that stored
+ *       one is not {@code silent}: its text is shown, saved and bookmarked as any done turn's. Only the worker writes
+ *       it, from the model's output: nothing in the library or in the question becomes one here.</li>
  *   <li>The GM's stop (Story 2.6, {@link Conversations#stop}) ends the turn at once: unless it has a final event, its
  *       citations so far become references as above, {@code done} marked {@code stopped} is appended and
  *       {@code turn.stopped_at} is set. From then on a batch stores no event (its usage is still recorded), the answer
@@ -159,6 +168,8 @@ public class AnswerJobs implements JobHandler {
         input.put("summary", context.summary());
         putTurns(input.putArray("unsummarized"), context.unsummarized());
         input.put("summaryThrough", context.summaryThrough());
+        // Contract 1.38.0: this backend takes a tier event of the GM's own content (an older one refuses the batch).
+        input.put("ownContent", true);
         log.atInfo().addKeyValue("jobId", job.id()).addKeyValue("turnId", turn.id())
                 .addKeyValue("conversationId", turn.conversationId()).addKeyValue("history", earlier.size())
                 .addKeyValue("summary", context.summary() != null)
@@ -324,7 +335,8 @@ public class AnswerJobs implements JobHandler {
 
     /** The turn's citations become its stored references, as the class says. */
     private void storeReferences(TurnRow turn) {
-        List<TurnEvent> citations = conversations.storedEvents(turn.id(), 0).stream()
+        List<TurnEvent> stored = conversations.storedEvents(turn.id(), 0);
+        List<TurnEvent> citations = stored.stream()
                 .filter(event -> TurnEvent.CITATION.equals(event.type())).toList();
         List<UUID> passageIds = citations.stream().map(TurnEvent::passageId).filter(Objects::nonNull)
                 .distinct().toList();
@@ -366,7 +378,9 @@ public class AnswerJobs implements JobHandler {
                 .addKeyValue("cited", passageIds.size()).addKeyValue("dropped", passageIds.size() - places.size())
                 .addKeyValue("citedRecords", recordIds.size())
                 .addKeyValue("droppedRecords", recordIds.size() - records.size())
-                .addKeyValue("references", rows.size()).addKeyValue("silent", rows.isEmpty())
+                .addKeyValue("references", rows.size())
+                .addKeyValue("ownContent", TurnEvents.ownContent(stored))
+                .addKeyValue("silent", TurnEvents.silent(false, !rows.isEmpty(), turn.modelKnowledge(), stored))
                 .log("conversation.references_stored");
     }
 
@@ -451,14 +465,15 @@ public class AnswerJobs implements JobHandler {
     /**
      * The events without the tier markers whose tier has no source in the turn's frozen scope (Story 3.7): the tier
      * shown is always the backend's, so a marker the worker could not have been handed is never stored or relayed. A
-     * {@code model} marker (Story 3.8) is kept only when the turn's frozen model-knowledge switch is on.
+     * {@code model} marker (Story 3.8) is kept only when the turn's frozen model-knowledge switch is on. An {@code own}
+     * marker (contract 1.38.0) is always kept: the GM's own content depends on neither.
      */
     private List<TurnEvent> withTiersInScope(TurnRow turn, List<TurnEvent> events) {
         if (events.stream().noneMatch(event -> TurnEvent.TIER.equals(event.type()))) {
             return events;
         }
         boolean scoped = events.stream().anyMatch(event -> TurnEvent.TIER.equals(event.type())
-                && !TurnEvent.MODEL.equals(event.tier()));
+                && !TurnEvent.MODEL.equals(event.tier()) && !TurnEvent.OWN.equals(event.tier()));
         ResolvedScope scope = scoped ? scopeOf(turn, false) : null;
         return events.stream().filter(event -> keeps(turn, scope, event)).toList();
     }
@@ -466,6 +481,9 @@ public class AnswerJobs implements JobHandler {
     /** Whether {@link #withTiersInScope} keeps the event; {@code scope} is null only when no event needs it. */
     private static boolean keeps(TurnRow turn, ResolvedScope scope, TurnEvent event) {
         if (!TurnEvent.TIER.equals(event.type())) {
+            return true;
+        }
+        if (TurnEvent.OWN.equals(event.tier())) {
             return true;
         }
         if (TurnEvent.MODEL.equals(event.tier())) {

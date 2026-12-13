@@ -202,7 +202,9 @@ _`artifacts`, `conversations`, public contract 1.48.0, migration V49_
 
 A finished draft becomes an artifact only on the GM's "Salvar".
 
-- **Offered.** A draft turn that is done, not stopped and not silent (the bookmark rule plus `kind = draft`). Its
+- **Offered.** A draft turn that is done, not stopped and not silent (the bookmark rule plus `kind = draft`). From
+  contract 1.98.0 a draft of the GM's own content with no source is not silent, and is saved with no reference
+  ([conversations.md](conversations.md#the-gms-own-content-is-not-silent)). Its
   `StoredTurn.saving {state: offered|declined|saved, artifactId|null}` is worked out when read: saved while
   `turn.saved_record_id` names an artifact live in the campaign (`Scopes.removedArtifacts`), declined once declined or
   once that artifact is deleting or gone, offered otherwise; absent on every other turn.
