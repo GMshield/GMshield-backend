@@ -594,6 +594,7 @@ class ConversationIntegrationTest {
         Conversations.Ending ending = as(owner, () -> conversations.ending(asked.turnId()));
         assertThat(ending.modelKnowledge()).isTrue();
         assertThat(ending.modelTier()).isTrue();
+        assertThat(ending.ownContent()).isFalse();
         assertThat(ending.references()).isEmpty();
         // Another owner's turn reads as off, with nothing.
         Conversations.Ending theirs = as(Ids.newId(), () -> conversations.ending(asked.turnId()));
@@ -1317,6 +1318,48 @@ class ConversationIntegrationTest {
                 "Um encontro para a cripta", null, null, TurnKind.DRAFT));
         answer(draft.turnId(), "## Encontro na cripta", passage);
         return draft;
+    }
+
+    @Test
+    void aDraftOfTheGmsOwnContentWithNoReferenceIsNotSilentAndIsOfferedOnPostgres() {
+        UUID owner = TestAccounts.ordinary(accounts);
+        UUID campaign = as(owner, () -> {
+            TestLibraries.starter(library, Language.PT_BR);
+            return library.currentCampaign().orElseThrow().id();
+        });
+        Conversations.Asked draft = OwnerContext.callAs(owner, () -> conversations.ask(campaign,
+                "A margem de crítico vai de 90 a 00", null, null, TurnKind.DRAFT));
+        Conversations.Asked silent = OwnerContext.callAs(owner, () -> conversations.ask(campaign,
+                "Um dragão de gelo", draft.conversationId(), null, TurnKind.DRAFT));
+        for (Conversations.Asked asked : List.of(draft, silent)) {
+            UUID job = jdbc.sql("select job_id from turn where id = :id").param("id", asked.turnId())
+                    .query(UUID.class).single();
+            JobClaims.Claim claim = modelClaim(job);
+            // Internal contract 1.38.0: the claim says this backend takes the own marker.
+            assertThat(claim.input().path("ownContent").asBoolean()).isTrue();
+            List<JobEvent> events = asked == draft
+                    ? List.of(JobEvent.delta("## Margem de crítico"), JobEvent.tier(JobEvent.OWN, 0))
+                    : List.of(JobEvent.delta("Nada nas fontes serve."));
+            claims.events(job, claim.claimId(), claim.grant(), new JobEventBatch(claim.claimId(), 1, events),
+                    List.of());
+            tools.jackson.databind.node.ObjectNode result = JsonNodeFactory.instance.objectNode();
+            result.putObject("proposal").put("name", "Margem de crítico").put("recordType", "rule");
+            claims.report(job, claim.claimId(), claim.grant(), "done", null, result);
+        }
+
+        // The marker is stored inside the batch's encrypted events and read back: no column holds a tier word.
+        assertThat(as(owner, () -> conversations.eventsAfter(draft.turnId(), 0))).extracting(TurnEvent::type,
+                TurnEvent::tier).containsExactly(Tuple.tuple("delta", null), Tuple.tuple("tier", "own"),
+                Tuple.tuple("done", null));
+        Conversations.Ending ending = as(owner, () -> conversations.ending(draft.turnId()));
+        assertThat(ending.ownContent()).isTrue();
+        assertThat(ending.modelTier()).isFalse();
+        assertThat(ending.references()).isEmpty();
+        assertThat(ending.proposal()).isNotNull();
+        assertThat(saving(owner, draft).state()).isEqualTo(Conversations.SaveState.OFFERED);
+        // Without the marker the same draft is silent: not offered.
+        assertThat(as(owner, () -> conversations.ending(silent.turnId())).ownContent()).isFalse();
+        assertThat(saving(owner, silent)).isNull();
     }
 
     private Conversations.Saving saving(UUID owner, Conversations.Asked asked) {

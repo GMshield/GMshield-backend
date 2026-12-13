@@ -8,8 +8,9 @@ import java.util.UUID;
  * text, a {@code citation} of a passage id at a code-point offset of the answer's text, or (Story 3.7, contract 1.14.0)
  * a {@code tier} marker: a tier's version of the answer starts at that offset; from Story 3.8 (contract 1.15.0) the
  * tier word {@code model} marks a part from the model's own knowledge. From Story 4.3 part C (contract 1.19.0) a
- * {@code citation} names exactly one of a passage id and a record id. The text is library-derived: {@code toString}
- * never names it.
+ * {@code citation} names exactly one of a passage id and a record id. From contract 1.38.0 the tier word {@code own}
+ * marks a part that holds the GM's own content: what the GM stated or dictated, written with no source. The text is
+ * library-derived: {@code toString} never names it.
  */
 public record JobEvent(String type, String text, UUID passageId, UUID recordId, Integer offset, String tier) {
 
@@ -18,11 +19,13 @@ public record JobEvent(String type, String text, UUID passageId, UUID recordId, 
     public static final String TIER = "tier";
     /** The tier word of a part from the model's own knowledge (Story 3.8): never a passage's tier. */
     public static final String MODEL = "model";
+    /** The tier word of a part that holds the GM's own content (contract 1.38.0): never a passage's tier. */
+    public static final String OWN = "own";
     /**
-     * The tier words a {@code tier} event may carry: a passage's tier as the internal API writes it, or
-     * {@value #MODEL}.
+     * The tier words a {@code tier} event may carry: a passage's tier as the internal API writes it, {@value #MODEL}
+     * or {@value #OWN}.
      */
-    public static final Set<String> TIERS = Set.of("campaign", "system", "other", MODEL);
+    public static final Set<String> TIERS = Set.of("campaign", "system", "other", MODEL, OWN);
 
     public static JobEvent delta(String text) {
         return new JobEvent(DELTA, text, null, null, null, null);

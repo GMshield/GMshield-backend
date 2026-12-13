@@ -501,9 +501,14 @@ class ConversationController {
                     + " the scope starts at a place of the answer's text. The campaign's version comes first; each"
                     + " other tier's follows as an alternative. Only a tier with a source in the turn's scope. From"
                     + " contract 1.27.0 the tier model (Story 3.8) starts a part from the model's own knowledge, which"
-                    + " has no reference; only on a turn whose model knowledge was on")
+                    + " has no reference; only on a turn whose model knowledge was on. From contract 1.98.0 the tier"
+                    + " own starts a part that holds the GM's own content: what the GM stated or dictated, written"
+                    + " with no source (a draft of content the GM gave, at offset 0, or the paragraph of an answer"
+                    + " that says what the GM said earlier in the conversation). It has no reference, depends on"
+                    + " neither the scope nor model knowledge, and a turn with one is never silent. A client that"
+                    + " does not know a tier word ignores the event")
     record TierEvent(
-            @Schema(allowableValues = {"campaign", "system", "other", "model"}) String tier,
+            @Schema(allowableValues = {"campaign", "system", "other", "model", "own"}) String tier,
             @Schema(description = "Where the tier's version starts, in code points of the answer's text",
                     format = "int32", minimum = "0") int offset) {
     }
@@ -575,7 +580,10 @@ class ConversationController {
             @Schema(description = "True when the GM stopped the answer: the text sent so far is all there is, and the"
                     + " references are those of the citations sent so far") boolean stopped,
             @Schema(description = "True exactly when the answer was not stopped, references is empty and the turn"
-                    + " has no model tier event: the sources say nothing about the question") boolean silent,
+                    + " has no model tier event and (contract 1.98.0) no own tier event: the sources say nothing"
+                    + " about the question, and the turn's text holds nothing of the GM's own. A turn with an own"
+                    + " tier event is shown, bookmarked and, when a draft, saved as any done turn, with no"
+                    + " reference at all") boolean silent,
             @Schema(description = "Whether the model could answer from its own knowledge on this turn: the switch as"
                     + " frozen when the question was asked (Story 3.8)") boolean modelKnowledge,
             @ArraySchema(arraySchema = @Schema(description = "The source references, by number (1..n, each once)"),
