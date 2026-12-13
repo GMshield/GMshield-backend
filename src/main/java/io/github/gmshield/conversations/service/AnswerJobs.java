@@ -10,6 +10,7 @@ import io.github.gmshield.jobs.service.JobEvent;
 import io.github.gmshield.jobs.service.JobEventBatch;
 import io.github.gmshield.jobs.service.JobHandler;
 import io.github.gmshield.jobs.service.JobPassage;
+import io.github.gmshield.jobs.service.JobPassageSection;
 import io.github.gmshield.jobs.service.JobProblems;
 import io.github.gmshield.jobs.service.JobRecord;
 import io.github.gmshield.jobs.service.JobRef;
@@ -19,6 +20,7 @@ import io.github.gmshield.scope.service.CitedPlace;
 import io.github.gmshield.scope.service.ResolvedScope;
 import io.github.gmshield.scope.service.ResolvedTerms;
 import io.github.gmshield.scope.service.ScopeSettings;
+import io.github.gmshield.scope.service.ScopedPassage;
 import io.github.gmshield.scope.service.ScopedRecord;
 import io.github.gmshield.scope.service.ScopedRecordContent;
 import io.github.gmshield.scope.service.Scopes;
@@ -203,8 +205,20 @@ public class AnswerJobs implements JobHandler {
 
     @Override
     public List<JobPassage> passages(JobRef job, List<UUID> ids) {
-        return scopes.passages(scopeOf(turnOf(job), false), ids).stream().map(passage -> new JobPassage(passage.id(),
-                passage.tier().word(), passage.text(), passage.sectionPath(), passage.page())).toList();
+        return served(scopes.passages(scopeOf(turnOf(job), false), ids));
+    }
+
+    /** The sections of these passages within the turn's frozen scope (internal contract 1.39.0). */
+    @Override
+    public List<JobPassageSection> passageSections(JobRef job, List<UUID> ids) {
+        return scopes.passageSections(scopeOf(turnOf(job), false), ids).stream()
+                .map(section -> new JobPassageSection(section.id(), served(section.passages()))).toList();
+    }
+
+    /** Passages of a scope as a job serves them to the worker. */
+    private static List<JobPassage> served(List<ScopedPassage> passages) {
+        return passages.stream().map(passage -> new JobPassage(passage.id(), passage.tier().word(), passage.text(),
+                passage.sectionPath(), passage.page())).toList();
     }
 
     /**

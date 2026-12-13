@@ -23,6 +23,7 @@ import io.github.gmshield.scope.service.ResolvedScope;
 import io.github.gmshield.scope.service.ScopeSettings;
 import io.github.gmshield.scope.service.ScopeStatus;
 import io.github.gmshield.scope.service.ScopedPassage;
+import io.github.gmshield.scope.service.ScopedSection;
 import io.github.gmshield.scope.service.Scopes;
 import io.github.gmshield.scope.service.Tier;
 import io.github.gmshield.shared.service.ApiException;
@@ -220,6 +221,52 @@ class ScopeIntegrationTest {
         }
     }
 
+    /**
+     * Internal contract 1.39.0, on PostgreSQL: a hit on a monster's actions answers its whole stat block, two hits of
+     * one book are read in one query of the ordinals around them, and a passage out of the scope refuses the read.
+     */
+    @Test
+    void aPassagesSectionIsItsWholeStatBlockOnPostgres() {
+        UUID owner = Ids.newId();
+        Library.Campaign campaign = as(owner, () -> {
+            TestLibraries.starter(library, Language.EN);
+            return library.currentCampaign().orElseThrow();
+        });
+        UUID sibling = as(owner, () -> library.createCampaign(campaign.system().id(), "Outra").orElseThrow().id());
+        UUID book = material(owner, null, campaign.system().id(), "ready").getFirst();
+        List<List<String>> paths = new ArrayList<>();
+        for (int entry = 0; entry < 300; entry++) {
+            paths.add(List.of("Monsters A–Z", "Beast " + entry));
+        }
+        paths.add(150, List.of("Monsters A–Z", "Mummies", "Actions"));
+        paths.add(150, List.of("Monsters A–Z", "Mummies"));
+        paths.add(40, List.of("Monsters A–Z", "Troll", "Actions"));
+        paths.add(40, List.of("Monsters A–Z", "Troll", "Traits"));
+        paths.add(40, List.of("Monsters A–Z", "Troll"));
+        List<UUID> ids = cuts(owner, book, paths);
+        UUID outside = passages(owner, material(owner, sibling, null, "ready").getFirst(), "C", 1).getFirst();
+        ResolvedScope scope = as(owner, () -> scopes.resolve(campaign.id(), ScopeSettings.STARTING));
+
+        List<ScopedSection> read = as(owner, () -> scopes.passageSections(scope,
+                List.of(ids.get(154), ids.get(42), ids.get(200), ids.get(41))));
+
+        assertThat(read).extracting(ScopedSection::id)
+                .containsExactly(ids.get(154), ids.get(42), ids.get(200), ids.get(41));
+        assertThat(read.get(0).passages()).extracting(ScopedPassage::id).containsExactly(ids.get(153), ids.get(154));
+        assertThat(read.get(1).passages()).extracting(ScopedPassage::id)
+                .containsExactly(ids.get(40), ids.get(41), ids.get(42));
+        assertThat(read.get(2).passages()).extracting(ScopedPassage::id).containsExactly(ids.get(200));
+        assertThat(read.get(3)).extracting(ScopedSection::passages).isEqualTo(read.get(1).passages());
+        assertThat(read.get(1).passages().getFirst().sectionPath()).containsExactly("Monsters A–Z", "Troll");
+        assertThat(read.get(1).passages()).extracting(ScopedPassage::tier).containsOnly(Tier.SYSTEM);
+        assertThat(as(owner, () -> store.passagesAt(book, List.of(42, 0, 9999)))).extracting(PassageRow::ordinal)
+                .containsExactly(0, 42);
+        assertThat(as(Ids.newId(), () -> store.passagesAt(book, List.of(0, 42)))).isEmpty();
+        assertThatThrownBy(() -> as(owner, () -> scopes.passageSections(scope, List.of(ids.get(42), outside))))
+                .isInstanceOfSatisfying(ApiException.class,
+                        e -> assertThat(e.problem().code()).isEqualTo("scope.passage_refused"));
+    }
+
     /** The store queries and the scope over the library the test made (C of another campaign of the same system). */
     private void assertScope(UUID owner, Library.Campaign campaign, UUID system, List<UUID> a, List<UUID> b,
                              List<UUID> aPassages, List<UUID> bPassages, List<UUID> cPassages,
@@ -298,6 +345,22 @@ class ScopeIntegrationTest {
                         vault.encryptText(Passages.text(id, owner), text),
                         vault.encrypt(Passages.place(id, owner), Passages.placeJson(new Passages.Place(
                                 List.of("Capítulo", "Seção " + ordinal), null, List.of(0, text.length())))), next()));
+            }
+            store.insertPassages(rows);
+            return rows.stream().map(PassageRow::id).toList();
+        });
+    }
+
+    /** Passages of 1,000 code points with these section paths, by ordinal. */
+    private List<UUID> cuts(UUID owner, UUID versionId, List<List<String>> paths) {
+        return as(owner, () -> {
+            List<PassageRow> rows = new ArrayList<>();
+            for (List<String> path : paths) {
+                UUID id = Ids.newId();
+                rows.add(new PassageRow(id, owner, versionId, rows.size(), 1,
+                        vault.encryptText(Passages.text(id, owner), "x".repeat(1000)),
+                        vault.encrypt(Passages.place(id, owner), Passages.placeJson(new Passages.Place(path, null,
+                                List.of(0, 1000)))), next()));
             }
             store.insertPassages(rows);
             return rows.stream().map(PassageRow::id).toList();

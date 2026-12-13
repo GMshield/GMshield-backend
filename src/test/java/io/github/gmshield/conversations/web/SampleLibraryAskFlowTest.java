@@ -162,6 +162,13 @@ class SampleLibraryAskFlowTest {
         assertThat(passage.path("id").asString()).isEqualTo(reserved.passage().toString());
         assertThat(passage.path("text").asString()).isEqualTo(PASSAGE_TEXT);
         assertThat(passage.path("tier").asString()).isEqualTo("system");
+        // Internal contract 1.39.0: its section too, under the same grant and scope.
+        HttpResponse<String> sections = sendAsWorker("POST", claim.path("passages/sections"),
+                "{\"ids\":[\"" + reserved.passage() + "\"]}", claim.grant());
+        assertThat(sections.statusCode()).as(sections.body()).isEqualTo(200);
+        assertThat(json(sections).path("sections").get(0).path("id").asString())
+                .isEqualTo(reserved.passage().toString());
+        assertThat(json(sections).path("sections").get(0).path("passages").get(0)).isEqualTo(passage);
         HttpResponse<String> records = sendAsWorker("POST", claim.path("records"),
                 "{\"ids\":[\"" + reserved.record() + "\"]}", claim.grant());
         assertThat(records.statusCode()).as(records.body()).isEqualTo(200);

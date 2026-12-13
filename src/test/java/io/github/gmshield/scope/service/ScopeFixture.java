@@ -126,6 +126,23 @@ final class ScopeFixture {
         });
     }
 
+    /** A passage to write: its section path and its text. */
+    record Cut(List<String> path, String text) {
+    }
+
+    /** These passages of the version, by ordinal from 0, on page 1; answers their ids in that order. */
+    List<UUID> cuts(UUID owner, UUID versionId, List<Cut> cuts) {
+        return as(owner, () -> {
+            List<PassageRow> rows = new ArrayList<>();
+            for (Cut cut : cuts) {
+                rows.add(TestMaterials.passage(vault, Ids.newId(), owner, versionId, rows.size(), 1, cut.text(),
+                        cut.path(), next()));
+            }
+            materials.insertPassages(rows);
+            return rows.stream().map(PassageRow::id).toList();
+        });
+    }
+
     /** An index change of the version over ordinals {@code first} to {@code last}, as job {@code jobId}. */
     void indexChange(UUID owner, UUID jobId, UUID versionId, int first, int last) {
         indexChange(owner, jobId, versionId, first, last, 0);
