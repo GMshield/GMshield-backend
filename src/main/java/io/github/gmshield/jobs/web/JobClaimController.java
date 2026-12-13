@@ -133,7 +133,9 @@ class JobClaimController {
                     + " history, unsummarized and the summary. From contract 1.38.0 the input of those three kinds"
                     + " carries ownContent, always true: this backend takes a tier event of the word own (a part"
                     + " that holds the GM's own content). A worker sends such an event only for an input that"
-                    + " carries it, since a backend before 1.38.0 refuses the batch")
+                    + " carries it, since a backend before 1.38.0 refuses the batch. From contract 1.40.0 it"
+                    + " also carries rolls, always true: this backend takes a tier event of the word roll (the"
+                    + " text holds dice the worker rolled), under the same rule")
             Map<String, Object> input,
             @Schema(requiredMode = Schema.RequiredMode.REQUIRED,
                     description = "W3C traceparent of the job's trace: log under it and send it on every call")
@@ -262,7 +264,9 @@ class JobClaimController {
                     + " dropped. From contract 1.38.0 own, for a part that holds the GM's own content (what the GM"
                     + " stated or dictated, written with no source), only when the input's ownContent is true: it is"
                     + " always stored, and a turn with one is not silent. A backend before 1.38.0 refuses the batch"
-                    + " (job.events_invalid)", allowableValues = {"campaign", "system", "other", "model", "own"})
+                    + " (job.events_invalid). From contract 1.40.0 roll, at offset 0, for a text that holds dice the"
+                    + " worker rolled, only when the input's rolls is true: it is always stored, and a turn with one"
+                    + " is not silent", allowableValues = {"campaign", "system", "other", "model", "own", "roll"})
             String tier) {
 
         JobEvent event() {

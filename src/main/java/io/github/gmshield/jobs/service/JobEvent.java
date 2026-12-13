@@ -21,11 +21,14 @@ public record JobEvent(String type, String text, UUID passageId, UUID recordId, 
     public static final String MODEL = "model";
     /** The tier word of a part that holds the GM's own content (contract 1.38.0): never a passage's tier. */
     public static final String OWN = "own";
+
+    /** The word of a turn whose text holds dice the worker rolled (contract 1.40.0): never a passage's tier. */
+    public static final String ROLL = "roll";
     /**
-     * The tier words a {@code tier} event may carry: a passage's tier as the internal API writes it, {@value #MODEL}
-     * or {@value #OWN}.
+     * The tier words a {@code tier} event may carry: a passage's tier as the internal API writes it, {@value #MODEL},
+     * {@value #OWN} or {@value #ROLL}.
      */
-    public static final Set<String> TIERS = Set.of("campaign", "system", "other", MODEL, OWN);
+    public static final Set<String> TIERS = Set.of("campaign", "system", "other", MODEL, OWN, ROLL);
 
     public static JobEvent delta(String text) {
         return new JobEvent(DELTA, text, null, null, null, null);

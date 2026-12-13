@@ -107,6 +107,10 @@ import tools.jackson.databind.node.ObjectNode;
  *       the model-knowledge switch (the GM's content is neither a source nor model knowledge), and a turn that stored
  *       one is not {@code silent}: its text is shown, saved and bookmarked as any done turn's. Only the worker writes
  *       it, from the model's output: nothing in the library or in the question becomes one here.</li>
+ *   <li>Dice (internal contract 1.40.0, public 1.100.0): the input carries {@code rolls: true}, which tells the worker,
+ *       in the same way, that this backend takes a {@code tier} event of the word {@code roll}. The worker sends one
+ *       when it rolled dice in the text (it draws them itself, the model never does). It is always stored, and a turn
+ *       with one is not {@code silent}: a roll asked for has no source to cite.</li>
  *   <li>The GM's stop (Story 2.6, {@link Conversations#stop}) ends the turn at once: unless it has a final event, its
  *       citations so far become references as above, {@code done} marked {@code stopped} is appended and
  *       {@code turn.stopped_at} is set. From then on a batch stores no event (its usage is still recorded), the answer
@@ -172,6 +176,8 @@ public class AnswerJobs implements JobHandler {
         input.put("summaryThrough", context.summaryThrough());
         // Contract 1.38.0: this backend takes a tier event of the GM's own content (an older one refuses the batch).
         input.put("ownContent", true);
+        // Contract 1.40.0: and one that says that the text holds dice the worker rolled.
+        input.put("rolls", true);
         log.atInfo().addKeyValue("jobId", job.id()).addKeyValue("turnId", turn.id())
                 .addKeyValue("conversationId", turn.conversationId()).addKeyValue("history", earlier.size())
                 .addKeyValue("summary", context.summary() != null)
@@ -394,6 +400,7 @@ public class AnswerJobs implements JobHandler {
                 .addKeyValue("droppedRecords", recordIds.size() - records.size())
                 .addKeyValue("references", rows.size())
                 .addKeyValue("ownContent", TurnEvents.ownContent(stored))
+                .addKeyValue("rolled", TurnEvents.rolled(stored))
                 .addKeyValue("silent", TurnEvents.silent(false, !rows.isEmpty(), turn.modelKnowledge(), stored))
                 .log("conversation.references_stored");
     }
@@ -480,14 +487,15 @@ public class AnswerJobs implements JobHandler {
      * The events without the tier markers whose tier has no source in the turn's frozen scope (Story 3.7): the tier
      * shown is always the backend's, so a marker the worker could not have been handed is never stored or relayed. A
      * {@code model} marker (Story 3.8) is kept only when the turn's frozen model-knowledge switch is on. An {@code own}
-     * marker (contract 1.38.0) is always kept: the GM's own content depends on neither.
+     * marker (contract 1.38.0) and a {@code roll} one (contract 1.40.0) are always kept: the GM's own content and the
+     * dice depend on neither.
      */
     private List<TurnEvent> withTiersInScope(TurnRow turn, List<TurnEvent> events) {
         if (events.stream().noneMatch(event -> TurnEvent.TIER.equals(event.type()))) {
             return events;
         }
         boolean scoped = events.stream().anyMatch(event -> TurnEvent.TIER.equals(event.type())
-                && !TurnEvent.MODEL.equals(event.tier()) && !TurnEvent.OWN.equals(event.tier()));
+                && !TurnEvent.MODEL.equals(event.tier()) && !unsourced(event));
         ResolvedScope scope = scoped ? scopeOf(turn, false) : null;
         return events.stream().filter(event -> keeps(turn, scope, event)).toList();
     }
@@ -497,13 +505,18 @@ public class AnswerJobs implements JobHandler {
         if (!TurnEvent.TIER.equals(event.type())) {
             return true;
         }
-        if (TurnEvent.OWN.equals(event.tier())) {
+        if (unsourced(event)) {
             return true;
         }
         if (TurnEvent.MODEL.equals(event.tier())) {
             return turn.modelKnowledge();
         }
         return scope != null && Tier.of(event.tier()).map(scope::hasSources).orElse(false);
+    }
+
+    /** Whether a tier event's word names no source and no model knowledge: the GM's own content, or a roll. */
+    private static boolean unsourced(TurnEvent event) {
+        return TurnEvent.OWN.equals(event.tier()) || TurnEvent.ROLL.equals(event.tier());
     }
 
     private static TurnEvent turnEvent(JobEvent event) {

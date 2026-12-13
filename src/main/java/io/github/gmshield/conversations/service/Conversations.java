@@ -290,10 +290,11 @@ public class Conversations {
      * model-knowledge switch, and whether a {@code model} tier event was stored with it. From Story 5.3 part B, a
      * draft's stored proposal, decrypted (null when it has none). From contract 1.93.0, the turn's kind as stored now
      * (a turn asked as {@code auto} learns it from its {@code done}). From contract 1.98.0, whether an {@code own} tier
-     * event was stored with it ({@code ownContent}: its text holds the GM's own content, so it is not silent).
+     * event was stored with it, or from contract 1.100.0 a {@code roll} one ({@code unsourced}: its text holds the GM's
+     * own content or dice the application rolled, so it is not silent).
      */
     public record Ending(List<TurnReference> references, boolean modelKnowledge, boolean modelTier,
-                         Proposal proposal, TurnKind kind, boolean ownContent) {
+                         Proposal proposal, TurnKind kind, boolean unsourced) {
 
         public Ending {
             references = List.copyOf(references);
@@ -1013,7 +1014,7 @@ public class Conversations {
             ObjectNode data = TurnEvent.DONE.equals(event.type())
                     ? TurnEvents.doneData(new Ending(references, row.modelKnowledge(), row.modelKnowledge()
                             && TurnEvents.modelTier(events), proposal(row),
-                            TurnKind.ofStored(row.kind()), TurnEvents.ownContent(events)), event.stopped())
+                            TurnKind.ofStored(row.kind()), TurnEvents.unsourced(events)), event.stopped())
                     : TurnEvents.data(event);
             stored.add(new StoredEvent(event.sequence(), event.type(), data));
         }
@@ -1441,7 +1442,7 @@ public class Conversations {
             List<TurnEvent> events = storedEvents(turnId, 0);
             boolean modelTier = modelKnowledge && TurnEvents.modelTier(events);
             return new Ending(references(turnId), modelKnowledge, modelTier, row.map(this::proposal).orElse(null),
-                    TurnKind.ofStored(row.map(TurnRow::kind).orElse(null)), TurnEvents.ownContent(events));
+                    TurnKind.ofStored(row.map(TurnRow::kind).orElse(null)), TurnEvents.unsourced(events));
         });
     }
 

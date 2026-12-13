@@ -506,10 +506,12 @@ class ConversationController {
                     + " own starts a part that holds the GM's own content: what the GM stated or dictated, written"
                     + " with no source (a draft of content the GM gave, at offset 0, or the paragraph of an answer"
                     + " that says what the GM said earlier in the conversation). It has no reference, depends on"
-                    + " neither the scope nor model knowledge, and a turn with one is never silent. A client that"
+                    + " neither the scope nor model knowledge, and a turn with one is never silent. From contract"
+                    + " 1.100.0 the tier roll, at offset 0, says that the turn's text holds dice the application"
+                    + " rolled: it opens no part, has no reference, and a turn with one is never silent. A client that"
                     + " does not know a tier word ignores the event")
     record TierEvent(
-            @Schema(allowableValues = {"campaign", "system", "other", "model", "own"}) String tier,
+            @Schema(allowableValues = {"campaign", "system", "other", "model", "own", "roll"}) String tier,
             @Schema(description = "Where the tier's version starts, in code points of the answer's text",
                     format = "int32", minimum = "0") int offset) {
     }
@@ -584,7 +586,7 @@ class ConversationController {
                     + " has no model tier event and (contract 1.98.0) no own tier event: the sources say nothing"
                     + " about the question, and the turn's text holds nothing of the GM's own. A turn with an own"
                     + " tier event is shown, bookmarked and, when a draft, saved as any done turn, with no"
-                    + " reference at all") boolean silent,
+                    + " reference at all; from contract 1.100.0 so is a turn with a roll tier event") boolean silent,
             @Schema(description = "Whether the model could answer from its own knowledge on this turn: the switch as"
                     + " frozen when the question was asked (Story 3.8)") boolean modelKnowledge,
             @ArraySchema(arraySchema = @Schema(description = "The source references, by number (1..n, each once)"),

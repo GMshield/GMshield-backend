@@ -594,7 +594,7 @@ class ConversationIntegrationTest {
         Conversations.Ending ending = as(owner, () -> conversations.ending(asked.turnId()));
         assertThat(ending.modelKnowledge()).isTrue();
         assertThat(ending.modelTier()).isTrue();
-        assertThat(ending.ownContent()).isFalse();
+        assertThat(ending.unsourced()).isFalse();
         assertThat(ending.references()).isEmpty();
         // Another owner's turn reads as off, with nothing.
         Conversations.Ending theirs = as(Ids.newId(), () -> conversations.ending(asked.turnId()));
@@ -1352,13 +1352,13 @@ class ConversationIntegrationTest {
                 TurnEvent::tier).containsExactly(Tuple.tuple("delta", null), Tuple.tuple("tier", "own"),
                 Tuple.tuple("done", null));
         Conversations.Ending ending = as(owner, () -> conversations.ending(draft.turnId()));
-        assertThat(ending.ownContent()).isTrue();
+        assertThat(ending.unsourced()).isTrue();
         assertThat(ending.modelTier()).isFalse();
         assertThat(ending.references()).isEmpty();
         assertThat(ending.proposal()).isNotNull();
         assertThat(saving(owner, draft).state()).isEqualTo(Conversations.SaveState.OFFERED);
         // Without the marker the same draft is silent: not offered.
-        assertThat(as(owner, () -> conversations.ending(silent.turnId())).ownContent()).isFalse();
+        assertThat(as(owner, () -> conversations.ending(silent.turnId())).unsourced()).isFalse();
         assertThat(saving(owner, silent)).isNull();
     }
 
