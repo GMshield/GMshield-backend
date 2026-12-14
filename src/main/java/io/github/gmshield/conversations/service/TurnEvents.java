@@ -85,8 +85,9 @@ final class TurnEvents {
      * {@code fields}, {@code removed} and {@code tier}, and none of {@code materialName}, {@code sectionPath},
      * {@code page} and {@code passageIds}. {@code stopped} (Story 2.6) is whether the GM stopped the
      * answer; {@code silent} is {@link #silent}: true exactly when it was not stopped, there is no reference, (Story
-     * 3.8) no {@code model} tier event was stored and (contract 1.98.0) no {@code own} tier event was stored: a stopped
-     * answer is never the silent one, and neither is one that holds the GM's own content. {@code modelKnowledge} is the
+     * 3.8) no {@code model} tier event was stored and no {@code own} (contract 1.98.0) or {@code roll} (contract
+     * 1.100.0) tier event was stored: a stopped answer is never the silent one, and neither is one that holds the GM's
+     * own content or a roll. {@code modelKnowledge} is the
      * turn's frozen switch. {@code proposal: {name, recordType}} (Story 5.3 part B, {@code recordType} a key or null)
      * is present only when the turn has a stored proposal and is neither stopped nor silent: whether a draft is silent
      * is worked out here, so a silent draft's proposal is hidden here too, never when it is stored. {@code kind}
@@ -96,7 +97,7 @@ final class TurnEvents {
     static ObjectNode doneData(Conversations.Ending ending, boolean stopped) {
         List<TurnReference> references = ending.references();
         ObjectNode data = JsonNodeFactory.instance.objectNode();
-        boolean silent = !stopped && references.isEmpty() && !ending.modelTier() && !ending.ownContent();
+        boolean silent = !stopped && references.isEmpty() && !ending.modelTier() && !ending.unsourced();
         data.put("stopped", stopped);
         data.put("silent", silent);
         data.put("modelKnowledge", ending.modelKnowledge());
@@ -162,14 +163,28 @@ final class TurnEvents {
                 && TurnEvent.OWN.equals(event.tier()));
     }
 
+    /** Whether one of the events says that the turn's text holds dice the application rolled (contract 1.100.0). */
+    static boolean rolled(List<TurnEvent> events) {
+        return events.stream().anyMatch(event -> TurnEvent.TIER.equals(event.type())
+                && TurnEvent.ROLL.equals(event.tier()));
+    }
+
+    /**
+     * Whether the turn's text holds something worth showing that comes from no source: the GM's own content
+     * ({@link #ownContent}) or a roll ({@link #rolled}).
+     */
+    static boolean unsourced(List<TurnEvent> events) {
+        return ownContent(events) || rolled(events);
+    }
+
     /**
      * The one rule of a silent turn, for every place that asks: a turn that ended {@code done} is silent exactly when
      * it was not stopped, has no source reference, has no {@code model} tier part while its model knowledge was on,
-     * and (contract 1.98.0) has no {@code own} tier part. A silent turn's text is the sentence that the sources say
+     * and (contract 1.98.0) has no {@code own} tier part nor (contract 1.100.0) a {@code roll} one. A silent turn's text is the sentence that the sources say
      * nothing: it is not shown, saved, bookmarked or counted as an answer. {@code events} are the turn's stored events.
      */
     static boolean silent(boolean stopped, boolean referenced, boolean modelKnowledge, List<TurnEvent> events) {
-        return !stopped && !referenced && !(modelKnowledge && modelTier(events)) && !ownContent(events);
+        return !stopped && !referenced && !(modelKnowledge && modelTier(events)) && !unsourced(events);
     }
 
     /** {@link #doneData} as one line of JSON. */

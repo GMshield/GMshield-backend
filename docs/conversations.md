@@ -812,3 +812,23 @@ model's own knowledge: with a tier event.
   first, or accept that turns claimed in between keep their stored `own` events, which the older backend relays as
   a tier event it never validated on the way out and treats as silent again (the rows are untouched, and read as
   not silent once the backend is forward again).
+
+## A roll is not silent
+
+_`conversations`, `jobs`, public contract 1.100.0, internal contract 1.40.0, no migration_
+
+A model asked to roll dice made its results up (QA of 2026-12-13). The worker now rolls them itself, by the dice
+roller's rules, and writes each roll in the text. An answer that only rolls has no source to cite, so it would be silent
+and its text hidden. One more tier word says that the text holds a roll, in the way `own` says that it holds
+[the GM's own content](#the-gms-own-content-is-not-silent):
+
+- **The tier word `roll`**, at offset 0, in `JobStreamEvent.tier` (internal) and `TurnTierEvent.tier` (public). It opens
+  no part of the text and is never a source's tier. It is always stored, whatever the scope and the model-knowledge
+  switch, and any other word is still `job.events_invalid`.
+- **The input says the backend takes it:** `question.answer`, `content.draft` and `conversation.turn` carry
+  `rolls: true`. A worker sends the word only for such an input.
+- **`TurnEvents.silent`** counts it as it counts `own` (`TurnEvents.unsourced`), in every place listed there. The line
+  `conversation.references_stored` gains `rolled`, a boolean.
+- The backend does not check a roll: it cannot tell a drawn result from a written one. These rolls are text of the
+  conversation and are not stored among a Shield's rolls.
+- **Deploy order: any is safe.** Until the frontend knows the word, it shows such a turn as silent, as before.
