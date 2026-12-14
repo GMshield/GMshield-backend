@@ -1157,6 +1157,9 @@ class IngestionIntegrationTest {
             assertThat(lines.getFirst().path("ordinal").asInt()).isEqualTo(change.get("first_ordinal"));
             if ((int) change.get("first_ordinal") == 0) {
                 assertThat(lines).extracting(line -> line.path("title").asString()).startsWith("Capítulo", "Seção", "A");
+                // Contract 1.41.0: the whole path, outermost first.
+                assertThat(lines).extracting(line -> line.path("sectionPath").toString())
+                        .startsWith("[\"Capítulo\"]", "[\"Capítulo\",\"Seção\"]");
                 assertThat(lines.getFirst().path("text").asString()).isEqualTo("Texto 1");
             }
             assertThat(versionRecipe(chain)).isNull();

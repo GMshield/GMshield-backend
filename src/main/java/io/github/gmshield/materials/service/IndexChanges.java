@@ -57,8 +57,10 @@ import tools.jackson.databind.node.ObjectNode;
  *       {@code language} (null when not given), {@code tokenKey} (Base64 of {@link Vault#ownerTokenKey}, never logged
  *       or stored) and the name of its input, which {@link #openInput} serves: {@code passages} for a passages run,
  *       {@code records} for a records run (exactly one of the two).</li>
- *   <li>{@link #openInput}: a passages run as JSON Lines {@code {id, ordinal, page, title, text}}, decrypted for that
- *       run only; the title is the last element of the passage's section path, or empty. A records run as JSON Lines
+ *   <li>{@link #openInput}: a passages run as JSON Lines {@code {id, ordinal, page, title, sectionPath, text}},
+ *       decrypted for that run only; the title is the last element of the passage's section path, or empty, and
+ *       {@code sectionPath} (internal contract 1.41.0) is the whole path, outermost first: a worker from index recipe
+ *       "3" indexes a passage under it, and an older one reads the title alone. A records run as JSON Lines
  *       {@code {id, page, type, name, fields: [{name, value}]}} (its first page and its core type's key), decrypted for
  *       that run only: a record's name and fields leave the backend only there.</li>
  *   <li>{@link #completed}: the result's {@code indexRecipe} is recorded on the row, with the version locked; when no
@@ -354,6 +356,8 @@ public class IndexChanges implements JobHandler {
             line.put("ordinal", passage.ordinal());
             line.put("page", passage.page());
             line.put("title", path.isEmpty() ? "" : path.getLast());
+            ArrayNode sections = line.putArray("sectionPath");
+            path.forEach(sections::add);
             line.put("text", vault.decryptText(Passages.text(passage.id(), owner), passage.text()));
             lines.writeBytes(JSON.writeValueAsBytes(line));
             lines.write('\n');

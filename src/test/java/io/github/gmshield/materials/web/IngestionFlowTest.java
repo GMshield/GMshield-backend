@@ -4380,10 +4380,12 @@ class IngestionFlowTest {
                             .boxed().toList());
             assertThat(lines).allSatisfy(line -> {
                 int ordinal = line.path("ordinal").asInt();
-                assertThat(line.propertyNames()).containsExactly("id", "ordinal", "page", "title", "text");
+                assertThat(line.propertyNames()).containsExactly("id", "ordinal", "page", "title", "sectionPath",
+                        "text");
                 assertThat(line.path("id").asString()).isEqualTo(stored.get(ordinal).id().toString());
                 assertThat(line.path("page").asInt()).isEqualTo(1);
                 assertThat(line.path("title").asString()).isEqualTo("Seção " + ordinal);
+                assertThat(line.path("sectionPath").toString()).endsWith("\"Seção " + ordinal + "\"]");
                 assertThat(line.path("text").asString()).isEqualTo("Texto " + ordinal);
             });
             assertThat(materials.versions.get(uploaded.versionId()).indexRecipe()).isNull();

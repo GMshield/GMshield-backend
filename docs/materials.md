@@ -453,7 +453,11 @@ Qdrant; the backend records index jobs and their inputs, never a vector.
   passages: "passages"}`: the version's id, its owner, the material's kind and language (null when not given),
   and Base64 of `Vault.ownerTokenKey(owner)` (HKDF of the index key under `("index-token", owner)`, 32 bytes,
   never logged or stored). `GET …/inputs/passages` serves the run as JSON Lines `{id, ordinal, page, title,
-  text}` (`title`: the last element of the section path, or empty), decrypted for that run only. Unlike a file
+  sectionPath, text}` (`title`: the last element of the section path, or empty; `sectionPath`, internal contract 1.41.0:
+  the whole path, outermost first, empty without one), decrypted for that run only. A passage was indexed under its last
+  title alone, so "Level 2: Channel Divinity" did not say which class it belongs to; a worker from index recipe "3"
+  indexes the whole path and needs this backend, so deploy the backend first. Every `ready` version is then indexed
+  again by the reconcile, with no book read again. Unlike a file
   input, the run is not streamed piece by piece: it is decrypted and buffered whole in the input's read transaction
   (at most 200 passages of at most 16,384 code points) and served from memory. The result must
   carry `indexRecipe` (`[A-Za-z0-9._-]{1,32}`, else `job.result_invalid`); it is kept on the row, and when no
