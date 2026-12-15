@@ -168,6 +168,16 @@ class ScopedPassagesFlowTest extends HttpTestSupport {
         }
 
         @Override
+        public List<JobPassageSection> passageChapters(JobRef job, List<UUID> ids) {
+            readOnly.add(TransactionSynchronizationManager.isActualTransactionActive()
+                    && TransactionSynchronizationManager.isCurrentTransactionReadOnly());
+            ResolvedScope scope = scopes.resolve(campaigns.get(job.id()), ScopeSettings.STARTING);
+            return scopes.passageChapters(scope, ids).stream().map(chapter -> new JobPassageSection(chapter.id(),
+                    chapter.passages().stream().map(passage -> new JobPassage(passage.id(), passage.tier().word(),
+                            passage.text(), passage.sectionPath(), passage.page())).toList())).toList();
+        }
+
+        @Override
         public void completed(JobRef job, JsonNode result) {
             // nothing to record
         }
@@ -502,6 +512,110 @@ class ScopedPassagesFlowTest extends HttpTestSupport {
         assertNoTextLogged();
     }
 
+    // --- Internal contract 1.42.0: the chapters of passages
+
+    /**
+     * A part's rules, then a character creation chapter of an introduction and five steps of two passages each (about
+     * 30,000 code points: over a section's limit, within a chapter's), then more rules: the chapter's ids.
+     */
+    private List<UUID> creationChapter(UUID owner, UUID versionId) {
+        List<ScopeFixture.Cut> cuts = new java.util.ArrayList<>();
+        IntStream.range(0, 10).forEach(i -> cuts.add(new ScopeFixture.Cut(List.of("Parte 1", "Regras " + i),
+                "Texto " + "a".repeat(4000))));
+        cuts.add(new ScopeFixture.Cut(List.of("Parte 1", "Crie seu personagem"), "Texto Introdução"));
+        for (int step = 1; step <= 5; step++) {
+            for (int piece = 0; piece < 2; piece++) {
+                cuts.add(new ScopeFixture.Cut(List.of("Parte 1", "Crie seu personagem", "Passo " + step),
+                        "Texto " + "p".repeat(3000)));
+            }
+        }
+        IntStream.range(0, 10).forEach(i -> cuts.add(new ScopeFixture.Cut(List.of("Parte 1", "Classes " + i),
+                "Texto " + "d".repeat(4000))));
+        return fixture.cuts(owner, versionId, cuts).subList(10, 21);
+    }
+
+    @Test
+    void theChapterOfAPassageIsEveryStepOfItsChapterWhereItsSectionIsOneStep() throws Exception {
+        ScopeFixture.Starter gm = fixture.starter();
+        UUID book = fixture.material(gm.owner(), null, gm.system(), "ready").getFirst();
+        List<UUID> creation = creationChapter(gm.owner(), book);
+        UUID house = fixture.material(gm.owner(), gm.campaign(), null, "ready").getFirst();
+        UUID rule = fixture.cuts(gm.owner(), house, List.of(new ScopeFixture.Cut(List.of(), "Texto da regra")))
+                .getFirst();
+        Claim claim = scopedClaim(gm, gm.campaign());
+        UUID stepThree = creation.get(5);
+        handler.readOnly.clear();
+
+        HttpResponse<String> answer = chapters(claim, List.of(stepThree, rule, stepThree));
+
+        assertThat(answer.statusCode()).as(answer.body()).isEqualTo(200);
+        assertThat(answer.headers().firstValue("Cache-Control").orElseThrow()).contains("no-store");
+        JsonNode read = json(answer).path("chapters");
+        assertThat(read).extracting(chapter -> chapter.path("id").asString())
+                .containsExactly(stepThree.toString(), rule.toString());
+        assertThat(read.get(0).path("passages")).extracting(passage -> passage.path("id").asString())
+                .containsExactlyElementsOf(creation.stream().map(UUID::toString).toList());
+        JsonNode first = read.get(0).path("passages").get(0);
+        assertThat(first.path("text").asString()).isEqualTo("Texto Introdução");
+        assertThat(first.path("tier").asString()).isEqualTo("system");
+        assertThat(first.path("sectionPath")).extracting(JsonNode::asString)
+                .containsExactly("Parte 1", "Crie seu personagem");
+        assertThat(first.path("page").asInt()).isEqualTo(1);
+        assertThat(read.get(1).path("passages")).hasSize(1);
+        assertThat(read.get(1).path("passages").get(0).path("tier").asString()).isEqualTo("campaign");
+        // The section of the same passage is its own step only.
+        JsonNode section = json(sections(claim, List.of(stepThree))).path("sections").get(0).path("passages");
+        assertThat(section).extracting(passage -> passage.path("id").asString())
+                .containsExactly(creation.get(5).toString(), creation.get(6).toString());
+        assertThat(handler.readOnly).containsExactly(true, true);
+        assertNoTextLogged();
+        assertThat(logged.list).anySatisfy(event -> assertThat(event.getFormattedMessage())
+                .isEqualTo("job.passage_chapters_read"));
+        assertThat(logged.list).anySatisfy(event -> assertThat(event.getFormattedMessage())
+                .isEqualTo("scope.passage_chapters_read"));
+    }
+
+    @Test
+    void chaptersAreRefusedExactlyAsPassagesAreAndTakeOneToFourIds() throws Exception {
+        Matrix lib = matrix();
+        Claim claim = scopedClaim(lib.gm(), lib.gm().campaign());
+        Claim other = scopedClaim(lib.gm(), lib.gm().campaign());
+        UUID good = lib.aPassages().getFirst();
+        UUID discarded = fixture.material(lib.gm().owner(), lib.gm().campaign(), null, "ready").getFirst();
+        UUID discardedPassage = fixture.passages(lib.gm().owner(), discarded, "Texto D", 1).getFirst();
+        fixture.state(lib.gm().owner(), discarded, "discarded");
+
+        for (UUID outside : List.of(lib.cPassages().getFirst(), discardedPassage, Ids.newId())) {
+            HttpResponse<String> answer = chapters(claim, List.of(good, outside));
+            assertProblem(answer, 403, "scope.passage_refused");
+            assertThat(answer.body()).doesNotContain(outside.toString()).doesNotContain("Texto");
+        }
+        String body = "{\"ids\":[\"" + good + "\"]}";
+        for (String[] headers : new String[][] {{}, {"X-Job-Grant", other.grant()}, {"X-Job-Grant", "not a grant"}}) {
+            assertProblem(sendAsWorker("POST", claim.passages() + "/chapters", body, headers), 403,
+                    "job.grant_refused");
+        }
+        // 1 to 4 ids, none null: a chapter is large. Four, even repeated, are read.
+        assertProblem(chapters(claim, List.of()), 400, "job.passages_invalid");
+        assertProblem(chapters(claim, IntStream.range(0, 5).mapToObj(i -> good).toList()), 400,
+                "job.passages_invalid");
+        assertProblem(sendAsWorker("POST", claim.passages() + "/chapters", "{\"ids\":[\"" + good + "\",null]}",
+                "X-Job-Grant", claim.grant()), 400, "job.passages_invalid");
+        HttpResponse<String> four = chapters(claim, IntStream.range(0, 4).mapToObj(i -> good).toList());
+        assertThat(four.statusCode()).as(four.body()).isEqualTo(200);
+        assertThat(json(four).path("chapters")).hasSize(1);
+        assertProblem(sendAsWorker("POST", claim.passages() + "/chapters", "{\"ids\":[\"not-an-id\"]}",
+                "X-Job-Grant", claim.grant()), 400, "request.invalid");
+        assertProblem(chapters(scopedClaim(fixture.starter(), lib.gm().campaign()), List.of(good)), 404,
+                "request.not_found");
+        // A kind that keeps the default reads no chapter.
+        UUID question = OwnerContext.callAs(lib.gm().owner(), () -> new TransactionTemplate(transactions).execute(
+                status -> jobs.create(QuestionHandler.KIND, job -> questions.asked.put(job.id(),
+                        new QuestionHandler.Asked(lib.gm().campaign(), "Qual?"))).id()));
+        assertProblem(chapters(claim(question), List.of(good)), 403, "job.passages_refused");
+        assertNoTextLogged();
+    }
+
     // --- Story 2.3: a job that carries a question
 
     @Test
@@ -597,6 +711,11 @@ class ScopedPassagesFlowTest extends HttpTestSupport {
     private HttpResponse<String> sections(Claim claim, List<UUID> ids) throws Exception {
         String body = ids.stream().map(id -> "\"" + id + "\"").collect(Collectors.joining(",", "{\"ids\":[", "]}"));
         return sendAsWorker("POST", claim.passages() + "/sections", body, "X-Job-Grant", claim.grant());
+    }
+
+    private HttpResponse<String> chapters(Claim claim, List<UUID> ids) throws Exception {
+        String body = ids.stream().map(id -> "\"" + id + "\"").collect(Collectors.joining(",", "{\"ids\":[", "]}"));
+        return sendAsWorker("POST", claim.passages() + "/chapters", body, "X-Job-Grant", claim.grant());
     }
 
     private static void assertProblem(HttpResponse<String> answer, int status, String code) {

@@ -16,9 +16,10 @@ import org.springframework.stereotype.Component;
 /**
  * Library items by id for a claimed job: what {@link JobPassageReads} (Story 2.2) and {@link JobRecordReads} (Story
  * 4.3 part C) share. The live claim's grant comes first ({@code job.grant_refused}, 403); then 1 to {@value #MAX_IDS}
- * ids, none null (the read's own invalid problem, 400). The job's handler answers as the job's owner, in a read
- * transaction of its own; a kind without one gets the read's own refusal (403), as does a handler that keeps the
- * default. Lines carry ids, counts and codes only, never a text, a name or the grant.
+ * ids (or the read's own smaller most, {@link Kind#maxIds}), none null (the read's own invalid problem, 400). The
+ * job's handler answers as the job's owner, in a read transaction of its own; a kind without one gets the read's own
+ * refusal (403), as does a handler that keeps the default. Lines carry ids, counts and codes only, never a text, a
+ * name or the grant.
  */
 @Component
 class JobClaimReads {
@@ -49,16 +50,29 @@ class JobClaimReads {
 
     /**
      * What one kind of read is: the problem for a malformed id list, the refusal of a kind with no handler, the
-     * handler's read, the line it writes when it answers and the key that counts what it answered.
+     * handler's read, the line it writes when it answers, the key that counts what it answered, and the most ids one
+     * request may ask for (1 to {@value JobClaimReads#MAX_IDS}).
      */
     record Kind<T>(Supplier<ApiException> invalid, Supplier<ApiException> refused, Call<T> call, String line,
-                   String counted) {
+                   String counted, int maxIds) {
+
+        Kind {
+            if (maxIds < 1 || maxIds > MAX_IDS) {
+                throw new IllegalArgumentException("maxIds");
+            }
+        }
+
+        /** A read of up to {@value JobClaimReads#MAX_IDS} ids. */
+        Kind(Supplier<ApiException> invalid, Supplier<ApiException> refused, Call<T> call, String line,
+             String counted) {
+            this(invalid, refused, call, line, counted, MAX_IDS);
+        }
     }
 
     /** The items with these ids for the claimed job, in the order asked, each once. */
     <T> List<T> read(UUID jobId, UUID claimId, String grant, List<UUID> ids, Kind<T> kind) {
         JobRow job = granted(jobId, claimId, grant);
-        if (ids == null || ids.isEmpty() || ids.size() > MAX_IDS || ids.stream().anyMatch(Objects::isNull)) {
+        if (ids == null || ids.isEmpty() || ids.size() > kind.maxIds() || ids.stream().anyMatch(Objects::isNull)) {
             ApiException invalid = kind.invalid().get();
             JobTrace.run(job.traceId(), () -> log.atInfo().addKeyValue("jobId", jobId).addKeyValue("claimId", claimId)
                     .addKeyValue("kind", job.kind()).addKeyValue("requested", ids == null ? 0 : ids.size())

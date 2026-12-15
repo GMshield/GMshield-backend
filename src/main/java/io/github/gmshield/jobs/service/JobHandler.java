@@ -66,6 +66,16 @@ public interface JobHandler {
     }
 
     /**
+     * The chapters the passages with these ids (1 to {@value JobPassageReads#MAX_CHAPTER_IDS}, none null) belong to,
+     * for the job's live claim (internal contract 1.42.0), served to the worker by {@code POST .../passages/chapters}:
+     * exactly {@link #passageSections}, under the chapter's larger limits (40,000 code points, 160 ordinals). A kind
+     * whose jobs read no chapter keeps this default: {@code job.passages_refused} (403).
+     */
+    default List<JobPassageSection> passageChapters(JobRef job, List<UUID> ids) {
+        throw JobProblems.passagesRefused();
+    }
+
+    /**
      * The records with these ids (1 to 100, none null), for the job's live claim (Story 4.3 part C), served to the
      * worker by {@code POST .../records}: as {@link #passages}, the handler checks every id against what its job may
      * read before anything is decrypted, and answers them in the order asked, each once. Runs as the owner, in a read

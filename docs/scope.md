@@ -76,6 +76,31 @@ search finds them one by one: a hit on a monster's "Actions" holds no armor clas
 - Lines: `job.passage_sections_read` and `scope.passage_sections_read` (ids and counts). Deploy order: either of
   backend and worker first; a worker before 1.39.0 never asks, and a newer one goes on without it.
 
+### The whole chapter around a passage
+
+_`jobs`, `scope`, `materials`, internal contract 1.42.0, no migration_
+
+Some answers need more than a section: a character sheet draft needs every step of the book's character creation
+chapter (in the SRD, "Create Your Character", pp. 19–23), whatever the game. The worker asks for the chapter around the
+best passage of a search for it.
+
+- `POST /internal/v1/jobs/{jobId}/claims/{claimId}/passages/chapters` (`readJobPassageChapters`), with `X-Job-Grant`:
+  body `{ids: [uuid]}`, **1 to 4** (a chapter is large; none, more than 4 or a null one is 400
+  `job.passages_invalid`). It answers `{chapters: [{id, passages: [{id, tier, text, sectionPath, page}]}]}`, shaped as
+  the section read's answer. The other checks and refusals are the section read's own, in the same order;
+  `JobHandler.passageChapters` defaults to 403 `job.passages_refused`, which `library.search` keeps, and a question, a
+  draft and a conversation's turn answer it through `Scopes.passageChapters`, in the turn's frozen scope.
+- **The rule** is the section's (`SectionRun`) under larger limits (`SectionRun.Limits.CHAPTER`): at most 40,000 code
+  points of text instead of 8,000, and a reach of 160 ordinals instead of 32. So the chapter is the run of the largest
+  enclosing path (own path, parent, ... up to the first title, never the empty path) whose whole run fits in 40,000 code
+  points: "Create Your Character › Step 3" answers the whole "Create Your Character". When even its own path's run is
+  over the limit, the passage with its nearest neighbours of that path while they fit; a passage with an empty path is
+  its own chapter. The section read keeps its limits, unchanged.
+- **The cost is bounded** as for a section: one query per version, of the ordinals within 160 of one of its hits (at
+  most 4 hits), and only the passages the walk reaches are decrypted, each once. Nothing is stored.
+- Lines: `job.passage_chapters_read` and `scope.passage_chapters_read` (ids and counts). Deploy order: either first:
+  a worker before 1.42.0 never asks, and the worker that asks takes a 404 as no chapter.
+
 ### The question input
 
 `Scopes.questionInput(scope, question)` is the one builder of the input of a

@@ -6,8 +6,8 @@ import java.util.UUID;
 
 /**
  * The section of its material a passage belongs to, as a job's handler serves it to the worker (internal contract
- * 1.39.0): the id asked, then the section's passages in reading order, its own among them. {@code toString} names the
- * id and the count only.
+ * 1.39.0), or its chapter (1.42.0): the id asked, then the run's passages in reading order, its own among them.
+ * {@code toString} names the id and the count only.
  */
 public record JobPassageSection(UUID id, List<JobPassage> passages) {
 

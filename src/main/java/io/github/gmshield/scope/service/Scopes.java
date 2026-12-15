@@ -75,6 +75,9 @@ import tools.jackson.databind.node.ObjectNode;
  *       belongs to, as labelled passages in reading order, so a stat block cut into several passages is read whole.
  *       Every id is checked, and refused, as {@link #passages} does; what else a section holds is of the same version,
  *       so of the same allowed source.</li>
+ *   <li>{@link #passageChapters} (internal contract 1.42.0): for each of these passages, the chapter of its material
+ *       it belongs to, exactly as {@link #passageSections} but under the chapter's larger limits (40,000 code points,
+ *       160 ordinals), so every step of a book's character creation is read together. Same checks, same refusals.</li>
  *   <li>{@link #questionInput} (Story 2.3): the input of an interactive job that carries a question, built from a
  *       resolved scope only: {@code {question, owner, modelKnowledge, tiers: [{tier, sources, pending}], tokenKey}}
  *       ({@code modelKnowledge}, Story 3.8: the scope's settings' switch, frozen with the turn), the tiers in
@@ -582,22 +585,38 @@ public class Scopes {
 
     /** The sections of the passages with these ids within {@code scope}, as the class says. */
     public List<ScopedSection> passageSections(ResolvedScope scope, List<UUID> ids) {
+        return runsOf(scope, ids, reads::sections, "sections", "scope.passage_sections_read");
+    }
+
+    /** The chapters of the passages with these ids within {@code scope}, as the class says. */
+    public List<ScopedSection> passageChapters(ResolvedScope scope, List<UUID> ids) {
+        return runsOf(scope, ids, reads::chapters, "chapters", "scope.passage_chapters_read");
+    }
+
+    /**
+     * {@link #passageSections} or {@link #passageChapters}: {@code read} of these ids within {@code scope}, checked and
+     * refused as {@link #passages} is; the line {@code line} counts the runs under {@code counted}, and the distinct
+     * passages they hold.
+     */
+    private List<ScopedSection> runsOf(ResolvedScope scope, List<UUID> ids,
+                                       BiFunction<List<UUID>, Set<UUID>, Optional<List<ScopeReads.Section>>> read,
+                                       String counted, String line) {
         Objects.requireNonNull(scope, "scope");
         Objects.requireNonNull(ids, "ids");
         UUID owner = OwnerContext.require();
         if (!owner.equals(scope.ownerId()) || ids.stream().anyMatch(Objects::isNull)) {
             throw refused(scope, ids.size());
         }
-        Optional<List<ScopeReads.Section>> read = checkedOf(scope, ids, reads::sections, ScopeReads.Section::id);
-        if (read.isEmpty()) {
+        Optional<List<ScopeReads.Section>> runs = checkedOf(scope, ids, read, ScopeReads.Section::id);
+        if (runs.isEmpty()) {
             throw refused(scope, ids.size());
         }
-        List<ScopedSection> sections = read.get().stream().map(section -> new ScopedSection(section.id(),
+        List<ScopedSection> sections = runs.get().stream().map(section -> new ScopedSection(section.id(),
                 section.passages().stream().map(passage -> scoped(scope, passage)).toList())).toList();
         log.atInfo().addKeyValue("campaignId", scope.campaignId()).addKeyValue("requested", ids.size())
-                .addKeyValue("sections", sections.size()).addKeyValue("passages", sections.stream()
+                .addKeyValue(counted, sections.size()).addKeyValue("passages", sections.stream()
                         .flatMap(section -> section.passages().stream()).map(ScopedPassage::id).distinct().count())
-                .log("scope.passage_sections_read");
+                .log(line);
         return sections;
     }
 
@@ -864,11 +883,11 @@ public class Scopes {
     }
 
     /**
-     * {@code read} ({@link ScopeReads#passages} or {@link ScopeReads#sections}, each answer's id by {@code idOf})
-     * of these passages within {@code scope}: refused (empty) when any id is not a passage of an allowed
-     * source still {@code ready}. With sample sources (Story 10.4), the ids that are the sample library's passages are
-     * found first under the reserved owner (nothing is decrypted), then each owner's passages are read apart, and the
-     * whole read is refused when either is.
+     * {@code read} ({@link ScopeReads#passages}, {@link ScopeReads#sections} or {@link ScopeReads#chapters}, each
+     * answer's id by {@code idOf}) of these passages within {@code scope}: refused (empty) when any id is not a
+     * passage of an allowed source still {@code ready}. With sample sources (Story 10.4), the ids that are the sample
+     * library's passages are found first under the reserved owner (nothing is decrypted), then each owner's passages
+     * are read apart, and the whole read is refused when either is.
      */
     private <T> Optional<List<T>> checkedOf(ResolvedScope scope, List<UUID> ids,
                                             BiFunction<List<UUID>, Set<UUID>, Optional<List<T>>> read,

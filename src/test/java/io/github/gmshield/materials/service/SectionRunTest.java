@@ -12,7 +12,8 @@ import org.junit.jupiter.api.Test;
 /**
  * The section a passage belongs to ({@link SectionRun}), over the shapes of section path the two ingestion pipelines
  * wrote for a monster's entry (a chapter, its monster and its stat block's headings; or, from an older pipeline, the
- * monster and the heading alone), and its bounds. Texts are made-up lengths: the rule reads nothing else of them.
+ * monster and the heading alone), and its bounds; then the chapter (contract 1.42.0), the same rule under larger
+ * limits. Texts are made-up lengths: the rule reads nothing else of them.
  */
 class SectionRunTest {
 
@@ -49,10 +50,16 @@ class SectionRunTest {
         }
 
         SectionRun.Range section(int ordinal) {
-            return SectionRun.of(ordinal, at -> {
-                opened.add(at);
-                return at < cuts.size() ? cuts.get(at) : null;
-            });
+            return SectionRun.of(ordinal, this::open);
+        }
+
+        SectionRun.Range chapter(int ordinal) {
+            return SectionRun.of(ordinal, this::open, SectionRun.Limits.CHAPTER);
+        }
+
+        private Cut open(int at) {
+            opened.add(at);
+            return at < cuts.size() ? cuts.get(at) : null;
         }
     }
 
@@ -202,14 +209,103 @@ class SectionRunTest {
             book.add(10, "Glossary › Term " + entry);
         }
         assertThat(book.section(100)).isEqualTo(range(100, 100));
-        assertThat(book.opened).allMatch(at -> Math.abs(at - 100) <= SectionRun.REACH);
+        assertThat(book.opened).allMatch(at -> Math.abs(at - 100) <= SectionRun.SECTION_REACH);
 
         // A path with more passages than the reach is taken as over the limit: its nearest ones are answered.
         Version lengthy = new Version();
         for (int part = 0; part < 200; part++) {
             lengthy.add(10, "Glossary");
         }
-        assertThat(lengthy.section(100)).isEqualTo(range(100 - SectionRun.REACH, 100 + SectionRun.REACH));
-        assertThat(lengthy.opened).allMatch(at -> Math.abs(at - 100) <= SectionRun.REACH);
+        assertThat(lengthy.section(100)).isEqualTo(range(100 - SectionRun.SECTION_REACH,
+                100 + SectionRun.SECTION_REACH));
+        assertThat(lengthy.opened).allMatch(at -> Math.abs(at - 100) <= SectionRun.SECTION_REACH);
+    }
+
+    // --- Internal contract 1.42.0: the chapter, under larger limits
+
+    @Test
+    void theTwoLimitsAreTheContractsAndTheSectionKeepsItsOwn() {
+        assertThat(SectionRun.Limits.SECTION).isEqualTo(new SectionRun.Limits(8_000, 32));
+        assertThat(SectionRun.Limits.CHAPTER).isEqualTo(new SectionRun.Limits(40_000, 160));
+        Version book = new Version().filled(CHAPTER, "Beast", 40, 900);
+        for (int at : new int[] {0, 41, 79}) {
+            assertThat(book.section(at)).isEqualTo(SectionRun.of(at, book::open, SectionRun.Limits.SECTION));
+        }
+    }
+
+    @Test
+    void aChapterAnswersEveryStepWhereASectionAnswersOne() {
+        String part = "Part 1: Playing the Game";
+        Version book = new Version();
+        for (int rule = 0; rule < 30; rule++) {
+            book.add(2000, part + " › Rules " + rule);
+        }
+        int intro = book.add(1500, part + " › Create Your Character");
+        int last = intro;
+        for (int step = 1; step <= 5; step++) {
+            last = book.add(3000, part + " › Create Your Character › Step " + step);
+            last = book.add(3000, part + " › Create Your Character › Step " + step);
+        }
+        for (int rule = 0; rule < 30; rule++) {
+            book.add(2000, part + " › Classes " + rule);
+        }
+        int stepTwo = intro + 3;
+
+        // 31,500 code points: over a section's limit, within a chapter's; the part (151,500) is over both.
+        assertThat(book.section(stepTwo)).isEqualTo(range(intro + 3, intro + 4));
+        assertThat(book.chapter(stepTwo)).isEqualTo(range(intro, last));
+        assertThat(book.chapter(intro)).isEqualTo(range(intro, last));
+        // A spell among hundreds is still its own chapter.
+        Version spells = new Version();
+        for (int spell = 0; spell < 300; spell++) {
+            spells.add(700, "Spells › Spell " + spell);
+        }
+        assertThat(spells.chapter(150)).isEqualTo(range(150, 150));
+    }
+
+    @Test
+    void aChaptersLimitIsTheWholeRunsTextAt40000CodePoints() {
+        Version fits = new Version();
+        for (int step = 0; step < 10; step++) {
+            fits.add(4000, "Create Your Character › Step " + step);
+        }
+        assertThat(fits.chapter(3)).isEqualTo(range(0, 9));
+        assertThat(fits.section(3)).isEqualTo(range(3, 3));
+
+        Version over = new Version();
+        for (int step = 0; step < 9; step++) {
+            over.add(4000, "Create Your Character › Step " + step);
+        }
+        over.add(4001, "Create Your Character › Step 9");
+        assertThat(over.chapter(3)).isEqualTo(range(3, 3));
+
+        // Its own path over the limit: the passage with its nearest neighbours of that path while they fit.
+        Version combat = new Version();
+        for (int part = 0; part < 30; part++) {
+            combat.add(7500, "Combat");
+        }
+        // 5 of 7500 fit in 40,000: the passage, one before, one after, one before, one after.
+        assertThat(combat.chapter(15)).isEqualTo(range(13, 17));
+        assertThat(combat.section(15)).isEqualTo(range(15, 15));
+    }
+
+    @Test
+    void nothingFurtherThanTheChaptersReachIsLookedAt() {
+        Version lengthy = new Version();
+        for (int part = 0; part < 400; part++) {
+            lengthy.add(10, "Glossary");
+        }
+        assertThat(lengthy.chapter(200)).isEqualTo(range(200 - SectionRun.CHAPTER_REACH,
+                200 + SectionRun.CHAPTER_REACH));
+        assertThat(lengthy.opened).allMatch(at -> Math.abs(at - 200) <= SectionRun.CHAPTER_REACH);
+
+        // A chapter of 150 short passages fits the reach and the text: it is read whole.
+        Version within = new Version();
+        for (int part = 0; part < 150; part++) {
+            within.add(100, "Create Your Character › Part " + part);
+        }
+        within.add(100, "Classes");
+        assertThat(within.chapter(75)).isEqualTo(range(0, 149));
+        assertThat(within.section(75)).isEqualTo(range(75, 75));
     }
 }
