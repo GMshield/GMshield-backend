@@ -25,7 +25,8 @@ import org.springframework.web.bind.annotation.RestController;
  * Passage text by id for a claimed job (Story 2.2, internal contract 1.8.0), behind the worker's credential like all of
  * {@code /internal/v1}, and the live claim's grant in {@code X-Job-Grant}. The job's handler checks every id against
  * what the job may read before anything is decrypted; the answer is never cached. Internal contract 1.39.0: the
- * sections the passages belong to, by the same ids, under the same checks.
+ * sections the passages belong to, by the same ids, under the same checks. Internal contract 1.42.0: their chapters,
+ * the same way, for 1 to 4 ids.
  */
 @RestController
 @Tag(name = "jobs")
@@ -48,6 +49,19 @@ class JobPassageController {
         @Override
         public String toString() {
             return "JobPassagesRequest[ids=" + (ids == null ? 0 : ids.size()) + "]";
+        }
+    }
+
+    @Schema(name = "JobPassageChaptersRequest", requiredProperties = "ids",
+            description = "The passages whose chapters to read, by id (contract 1.42.0)")
+    record JobPassageChaptersRequest(
+            @ArraySchema(minItems = 1, maxItems = JobPassageReads.MAX_CHAPTER_IDS,
+                    arraySchema = @Schema(description = "1 to 4 passage ids; a repeated id is answered once"),
+                    schema = @Schema(type = "string", format = "uuid")) List<UUID> ids) {
+
+        @Override
+        public String toString() {
+            return "JobPassageChaptersRequest[ids=" + (ids == null ? 0 : ids.size()) + "]";
         }
     }
 
@@ -107,6 +121,34 @@ class JobPassageController {
             List<JobPassageSectionView> sections) {
     }
 
+    @Schema(name = "JobPassageChapter", requiredProperties = {"id", "passages"},
+            description = "The chapter of its material a passage belongs to (contract 1.42.0)")
+    record JobPassageChapterView(
+            @Schema(format = "uuid", description = "The id asked") UUID id,
+            @ArraySchema(minItems = 1, arraySchema = @Schema(description = "The chapter's passages, in reading order:"
+                    + " neighbours in the material, with no gap, the id's own passage among them"),
+                    schema = @Schema(implementation = JobPassageView.class)) List<JobPassageView> passages) {
+
+        static JobPassageChapterView of(JobPassageSection chapter) {
+            return new JobPassageChapterView(chapter.id(), chapter.passages().stream().map(JobPassageView::of)
+                    .toList());
+        }
+
+        @Override
+        public String toString() {
+            return "JobPassageChapterView[id=" + id + ", passages=" + passages.size() + "]";
+        }
+    }
+
+    @Schema(name = "JobPassageChapters", requiredProperties = "chapters",
+            description = "The chapters of the passages, in the order asked (contract 1.42.0)")
+    record JobPassageChaptersView(
+            @ArraySchema(arraySchema = @Schema(description = "One per distinct id asked, in the order asked; two ids of"
+                    + " one chapter each carry it"),
+                    schema = @Schema(implementation = JobPassageChapterView.class))
+            List<JobPassageChapterView> chapters) {
+    }
+
     @PostMapping(path = "/passages", consumes = MediaType.APPLICATION_JSON_VALUE,
             produces = MediaType.APPLICATION_JSON_VALUE)
     @Operation(operationId = "readJobPassages", summary = "Read passages by id within the claimed job's scope, each"
@@ -149,5 +191,32 @@ class JobPassageController {
         List<JobPassageSection> read = reads.sections(jobId, claimId, grant, body.ids());
         return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                 .body(new JobPassageSectionsView(read.stream().map(JobPassageSectionView::of).toList()));
+    }
+
+    @PostMapping(path = "/passages/chapters", consumes = MediaType.APPLICATION_JSON_VALUE,
+            produces = MediaType.APPLICATION_JSON_VALUE)
+    @Operation(operationId = "readJobPassageChapters", summary = "Read the chapters these passages belong to, within"
+            + " the claimed job's scope (contract 1.42.0), so that a chapter cut into many passages, such as every step"
+            + " of a book's character creation, is read whole. A passage's chapter is its section as"
+            + " readJobPassageSections finds it, under larger limits: the run of neighbouring passages of its material"
+            + " whose section path starts with a given path, for the largest path that encloses the passage (its own,"
+            + " its parent, up to its first title) whose whole run is at most 40000 code points of text; when even its"
+            + " own path's run is larger (or reaches 160 passages from it), the passage with its nearest neighbours of"
+            + " that path within that limit; a passage with no section path is its own chapter. Each passage is"
+            + " labelled with its tier, as readJobPassages does. 1 to 4 ids, since a chapter is large. The same"
+            + " refusals as readJobPassages (400 request.invalid, 403 job.grant_refused, 400 job.passages_invalid for no id,"
+            + " more than 4 or a null one, 403 job.passages_refused for a job whose kind reads no chapter,"
+            + " library.search among them, 404 request.not_found, 403 scope.passage_refused, with nothing read, when"
+            + " any id is outside the job's scope)")
+    ResponseEntity<JobPassageChaptersView> chapters(@PathVariable UUID jobId, @PathVariable UUID claimId,
+                                                    @Parameter(in = ParameterIn.HEADER,
+                                                            name = JobClaimController.GRANT_HEADER, required = true,
+                                                            description = "The claim's grant")
+                                                    @RequestHeader(name = JobClaimController.GRANT_HEADER,
+                                                            required = false) String grant,
+                                                    @RequestBody JobPassageChaptersRequest body) {
+        List<JobPassageSection> read = reads.chapters(jobId, claimId, grant, body.ids());
+        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                .body(new JobPassageChaptersView(read.stream().map(JobPassageChapterView::of).toList()));
     }
 }
