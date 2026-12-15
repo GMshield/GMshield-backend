@@ -169,6 +169,13 @@ class SampleLibraryAskFlowTest {
         assertThat(json(sections).path("sections").get(0).path("id").asString())
                 .isEqualTo(reserved.passage().toString());
         assertThat(json(sections).path("sections").get(0).path("passages").get(0)).isEqualTo(passage);
+        // Internal contract 1.42.0: and its chapter.
+        HttpResponse<String> chapters = sendAsWorker("POST", claim.path("passages/chapters"),
+                "{\"ids\":[\"" + reserved.passage() + "\"]}", claim.grant());
+        assertThat(chapters.statusCode()).as(chapters.body()).isEqualTo(200);
+        assertThat(json(chapters).path("chapters").get(0).path("id").asString())
+                .isEqualTo(reserved.passage().toString());
+        assertThat(json(chapters).path("chapters").get(0).path("passages").get(0)).isEqualTo(passage);
         HttpResponse<String> records = sendAsWorker("POST", claim.path("records"),
                 "{\"ids\":[\"" + reserved.record() + "\"]}", claim.grant());
         assertThat(records.statusCode()).as(records.body()).isEqualTo(200);

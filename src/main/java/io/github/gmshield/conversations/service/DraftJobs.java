@@ -114,6 +114,11 @@ public class DraftJobs implements JobHandler {
     }
 
     @Override
+    public List<JobPassageSection> passageChapters(JobRef job, List<UUID> ids) {
+        return answers.passageChapters(job, ids);
+    }
+
+    @Override
     public List<JobRecord> records(JobRef job, List<UUID> ids) {
         return answers.records(job, ids);
     }

@@ -221,6 +221,13 @@ public class AnswerJobs implements JobHandler {
                 .map(section -> new JobPassageSection(section.id(), served(section.passages()))).toList();
     }
 
+    /** The chapters of these passages within the turn's frozen scope (internal contract 1.42.0). */
+    @Override
+    public List<JobPassageSection> passageChapters(JobRef job, List<UUID> ids) {
+        return scopes.passageChapters(scopeOf(turnOf(job), false), ids).stream()
+                .map(chapter -> new JobPassageSection(chapter.id(), served(chapter.passages()))).toList();
+    }
+
     /** Passages of a scope as a job serves them to the worker. */
     private static List<JobPassage> served(List<ScopedPassage> passages) {
         return passages.stream().map(passage -> new JobPassage(passage.id(), passage.tier().word(), passage.text(),

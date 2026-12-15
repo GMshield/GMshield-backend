@@ -267,6 +267,53 @@ class ScopeIntegrationTest {
                         e -> assertThat(e.problem().code()).isEqualTo("scope.passage_refused"));
     }
 
+    /**
+     * Internal contract 1.42.0, on PostgreSQL: a hit on a step of the character creation chapter answers every step
+     * (31,000 code points, over a section's limit), where its section is the step alone; a spell among hundreds is its
+     * own chapter; three hits of one book are read in one query of the 160 ordinals around each; and a passage out of
+     * the scope refuses the read.
+     */
+    @Test
+    void aPassagesChapterIsEveryStepOfItsChapterOnPostgres() {
+        UUID owner = Ids.newId();
+        Library.Campaign campaign = as(owner, () -> {
+            TestLibraries.starter(library, Language.EN);
+            return library.currentCampaign().orElseThrow();
+        });
+        UUID sibling = as(owner, () -> library.createCampaign(campaign.system().id(), "Outra").orElseThrow().id());
+        UUID book = material(owner, null, campaign.system().id(), "ready").getFirst();
+        List<List<String>> paths = new ArrayList<>();
+        for (int rule = 0; rule < 100; rule++) {
+            paths.add(List.of("Part 1", "Rules " + rule));
+        }
+        paths.add(List.of("Part 1", "Create Your Character"));
+        for (int piece = 0; piece < 30; piece++) {
+            paths.add(List.of("Part 1", "Create Your Character", "Step " + (piece / 3 + 1)));
+        }
+        for (int spell = 0; spell < 269; spell++) {
+            paths.add(List.of("Part 2", "Spell " + spell));
+        }
+        List<UUID> ids = cuts(owner, book, paths);
+        UUID outside = passages(owner, material(owner, sibling, null, "ready").getFirst(), "C", 1).getFirst();
+        ResolvedScope scope = as(owner, () -> scopes.resolve(campaign.id(), ScopeSettings.STARTING));
+
+        List<ScopedSection> read = as(owner, () -> scopes.passageChapters(scope,
+                List.of(ids.get(107), ids.get(300), ids.get(100))));
+
+        assertThat(read).extracting(ScopedSection::id).containsExactly(ids.get(107), ids.get(300), ids.get(100));
+        assertThat(read.get(0).passages()).extracting(ScopedPassage::id).containsExactlyElementsOf(ids.subList(100,
+                131));
+        assertThat(read.get(1).passages()).extracting(ScopedPassage::id).containsExactly(ids.get(300));
+        assertThat(read.get(2)).extracting(ScopedSection::passages).isEqualTo(read.get(0).passages());
+        assertThat(read.get(0).passages().getFirst().sectionPath()).containsExactly("Part 1", "Create Your Character");
+        assertThat(read.get(0).passages()).extracting(ScopedPassage::tier).containsOnly(Tier.SYSTEM);
+        assertThat(as(owner, () -> scopes.passageSections(scope, List.of(ids.get(107)))).getFirst().passages())
+                .extracting(ScopedPassage::id).containsExactly(ids.get(107), ids.get(108), ids.get(109));
+        assertThatThrownBy(() -> as(owner, () -> scopes.passageChapters(scope, List.of(ids.get(107), outside))))
+                .isInstanceOfSatisfying(ApiException.class,
+                        e -> assertThat(e.problem().code()).isEqualTo("scope.passage_refused"));
+    }
+
     /** The store queries and the scope over the library the test made (C of another campaign of the same system). */
     private void assertScope(UUID owner, Library.Campaign campaign, UUID system, List<UUID> a, List<UUID> b,
                              List<UUID> aPassages, List<UUID> bPassages, List<UUID> cPassages,
