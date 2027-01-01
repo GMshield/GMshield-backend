@@ -4,21 +4,22 @@ What a person changing the backend needs: the pinned versions and how they were 
 
 ## Versions
 
-Checked on 2026-11-12. Libraries are the newest published on Maven Central that day, release
-candidates included; they move to general releases when those exist. Gradle and every container
-image are the newest release at least two weeks old that day, and images are also pinned by digest.
+Checked on 2027-01-01. Libraries are selected for compatible releases published by the release-age policy, with
+security fixes applied even when they fall outside the normal waiting window. Gradle and every container
+image are the newest compatible release at least two weeks old that day, and images are also pinned by digest.
 
 | What | Version | Where it is set |
 |---|---|---|
 | Java | 27 (Temurin 27.0.1) | `build.gradle.kts` (toolchain), `Dockerfile` |
-| Spring Boot | 4.2.0-RC2 | `build.gradle.kts` |
-| Spring Modulith | 2.2.0-RC1 | `build.gradle.kts` |
-| springdoc-openapi | 3.2.0 | `build.gradle.kts` |
+| Spring Boot | 4.2.1 | `build.gradle.kts` |
+| Spring Modulith | 2.2.0 | `build.gradle.kts` |
+| springdoc-openapi | 3.3.1 | `build.gradle.kts` |
 | JaCoCo | 0.8.16 | `build.gradle.kts` |
+| Embedded Tomcat | 11.0.29 (CVE-2026-118028 fix) | `build.gradle.kts` |
 | Apache PDFBox | 3.0.8 (Apache-2.0; checked 2026-11-27): the artifact exports, with Noto Sans Regular and Bold (SIL OFL 1.1, `src/main/resources/fonts/OFL.txt`) | `build.gradle.kts`, `src/main/resources/fonts/` |
 | Bouncy Castle (`bcprov-jdk18on`) | 1.87 (Bouncy Castle Licence, MIT style; released 2026-11-11, checked 2026-11-30): Argon2id for spring-security-crypto; spring-security-crypto and spring-boot-starter-mail come from the Spring Boot BOM | `build.gradle.kts` |
-| Bucket4j (`bucket4j_jdk17-lettuce`) | 8.23.0 (Apache-2.0; the newest on 2026-12-03): the request rates in Redis. Its pom names Lettuce 6.1.8 as provided; the integration tests run it on the Lettuce 7.8.0 that Spring Boot brings | `build.gradle.kts` |
-| Gradle | 9.8.2 (released 2026-10-19), wrapper committed with the distribution checksum | `gradle/wrapper/gradle-wrapper.properties` |
+| Bucket4j (`bucket4j_jdk17-lettuce`) | 8.24.0 (Apache-2.0): the request rates in Redis. Its pom names Lettuce 6.1.8 as provided; the integration tests run it on the Lettuce 7.8.0 that Spring Boot brings | `build.gradle.kts` |
+| Gradle | 9.9.4 (released 2026-12-10), wrapper committed with the distribution checksum | `gradle/wrapper/gradle-wrapper.properties` |
 | Build image | `eclipse-temurin:27.0.1.0-jdk-alpine` (JDK released 2026-10-24) | `Dockerfile` |
 | Runtime image | `eclipse-temurin:27.0.1.0-jre-alpine` | `Dockerfile` |
 | PostgreSQL (development) | `postgres:18.6-alpine` (released 2026-08) | `dev/compose.yaml` |

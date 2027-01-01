@@ -4,14 +4,14 @@ import org.springframework.boot.gradle.plugin.SpringBootPlugin
 plugins {
     java
     jacoco
-    id("org.springframework.boot") version "4.2.0-RC2"
+    id("org.springframework.boot") version "4.2.1"
 }
 
-val springModulithVersion = "2.2.0-RC1"
-val springdocVersion = "3.2.0"
+val springModulithVersion = "2.2.0"
+val springdocVersion = "3.3.1"
 val pdfboxVersion = "3.0.8"
 val bouncyCastleVersion = "1.87"
-val bucket4jVersion = "8.23.0"
+val bucket4jVersion = "8.24.0"
 
 group = "io.github.gmshield"
 version = "0.1.0"
@@ -46,6 +46,11 @@ configurations[integrationTest.runtimeOnlyConfigurationName].extendsFrom(configu
 
 dependencies {
     implementation(platform(SpringBootPlugin.BOM_COORDINATES))
+
+    // CVE-2026-118028 fix; keep the embedded Tomcat modules on the same compatible patch release.
+    implementation("org.apache.tomcat.embed:tomcat-embed-core:11.0.29")
+    implementation("org.apache.tomcat.embed:tomcat-embed-el:11.0.29")
+    implementation("org.apache.tomcat.embed:tomcat-embed-websocket:11.0.29")
     implementation(platform("org.springframework.modulith:spring-modulith-bom:$springModulithVersion"))
 
     implementation("org.springframework.boot:spring-boot-starter-webmvc")
