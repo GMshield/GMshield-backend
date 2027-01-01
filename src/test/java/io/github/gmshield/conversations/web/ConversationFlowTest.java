@@ -855,7 +855,8 @@ class ConversationFlowTest {
             assertProblem(sendAsWorker("POST", claim.path("events"), bad, claim.grant()), 400, "job.events_invalid");
         }
         assertThat(usage.rows.values().stream().filter(row -> row.jobId().equals(claim.jobId()))).isEmpty();
-        for (String malformed : List.of("{\"batch\":\"x\"", "{\"batch\":1,\"events\":[],\"usage\":[{\"input\":1}]}")) {
+        for (String malformed : List.of("{\"batch\":\"x\"",
+                "{\"batch\":1,\"events\":[],\"usage\":[{\"callId\":\"not-a-uuid\",\"input\":1}]}")) {
             assertProblem(sendAsWorker("POST", claim.path("events"), malformed, claim.grant()), 400,
                     "request.invalid");
         }
